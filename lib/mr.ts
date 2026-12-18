@@ -6,7 +6,7 @@ import {
   getRequest, getLines, getLine, getPo, getPoLines, requestStatus, requestRef, freeStock, balance, setting, toolLimit, COMMITTED_LINE, FINAL_LINE,
 } from "./queries";
 import { replaceLinks } from "./mail";
-import { notifyPoDecided, notifyPoForApproval, notifyRequestDecided, notifyRequestForApproval, notifyToBuy } from "./notify";
+import { notifyLowStock, notifyPoDecided, notifyPoForApproval, notifyRequestDecided, notifyRequestForApproval, notifyToBuy } from "./notify";
 import { UNITS, money, qtyFmt, ROLES } from "./shared";
 import { now, today, year } from "./time";
 
@@ -58,11 +58,46 @@ function ensureItem(ctx: Ctx, line: any): number {
   return id;
 }
 
+// Items whose stock changed in the current step; checked for "running low" once the step is saved.
+const touched = new Map<number, string>();
+
 function ledger(ctx: Ctx, itemId: number, siteId: number, movement: string, qty: number, reason: string, ref?: { type: string; id: number; lineId?: number }) {
+  if (!touched.has(itemId)) touched.set(itemId, reason);
   run(
     "INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, reason, ref_type, ref_id, request_line_id, user_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
     ctx.cid, itemId, siteId, movement, qty, reason, ref?.type ?? null, ref?.id ?? null, ref?.lineId ?? null, ctx.who.id, now(),
   );
+}
+
+/**
+ * Runs a step that changes stock, then (after it is saved) emails the request approvers about any item that has
+ * just reached its reorder level. Each item alerts once; the flag clears when stock goes back above the level.
+ */
+function stockTx(ctx: Ctx, fn: () => Result): Result {
+  touched.clear();
+  try {
+    const r = tx(fn);
+    const notes: string[] = [];
+    for (const [itemId, cause] of touched) {
+      const item = one<any>("SELECT * FROM mr_items WHERE id=?", itemId);
+      if (!item) continue;
+      const stores = all<any>(
+        `SELECT s.store_name, SUM(l.qty) qty FROM mr_stock_ledger l JOIN mr_sites s ON s.id=l.site_id WHERE l.item_id=? GROUP BY l.site_id ORDER BY s.id`, itemId,
+      ).map((x) => ({ store_name: x.store_name, qty: Number(x.qty) }));
+      const total = stores.reduce((t, x) => t + x.qty, 0);
+      const low = Number(item.reorder_level) > 0 && total <= Number(item.reorder_level) + 1e-9;
+      if (low && !item.low_alert_at && !item.hidden) {
+        run("UPDATE mr_items SET low_alert_at=? WHERE id=?", now(), itemId);
+        log(ctx, "stock", itemId, item.name, "Running low", { note: `${qtyFmt(total)} ${item.unit} left, reorder level ${qtyFmt(item.reorder_level)}` });
+        notes.push(`${item.name} is running low (${qtyFmt(total)} ${item.unit} left). ${notifyLowStock(ctx.cid, item, stores.filter((x) => Math.abs(x.qty) > 1e-9), cause, ctx.who)}`);
+      } else if (!low && item.low_alert_at) {
+        run("UPDATE mr_items SET low_alert_at=NULL WHERE id=?", itemId);
+      }
+    }
+    return notes.length ? { ...r, notice: [r.notice, ...notes].filter(Boolean).join(" ") } : r;
+  } finally {
+    touched.clear();
+  }
 }
 
 // =====================================================================================
@@ -571,7 +606,7 @@ export function logPayment(ctx: Ctx, poId: number, refIn: unknown): Result {
 export type ReceiveLineIn = { po_line_id: unknown; qty: unknown; rejected?: unknown; reject_reason?: unknown; batch_date?: unknown; expiry_date?: unknown };
 
 export function receive(ctx: Ctx, poId: number, head: { location: unknown; dn_ref?: unknown; photo?: string | null }, linesIn: ReceiveLineIn[]): Result {
-  return tx(() => {
+  return stockTx(ctx, () => {
     const po = getPo(poId, ctx.cid) || fail("PO not found.");
     if (!keepsSite(ctx.who, po.site_id)) fail("Only the store keeper of the PO's site, or a manager, can receive.");
     if (!["approved", "sent", "confirmed", "partially_delivered"].includes(po.status)) fail("Goods can be received only on a PO that is approved, sent, confirmed or partly delivered.");
@@ -636,7 +671,7 @@ export function receive(ctx: Ctx, poId: number, head: { location: unknown; dn_re
 }
 
 export function issueLine(ctx: Ctx, lineId: number, input: { location: unknown; expected_return?: unknown }): Result {
-  return tx(() => {
+  return stockTx(ctx, () => {
     const l = getLine(lineId, ctx.cid) || fail("Line not found.");
     if (!keepsSite(ctx.who, l.site_id)) fail("Only the store keeper of this site, or a manager, can issue.");
     if (!["in_stock", "delivered"].includes(l.status)) fail("Only lines that are In Stock or Delivered can be issued.");
@@ -664,7 +699,7 @@ export function issueLine(ctx: Ctx, lineId: number, input: { location: unknown; 
 }
 
 export function returnTool(ctx: Ctx, lineId: number, input: { condition: unknown; restock?: unknown }): Result {
-  return tx(() => {
+  return stockTx(ctx, () => {
     const l = getLine(lineId, ctx.cid) || fail("Line not found.");
     if (!keepsSite(ctx.who, l.site_id)) fail("Only the store keeper of this site, or a manager, can log a return.");
     if (l.status !== "tools_out") fail("This tool is not out.");
@@ -731,13 +766,16 @@ export function updateItem(ctx: Ctx, itemId: number, input: { name?: unknown; ca
   const name = s(input.name) || item.name;
   const reorder = s(input.reorder_level) === "" ? item.reorder_level : n(input.reorder_level);
   if (!(reorder >= 0)) fail("Reorder level cannot be negative.");
+  return stockTx(ctx, () => {
+  touched.set(itemId, `Reorder level set to ${qtyFmt(reorder)}`);
   run("UPDATE mr_items SET name=?, category=?, reorder_level=? WHERE id=?", name, s(input.category ?? item.category), reorder, itemId);
   if (Number(reorder) !== Number(item.reorder_level)) log(ctx, "stock", itemId, name, "Reorder level changed", { field: "reorder_level", old: item.reorder_level, new: reorder });
   return { id: itemId, notice: "Item saved." };
+  });
 }
 
 export function stockMove(ctx: Ctx, input: { item_id: unknown; site_id: unknown; kind: unknown; qty: unknown; reason: unknown }): Result {
-  return tx(() => {
+  return stockTx(ctx, () => {
     const item = one<any>("SELECT * FROM mr_items WHERE id=? AND company_id=?", n(input.item_id), ctx.cid) || fail("Item not found.");
     const site = siteOf(ctx, n(input.site_id));
     if (!keepsSite(ctx.who, site.id)) fail("Only that store's keeper or a manager can change its stock.");

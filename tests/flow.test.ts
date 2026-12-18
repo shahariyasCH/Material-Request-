@@ -443,6 +443,29 @@ async function main() {
     mr.stockMove(store(), { item_id: cem, site_id: JVC, kind: "count", qty: 78, reason: "Recount" });
     assert.equal(q.balance(cem, JVC), 78);
   });
+  await step("stock running low: the request approvers are emailed once, again only after it was restocked", () => {
+    const sand = mr.createItem(store(), { name: "Sand (washed)", unit: "ton", reorder_level: 5 }).id!;
+    const alerts = () => Number(val("SELECT COUNT(*) FROM mr_mail_log WHERE subject LIKE 'Stock running low: Sand (washed)%'"));
+    mr.stockMove(store(), { item_id: sand, site_id: JVC, kind: "opening", qty: 10, reason: "Delivery" });
+    assert.equal(alerts(), 0, "10 > 5: not low");
+    const r = mr.stockMove(store(), { item_id: sand, site_id: JVC, kind: "adjust", qty: -6, reason: "Used on slab" });
+    assert.match(r.notice!, /Sand \(washed\) is running low \(4 ton left\)/);
+    assert.equal(alerts(), 1);
+    const to = all<any>("SELECT intended_to, to_addr, html FROM mr_mail_log WHERE subject LIKE 'Stock running low: Sand (washed)%'")[0];
+    const approvers = q.usersWithRole(madar, "request_approver").map((u: any) => u.email);
+    assert.ok(approvers.includes(to.intended_to || to.to_addr), "sent to a request approver");
+    assert.match(to.html, /Used on slab/);
+    mr.stockMove(store(), { item_id: sand, site_id: JVC, kind: "adjust", qty: -1, reason: "Used" });
+    assert.equal(alerts(), 1, "no second email while still low");
+    mr.stockMove(store(), { item_id: sand, site_id: JVC, kind: "adjust", qty: 10, reason: "Delivery" });
+    assert.equal(one<any>("SELECT low_alert_at FROM mr_items WHERE id=?", sand).low_alert_at, null, "reset once above the level");
+    mr.stockMove(store(), { item_id: sand, site_id: JVC, kind: "count", qty: 2, reason: "Count" });
+    assert.equal(alerts(), 2, "alerts again after restocking");
+    mr.updateItem(store(), sand, { reorder_level: 0 });
+    assert.equal(one<any>("SELECT low_alert_at FROM mr_items WHERE id=?", sand).low_alert_at, null, "reorder level 0: never low");
+    mr.stockMove(store(), { item_id: sand, site_id: JVC, kind: "count", qty: 0, reason: "Cleared" });
+    mr.deleteItem(coord(), sand);
+  });
   await step("tools are kept apart from materials; items can be moved between them", () => {
     const flag = (id: number) => one<any>("SELECT is_tool FROM mr_items WHERE id=?", id).is_tool;
     assert.equal(flag(item("Concrete vibrator")), 1, "seeded Tools item is a tool");

@@ -205,6 +205,8 @@ function migrate(d: DatabaseSync) {
       UPDATE mr_items SET is_tool=1 WHERE lower(coalesce(category,'')) LIKE '%tool%' OR lower(coalesce(category,'')) LIKE '%equipment%'
         OR id IN (SELECT l.item_id FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id WHERE r.type='tool' AND l.item_id IS NOT NULL);`);
   }
+  // Low-stock alert: when the request approvers were last told this item ran low (cleared once it is back above the level).
+  if (!(d.prepare("PRAGMA table_info(mr_items)").all() as Row[]).some((c) => c.name === "low_alert_at")) d.exec("ALTER TABLE mr_items ADD COLUMN low_alert_at TEXT");
   // Direct purchases: a PO line need not come from a request. Older databases had request_line_id NOT NULL, so rebuild the table once.
   // (New table first, then drop and rename, so mr_grn_lines keeps pointing at "mr_po_lines".)
   const poCols = d.prepare("PRAGMA table_info(mr_po_lines)").all() as Row[];

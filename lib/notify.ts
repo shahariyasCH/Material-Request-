@@ -1,6 +1,6 @@
 // The emails of the Material Requests flow. Numbers match the email list in the brief:
 // 1 approval needed · 2 new-request copy · 3 decision to requester · 4 approved, check stock · 5 to buy
-// 6 purchase approval needed · 7 purchase decided · 8 report (lib/report.ts) · 9 tool overdue.
+// 6 purchase approval needed · 7 purchase decided · 8 report (lib/report.ts) · 9 tool overdue · 11 stock running low.
 // (10, transfers, belongs to a stock-transfer feature this app does not have.)
 import { APP_URL, button, createLink, esc, layout, replaceLinks, sendToMany, table, type PdfFile, type Sender } from "./mail";
 import { lpoHtml } from "./lpo";
@@ -133,6 +133,21 @@ export function notifyPoDecided(cid: number, poId: number, by?: Sender | null): 
       ${ok ? "<p>The LPO below is signed and stamped, ready for the supplier.</p>" : ""}${button(`${APP_URL}/pos/${poId}`, "Open PO")}
       ${ok ? `<div style="margin-top:14px;border:1px solid #e5e7eb;padding:12px">${lpo}</div>` : ""}`),
     { by, nobody: "nobody who raised the PO or coordinates has an email", what: "purchase decision", files: ok ? lpoPdf(cid, po) : [] });
+}
+
+/** 11. Stock running low: the request approvers, the moment a change takes an item to or below its reorder level. */
+export function notifyLowStock(cid: number, item: { id: number; name: string; unit: string; reorder_level: number; is_tool?: number },
+  stores: { store_name: string; qty: number }[], cause: string, by?: Sender | null): string {
+  const total = stores.reduce((t, s) => t + s.qty, 0);
+  const subject = `Stock running low: ${item.name} (${qtyFmt(total)} ${item.unit} left)`;
+  return sendToMany(cid, usersWithRole(cid, "request_approver"), subject, (p) =>
+    layout(subject, `<p>Dear ${esc(p.name)},</p>
+      <p><b>${esc(item.name)}</b> is at or below its reorder level: <b>${qtyFmt(total)} ${esc(item.unit)}</b> left in all stores, reorder level ${qtyFmt(item.reorder_level)} ${esc(item.unit)}.</p>
+      ${table(["Store", "In stock"], [...stores.map((s) => [esc(s.store_name), `${qtyFmt(s.qty)} ${esc(item.unit)}`]), ["<b>Total</b>", `<b>${qtyFmt(total)} ${esc(item.unit)}</b>`]])}
+      <p style="color:#4b5563">What changed it: ${esc(cause)}</p>
+      ${button(`${APP_URL}/pos/new`, "Raise PO")}${button(`${APP_URL}/stock${item.is_tool ? "?tab=tools" : ""}`, "Open stock", "#374151")}
+      <p style="color:#6b7280;font-size:12px">You get this once each time the item drops to its reorder level. It resets when stock goes back above it.</p>`),
+    { by, nobody: "no request approver with an email is set", what: "low-stock" });
 }
 
 /** 9. Tool overdue (daily cron): coordinators and approvers. */
