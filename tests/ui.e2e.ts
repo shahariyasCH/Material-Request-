@@ -159,8 +159,9 @@ async function main() {
       await coord.waitForURL(/\/pos\/new\?site=/);
       await coord.getByLabel("Add Bitumen primer").check();
       await coord.getByLabel("Unit price").fill("28");
-      const val = await coord.locator("select[name=supplier] option", { hasText: "Al Noor" }).first().getAttribute("value");
-      await coord.locator("select[name=supplier]").selectOption(val!);
+      await coord.getByRole("combobox", { name: "Supplier" }).fill("Al Noor");
+      await coord.getByRole("option", { name: /Al Noor/ }).first().click();
+      await coord.getByTestId("supplier-picked").getByText(/Al Noor/).waitFor();
       await coord.getByLabel("Payment terms").fill("30 days");
       await coord.getByRole("button", { name: "Raise PO for purchase approval" }).click();
       await coord.waitForURL(/\/pos\/\d+\?ok=/);
@@ -307,8 +308,9 @@ async function main() {
       await coord.getByLabel("Qty *").nth(1).fill("4");
       await coord.getByLabel("Unit price (AED) *").nth(1).fill("20");
       await coord.getByText("AED 136.50").waitFor(); // (50 + 80) + 5% VAT
-      const val = await coord.locator("select[name=supplier] option", { hasText: "Al Noor" }).first().getAttribute("value");
-      await coord.locator("select[name=supplier]").selectOption(val!);
+      await coord.getByRole("combobox", { name: "Supplier" }).fill("Al Noor");
+      await coord.getByRole("option", { name: /Al Noor/ }).first().click();
+      await coord.getByTestId("supplier-picked").getByText(/Al Noor/).waitFor();
       await coord.getByRole("button", { name: "Raise PO for purchase approval" }).click();
       await coord.waitForURL(/\/pos\/\d+\?ok=/);
       assert.match(await flash(coord), /LPO-\d{4}-\d{4} raised/);

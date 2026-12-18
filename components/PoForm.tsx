@@ -4,9 +4,9 @@ import { useRouter } from "next/navigation";
 import { savePoAction } from "@/app/actions";
 import { Plus, Trash2 } from "lucide-react";
 import { UNITS, money, qtyFmt } from "@/lib/shared";
+import SupplierPicker, { type Sup } from "./SupplierPicker";
 
 type Cand = { id: number; req_id: number; req_number: string; line_no: number; description: string; unit: string; approved_qty: number; est_price: number };
-type Sup = { id: number; name: string; phone?: string };
 type Direct = { description: string; unit: string; qty: number | string; unit_price: number | string; item_id: number | null; has_expiry: boolean };
 type Item = { id: number; name: string; unit: string };
 const blank = (): Direct => ({ description: "", unit: "pcs", qty: "", unit_price: "", item_id: null, has_expiry: false });
@@ -25,9 +25,10 @@ export default function PoForm(props: {
     })),
   );
   const [supplier, setSupplier] = useState<string>(props.header.supplier_id ? String(props.header.supplier_id) : "");
-  const [search, setSearch] = useState("");
+  const [newName, setNewName] = useState("");
+  const [contact, setContact] = useState<string>(props.header.contact_person || "");
+  const [autoContact, setAutoContact] = useState("");
   const [vat, setVat] = useState(String(props.header.vat_rate ?? props.vatDefault));
-  const match = (s: Sup) => !search || s.name.toLowerCase().includes(search.toLowerCase());
   const [direct, setDirect] = useState<Direct[]>(() => (props.direct.length ? props.direct : props.candidates.length ? [] : [blank()]));
   const updDirect = (i: number, patch: Partial<Direct>) => setDirect((d) => d.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   const pickItem = (i: number, name: string) => {
@@ -141,31 +142,35 @@ export default function PoForm(props: {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="sm:col-span-2">
             <label className="label" htmlFor="supsearch">Supplier *</label>
-            <input id="supsearch" className="input mb-1" placeholder="Search suppliers…" value={search} onChange={(e) => setSearch(e.target.value)} />
-            <select name="supplier" className="input" value={supplier} onChange={(e) => setSupplier(e.target.value)} required aria-label="Supplier" size={6}>
-              <optgroup label="This company">
-                {props.suppliers.mine.filter(match).map((s) => <option key={s.id} value={s.id}>{s.name}{s.phone ? ` · ${s.phone}` : ""}</option>)}
-              </optgroup>
-              {groups.map(([company, list]) => (
-                <optgroup key={company} label={`From ${company} (copied in when picked)`}>
-                  {list.filter(match).map((s) => <option key={s.id} value={`other:${s.id}`}>{s.name}</option>)}
-                </optgroup>
-              ))}
-              <option value="new">+ New supplier…</option>
-            </select>
+            <SupplierPicker
+              mine={props.suppliers.mine}
+              groups={groups}
+              value={supplier}
+              onChange={(v, s, typed) => {
+                setSupplier(v);
+                if (v === "new") setNewName(typed || "");
+                // fill the contact from the supplier, but never overwrite what was typed by hand
+                if (!contact.trim() || contact === autoContact) {
+                  const c = s?.contact_person ? [s.contact_person, s.phone].filter(Boolean).join(" ") : "";
+                  setContact(c);
+                  setAutoContact(c);
+                }
+              }}
+            />
           </div>
           {supplier === "new" && (
-            <div className="grid grid-cols-1 gap-3 sm:col-span-2 sm:grid-cols-2">
-              <div><label className="label">New supplier name *</label><input name="new_supplier_name" className="input" required /></div>
+            <div className="grid grid-cols-1 gap-3 rounded-lg bg-slate-50 p-3 ring-1 ring-slate-200 ring-inset sm:col-span-2 sm:grid-cols-2 lg:col-span-4 lg:grid-cols-4">
+              <div className="text-sm font-medium text-slate-700 sm:col-span-2 lg:col-span-4">New supplier details <span className="font-normal text-slate-500">— saved to Suppliers when the PO is raised</span></div>
+              <div><label className="label">New supplier name *</label><input name="new_supplier_name" className="input" required autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} /></div>
               <div><label className="label">Phone</label><input name="new_supplier_phone" className="input" /></div>
               <div><label className="label">Email</label><input name="new_supplier_email" type="email" className="input" /></div>
               <div><label className="label">TRN</label><input name="new_supplier_trn" className="input" /></div>
-              <div className="sm:col-span-2"><label className="label">Address</label><input name="new_supplier_address" className="input" /></div>
+              <div className="sm:col-span-2 lg:col-span-4"><label className="label">Address</label><input name="new_supplier_address" className="input" /></div>
             </div>
           )}
           <div><label className="label" htmlFor="payment_terms">Payment terms</label><input id="payment_terms" name="payment_terms" className="input" defaultValue={props.header.payment_terms || ""} placeholder="e.g. 30 days PDC" /></div>
           <div><label className="label" htmlFor="delivery_date">Delivery date</label><input id="delivery_date" name="delivery_date" type="date" className="input" defaultValue={props.header.delivery_date || ""} /></div>
-          <div><label className="label" htmlFor="contact_person">Contact person</label><textarea id="contact_person" name="contact_person" rows={2} className="input" placeholder="One per line, e.g. Francisca 0501859349" defaultValue={props.header.contact_person || ""} /></div>
+          <div><label className="label" htmlFor="contact_person">Contact person</label><textarea id="contact_person" name="contact_person" rows={2} className="input" placeholder="One per line, e.g. Francisca 0501859349" value={contact} onChange={(e) => setContact(e.target.value)} /></div>
           <div><label className="label" htmlFor="vat_rate">VAT rate %</label><input id="vat_rate" name="vat_rate" type="number" step="any" className="input" value={vat} onChange={(e) => setVat(e.target.value)} /></div>
           <div><label className="label" htmlFor="quotation_ref">Quotation reference</label><input id="quotation_ref" name="quotation_ref" className="input" defaultValue={props.header.quotation_ref || ""} /></div>
           <div><label className="label" htmlFor="quotation_date">Quotation date</label><input id="quotation_date" name="quotation_date" type="date" className="input" defaultValue={props.header.quotation_date || ""} /></div>

@@ -780,10 +780,10 @@ export function deleteItem(ctx: Ctx, itemId: number): Result {
 // Suppliers
 // =====================================================================================
 export function supplierOptions(cid: number) {
-  const mine = all<any>("SELECT id, name, phone FROM co_suppliers WHERE company_id=? AND active=1 ORDER BY name", cid);
+  const mine = all<any>("SELECT id, name, phone, email, contact_person FROM co_suppliers WHERE company_id=? AND active=1 ORDER BY name", cid);
   const seen = new Set(mine.map((x) => x.name.trim().toLowerCase()));
   const others = all<any>(
-    `SELECT s.id, s.name, s.phone, c.name company FROM co_suppliers s JOIN companies c ON c.id=s.company_id
+    `SELECT s.id, s.name, s.phone, s.email, s.contact_person, c.name company FROM co_suppliers s JOIN companies c ON c.id=s.company_id
      WHERE s.company_id<>? AND s.active=1 AND c.active=1 AND c.is_construction=1 ORDER BY c.id, s.name`, cid,
   );
   const groups: Record<string, any[]> = {};
