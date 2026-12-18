@@ -1,0 +1,27 @@
+import { all } from "./db";
+import { freeStock, sites } from "./queries";
+
+/** Options for the MRF form: active sites, delivery zones per site, known stock item names. */
+export function requestFormData(cid: number) {
+  const siteList = sites(cid);
+  const zones: Record<number, string[]> = {};
+  for (const z of all<any>("SELECT z.site_id, z.name FROM mr_zones z JOIN mr_sites s ON s.id=z.site_id WHERE s.company_id=? ORDER BY z.name", cid)) (zones[z.site_id] ||= []).push(z.name);
+  const items = all<any>("SELECT DISTINCT name FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", cid).map((r) => r.name);
+  // Live stock check while typing: free stock (balance minus what other open lines are holding) per item per store
+  const stock: { name: string; unit: string; free: Record<number, number> }[] = [];
+  const held = all<any>(
+    `SELECT i.id, i.name, i.unit, l.site_id FROM mr_items i JOIN mr_stock_ledger l ON l.item_id=i.id
+     WHERE i.company_id=? AND i.hidden=0 GROUP BY i.id, l.site_id HAVING SUM(l.qty) > 0`, cid,
+  );
+  for (const h of held) {
+    let e = stock.find((x) => x.name === h.name && x.unit === h.unit);
+    if (!e) stock.push((e = { name: h.name, unit: h.unit, free: {} }));
+    const f = freeStock(h.id, h.site_id);
+    if (f > 0) e.free[h.site_id] = f;
+  }
+  return { sites: siteList.map((s) => ({ id: s.id, name: s.name, code: s.code, store: s.store_name })), zones, items, stock };
+}
+
+export function zonesFor(siteId: number): string[] {
+  return all<any>("SELECT name FROM mr_zones WHERE site_id=? ORDER BY name", siteId).map((z) => z.name);
+}

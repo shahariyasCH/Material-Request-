@@ -1,0 +1,370 @@
+"use server";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { redirect } from "next/navigation";
+import { login, logout, requireCtx, setCompany, type AppCtx } from "@/lib/auth";
+import { UPLOAD_DIR, one } from "@/lib/db";
+import { checkLink, markLinkUsed, saveEmailSettings, sendTestMail } from "@/lib/mail";
+import * as mr from "@/lib/mr";
+import { MrError, canReports, canSettings, getLines, loadWho, type Ctx } from "@/lib/queries";
+import { emailReport } from "@/lib/report";
+
+const str = (fd: FormData, k: string) => String(fd.get(k) ?? "");
+const num = (fd: FormData, k: string) => Number(fd.get(k));
+
+function withMsg(target: string, kind: "ok" | "err", msg: string) {
+  const u = new URL(target, "http://x");
+  u.searchParams.delete("ok");
+  u.searchParams.delete("err");
+  u.searchParams.set(kind, msg);
+  return u.pathname + u.search + u.hash;
+}
+
+/** Run a rule; on success go to `ok` (or back) with its notice, on a rule refusal go back with the message. */
+async function act(back: string, fn: (ctx: AppCtx) => mr.Result | void, ok?: (r: mr.Result) => string): Promise<never> {
+  const ctx = await requireCtx();
+  let to: string;
+  try {
+    const r = fn(ctx) || {};
+    to = withMsg(ok ? ok(r) : back, "ok", r.notice || "Saved.");
+  } catch (e) {
+    if (e instanceof MrError) to = withMsg(back, "err", e.message);
+    else throw e;
+  }
+  redirect(to);
+}
+
+const IMAGE_TYPES: Record<string, string> = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
+async function saveUpload(file: FormDataEntryValue | null, prefix: string): Promise<string | null> {
+  if (!file || typeof file === "string" || file.size === 0) return null;
+  const ext = IMAGE_TYPES[file.type];
+  if (!ext) throw new MrError("Photos and images must be JPEG, PNG or WebP.");
+  if (file.size > 8 * 1024 * 1024) throw new MrError("Image is too large (max 8 MB).");
+  const name = `${prefix}-${crypto.randomBytes(8).toString("hex")}${ext}`;
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  fs.writeFileSync(path.join(UPLOAD_DIR, name), Buffer.from(await file.arrayBuffer()));
+  return name;
+}
+
+// ---------- session ----------
+export async function loginAction(fd: FormData) {
+  const ok = await login(str(fd, "email"), str(fd, "password"));
+  if (!ok) redirect(withMsg("/login", "err", "Wrong email or password."));
+  const next = str(fd, "next");
+  redirect(next.startsWith("/") && !next.startsWith("//") ? next : "/requests");
+}
+export async function logoutAction() {
+  await logout();
+  redirect("/login");
+}
+export async function switchCompanyAction(fd: FormData) {
+  await requireCtx();
+  await setCompany(num(fd, "company_id"));
+  redirect("/requests");
+}
+
+// ---------- requests ----------
+export async function saveRequestAction(fd: FormData) {
+  const id = num(fd, "id") || null;
+  const back = id ? `/requests/${id}/edit` : "/requests/new";
+  const header: mr.HeaderIn = Object.fromEntries(
+    ["site_id", "type", "required_by", "delivery_location", "notes", "requester_role", "vehicle_type", "offloading_method", "offloading_crew", "access_checked", "storage_location"].map((k) => [k, fd.get(k)]),
+  ) as mr.HeaderIn;
+  let lines: mr.LineIn[] = [];
+  try {
+    lines = JSON.parse(str(fd, "lines_json") || "[]");
+  } catch {
+    lines = [];
+  }
+  const submit = str(fd, "intent") === "submit";
+  await act(back, (ctx) => {
+    const r = mr.saveDraft(ctx, id, header, lines);
+    if (!submit) return { id: r.id, notice: "Draft saved." };
+    try {
+      return mr.submitRequest(ctx, r.id!);
+    } catch (e) {
+      if (e instanceof MrError) throw new MrError(`Draft saved, but not submitted: ${e.message}`);
+      throw e;
+    }
+  }, (r) => `/requests/${r.id}`);
+}
+
+export async function submitRequestAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(`/requests/${id}`, (ctx) => mr.submitRequest(ctx, id));
+}
+
+function decisionsFrom(fd: FormData, lineIds: number[]): mr.Decision[] {
+  return lineIds.map((lid) => ({
+    line_id: lid,
+    action: (str(fd, `d_${lid}`) || "skip") as mr.Decision["action"],
+    qty: fd.get(`q_${lid}`) ?? undefined,
+    reason: fd.get(`r_${lid}`) ?? undefined,
+  }));
+}
+
+export async function approveAction(fd: FormData) {
+  const id = num(fd, "request_id");
+  const back = str(fd, "back") || `/requests/${id}`;
+  await act(back, (ctx) => {
+    const ids = getLines(id).filter((l) => l.status === "pending_approval").map((l) => l.id);
+    return mr.approve(ctx, id, decisionsFrom(fd, ids));
+  }, (r) => (back.startsWith("/approvals") ? back : `/requests/${id}${r.next === "stock-check" ? "#stock-check" : ""}`));
+}
+
+export async function amendAction(fd: FormData) {
+  const id = num(fd, "request_id");
+  await act(`/requests/${id}`, (ctx) =>
+    mr.amendLine(ctx, num(fd, "line_id"), {
+      description: fd.get("description"), unit: fd.get("unit"), qty: fd.get("qty"), est_price: fd.get("est_price"),
+      location_of_use: fd.get("location_of_use"), purpose: fd.get("purpose"),
+    }, fd.get("reason")),
+  );
+}
+
+export async function cancelRequestAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(`/requests/${id}`, (ctx) => mr.cancelRequest(ctx, id, fd.get("reason")));
+}
+
+export async function deleteRequestAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(`/requests/${id}`, (ctx) => mr.deleteRequest(ctx, id, fd.get("reason")), () => "/requests");
+}
+
+export async function stockCheckAction(fd: FormData) {
+  const id = num(fd, "request_id");
+  await act(`/requests/${id}#stock-check`, (ctx) =>
+    mr.stockCheck(ctx, num(fd, "line_id"), { item_id: fd.get("item_id"), new_item_name: fd.get("new_item_name"), new_item_reorder: fd.get("new_item_reorder"), result: fd.get("result") }),
+  );
+}
+
+export async function issueAction(fd: FormData) {
+  const id = num(fd, "request_id");
+  await act(`/requests/${id}`, (ctx) => mr.issueLine(ctx, num(fd, "line_id"), { location: fd.get("location"), expected_return: fd.get("expected_return") }));
+}
+
+export async function returnToolAction(fd: FormData) {
+  const id = num(fd, "request_id");
+  await act(`/requests/${id}`, (ctx) => mr.returnTool(ctx, num(fd, "line_id"), { condition: fd.get("condition"), restock: fd.get("restock") ?? "0" }));
+}
+
+export async function closeRequestAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(`/requests/${id}`, (ctx) => mr.closeRequest(ctx, id));
+}
+
+// ---------- purchase orders ----------
+function resolveSupplier(ctx: Ctx, fd: FormData): number | string {
+  const v = str(fd, "supplier");
+  if (v === "new") return mr.createSupplier(ctx, { name: fd.get("new_supplier_name"), phone: fd.get("new_supplier_phone"), email: fd.get("new_supplier_email"), address: fd.get("new_supplier_address"), trn: fd.get("new_supplier_trn") });
+  if (v.startsWith("other:")) return mr.supplierIntoCompany(ctx, Number(v.slice(6)));
+  return v;
+}
+
+export async function savePoAction(fd: FormData) {
+  const id = num(fd, "id") || null;
+  const site = str(fd, "site_id");
+  const back = id ? `/pos/${id}/edit` : `/pos/new?site=${site}`;
+  let lines: mr.PoLineIn[] = [];
+  try {
+    lines = JSON.parse(str(fd, "lines_json") || "[]");
+  } catch {
+    lines = [];
+  }
+  await act(back, (ctx) => {
+    const supplier_id = resolveSupplier(ctx, fd);
+    const header: mr.PoHeaderIn = {
+      site_id: site, supplier_id, payment_terms: fd.get("payment_terms"), delivery_date: fd.get("delivery_date"), contact_person: fd.get("contact_person"),
+      quotation_ref: fd.get("quotation_ref"), quotation_date: fd.get("quotation_date"), notes: fd.get("notes"), vat_rate: fd.get("vat_rate"),
+    };
+    return id ? mr.updatePo(ctx, id, header, lines) : mr.createPo(ctx, header, lines);
+  }, (r) => `/pos/${r.id}`);
+}
+
+const supplierFields = (fd: FormData) => ({
+  name: fd.get("name"), contact_person: fd.get("contact_person"), phone: fd.get("phone"), email: fd.get("email"), address: fd.get("address"),
+  trn: fd.get("trn"), trade_licence: fd.get("trade_licence"), categories: fd.get("categories"),
+});
+export async function saveSupplierAction(fd: FormData) {
+  const id = num(fd, "id") || null;
+  await act(id ? `/suppliers/${id}` : "/suppliers", (ctx) => mr.saveSupplier(ctx, id, supplierFields(fd)), (r) => `/suppliers/${r.id}`);
+}
+export async function setSupplierActiveAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(`/suppliers/${id}`, (ctx) => mr.setSupplierActive(ctx, id, str(fd, "active") === "1"));
+}
+
+export async function decidePoAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(str(fd, "back") || `/pos/${id}`, (ctx) => mr.decidePo(ctx, id, str(fd, "decision") === "approve", fd.get("reason")));
+}
+
+export async function resendPoEmailAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(`/pos/${id}`, (ctx) => mr.resendPoEmail(ctx, id));
+}
+
+export async function poTransitionAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(`/pos/${id}`, (ctx) => mr.poTransition(ctx, id, str(fd, "to") as any, fd.get("reason")));
+}
+
+export async function paymentAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(`/pos/${id}`, (ctx) => mr.logPayment(ctx, id, fd.get("payment_ref")));
+}
+
+export async function receiveAction(fd: FormData) {
+  const id = num(fd, "po_id");
+  const ctx0 = await requireCtx();
+  let photo: string | null = null;
+  try {
+    photo = await saveUpload(fd.get("photo"), `grn-c${ctx0.cid}`);
+  } catch (e) {
+    if (e instanceof MrError) redirect(withMsg(`/pos/${id}/receive`, "err", e.message));
+    throw e;
+  }
+  const ids = String(fd.get("po_line_ids") || "").split(",").filter(Boolean).map(Number);
+  await act(`/pos/${id}/receive`, (ctx) =>
+    mr.receive(ctx, id, { location: fd.get("location"), dn_ref: fd.get("dn_ref"), photo }, ids.map((lid) => ({
+      po_line_id: lid, qty: fd.get(`qty_${lid}`), rejected: fd.get(`rej_${lid}`), reject_reason: fd.get(`rr_${lid}`),
+      batch_date: fd.get(`batch_${lid}`), expiry_date: fd.get(`exp_${lid}`),
+    }))), () => `/pos/${id}`);
+}
+
+// ---------- stock ----------
+export async function createItemAction(fd: FormData) {
+  await act("/stock", (ctx) => mr.createItem(ctx, { name: fd.get("name"), unit: fd.get("unit"), category: fd.get("category"), reorder_level: fd.get("reorder_level") }));
+}
+export async function updateItemAction(fd: FormData) {
+  await act("/stock", (ctx) => mr.updateItem(ctx, num(fd, "id"), { name: fd.get("name"), category: fd.get("category"), reorder_level: fd.get("reorder_level") }));
+}
+export async function stockMoveAction(fd: FormData) {
+  await act("/stock", (ctx) => mr.stockMove(ctx, { item_id: fd.get("item_id"), site_id: fd.get("site_id"), kind: fd.get("kind"), qty: fd.get("qty"), reason: fd.get("reason") }));
+}
+export async function deleteItemAction(fd: FormData) {
+  await act("/stock", (ctx) => mr.deleteItem(ctx, num(fd, "id")));
+}
+
+// ---------- settings ----------
+export async function addRoleAction(fd: FormData) {
+  await act("/settings", (ctx) => mr.addRole(ctx, fd.get("user_id"), fd.get("role"), fd.get("site_id")));
+}
+export async function removeRoleAction(fd: FormData) {
+  await act("/settings", (ctx) => mr.removeRole(ctx, num(fd, "id")));
+}
+export async function saveSettingsAction(fd: FormData) {
+  const ctx0 = await requireCtx();
+  const values: Record<string, unknown> = {};
+  for (const k of ["stale_days", "vat_rate", "report_to", "signer_title", "default_contact"]) if (fd.has(k)) values[k] = fd.get(k);
+  if (fd.has("rules_form")) values.allow_self_approve = fd.get("allow_self_approve") === "1" ? "1" : "0";
+  try {
+    for (const k of ["lpo_letterhead", "lpo_signature", "lpo_stamp"]) {
+      const saved = await saveUpload(fd.get(k), `${k}-c${ctx0.cid}`);
+      if (saved) values[k] = saved;
+      if (fd.get(`remove_${k}`) === "1") values[k] = "";
+    }
+  } catch (e) {
+    if (e instanceof MrError) redirect(withMsg("/settings", "err", e.message));
+    throw e;
+  }
+  await act("/settings", (ctx) => mr.saveSettings(ctx, values));
+}
+export async function saveSiteAction(fd: FormData) {
+  await act("/settings", (ctx) => mr.saveSite(ctx, num(fd, "id") || null, { code: fd.get("code"), name: fd.get("name"), kind: fd.get("kind"), store_name: fd.get("store_name"), project_ref: fd.get("project_ref"), active: fd.get("active") ?? "0" }));
+}
+export async function addZoneAction(fd: FormData) {
+  await act("/settings", (ctx) => mr.addZone(ctx, fd.get("site_id"), fd.get("name")));
+}
+export async function removeZoneAction(fd: FormData) {
+  await act("/settings", (ctx) => mr.removeZone(ctx, num(fd, "id")));
+}
+export async function emailReportAction(fd: FormData) {
+  const back = str(fd, "back") || "/reports";
+  await act(back, (ctx) => {
+    if (!canReports(ctx.who) && !canSettings(ctx.who)) throw new MrError("You cannot send the report.");
+    return { notice: `Report: ${emailReport(ctx.cid, ctx.who)}` };
+  });
+}
+
+// ---------- users ----------
+export async function createUserAction(fd: FormData) {
+  await act("/users", (ctx) => mr.createUser(ctx, { name: fd.get("name"), email: fd.get("email"), password: fd.get("password"), is_admin: fd.get("is_admin") }));
+}
+export async function setPasswordAction(fd: FormData) {
+  await act(str(fd, "back") || "/users", (ctx) => mr.setPassword(ctx, num(fd, "id"), fd.get("password")));
+}
+export async function setUserActiveAction(fd: FormData) {
+  await act("/users", (ctx) => mr.setUserActive(ctx, num(fd, "id"), str(fd, "active") === "1"));
+}
+
+// ---------- one-click email links (act as that approver; every rule still applies) ----------
+function linkDone(base: string, t: string, kind: "ok" | "err", msg: string): never {
+  redirect(withMsg(`${base}?t=${encodeURIComponent(t)}&done=1`, kind, msg));
+}
+
+export async function emailRequestDecisionAction(fd: FormData) {
+  const t = str(fd, "t");
+  const decision = str(fd, "a") === "reject" ? "reject" : "approve";
+  const c = checkLink(t, "request");
+  if (!c.ok) linkDone("/email/request", t, "err", c.reason);
+  const row = c.row;
+  const req = one<any>("SELECT company_id FROM mr_requests WHERE id=?", row.entity_id);
+  if (!req) linkDone("/email/request", t, "err", "This request no longer exists.");
+  const who = loadWho(row.user_id, req.company_id);
+  if (!who) linkDone("/email/request", t, "err", "Your account is not active.");
+  let msg = "";
+  try {
+    const pending = getLines(row.entity_id).filter((l) => l.status === "pending_approval");
+    if (!pending.length) throw new MrError("Nothing on this request is waiting for approval any more.");
+    if (decision === "reject" && !str(fd, "reason").trim()) throw new MrError("A reason is required to reject.");
+    const r = mr.approve({ cid: req.company_id, who }, row.entity_id, pending.map((l) => ({ line_id: l.id, action: decision, reason: fd.get("reason") })), "email link");
+    markLinkUsed(row.id, decision);
+    msg = r.notice || "Done.";
+  } catch (e) {
+    if (e instanceof MrError) linkDone("/email/request", t, "err", e.message);
+    throw e;
+  }
+  linkDone("/email/request", t, "ok", msg);
+}
+
+export async function emailPoDecisionAction(fd: FormData) {
+  const t = str(fd, "t");
+  const decision = str(fd, "a") === "reject" ? "reject" : "approve";
+  const c = checkLink(t, "po");
+  if (!c.ok) linkDone("/email/po", t, "err", c.reason);
+  const row = c.row;
+  const po = one<any>("SELECT company_id FROM mr_pos WHERE id=?", row.entity_id);
+  if (!po) linkDone("/email/po", t, "err", "This PO no longer exists.");
+  const who = loadWho(row.user_id, po.company_id);
+  if (!who) linkDone("/email/po", t, "err", "Your account is not active.");
+  let msg = "";
+  try {
+    const r = mr.decidePo({ cid: po.company_id, who }, row.entity_id, decision === "approve", fd.get("reason"), "email link");
+    markLinkUsed(row.id, decision);
+    msg = r.notice || "Done.";
+  } catch (e) {
+    if (e instanceof MrError) linkDone("/email/po", t, "err", e.message);
+    throw e;
+  }
+  linkDone("/email/po", t, "ok", msg);
+}
+
+// ---------- email check ----------
+export async function testEmailAction(fd: FormData) {
+  const ctx = await requireCtx();
+  if (!ctx.who.isAdmin && !canSettings(ctx.who)) redirect("/requests");
+  const r = await sendTestMail(ctx.cid, { id: ctx.who.id, name: ctx.who.name, email: ctx.who.email });
+  redirect(withMsg(str(fd, "back") || "/outbox", r.ok ? "ok" : "err", r.message));
+}
+
+/** Settings → Email: the system-wide master switch and sender name. Admins only. */
+export async function saveEmailSettingsAction(fd: FormData) {
+  const ctx = await requireCtx();
+  if (!ctx.who.isAdmin) redirect(withMsg("/settings", "err", "Only an admin can change the email settings."));
+  const on = str(fd, "enabled") === "1";
+  saveEmailSettings(ctx.who.id, on, str(fd, "from_name"));
+  redirect(withMsg("/settings", "ok", on ? "Email settings saved. Email is on." : "Email settings saved. Email is off: steps still save, nothing is sent."));
+}

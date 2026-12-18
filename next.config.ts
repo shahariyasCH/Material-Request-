@@ -1,0 +1,23 @@
+import type { NextConfig } from "next";
+
+// This is an internal, fully dynamic app (every page reads the signed-in user and the database),
+// so Cache Components / prerendering are turned off: every request renders fresh.
+const nextConfig: NextConfig = {
+  // Updates build into a separate folder (NEXT_DIST_DIR) while the live app keeps running, then swap: see update-server.cmd
+  distDir: process.env.NEXT_DIST_DIR || ".next",
+  cacheComponents: false,
+  serverExternalPackages: ["nodemailer", "playwright-core"],
+  experimental: {
+    serverActions: { bodySizeLimit: "10mb" },
+  },
+  turbopack: {
+    rules: {
+      "*.css": {
+        loaders: ["@tailwindcss/turbopack"],
+        as: "*.css",
+      },
+    },
+  },
+};
+
+export default nextConfig;

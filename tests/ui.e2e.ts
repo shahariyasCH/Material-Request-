@@ -1,0 +1,384 @@
+// Browser test of the whole flow through the real UI, as each person, against a running server.
+// Run: npm run test:ui   (starts its own production server on a throwaway database)
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { chromium, type Browser, type Page } from "playwright-core";
+
+const PORT = 3100;
+// MR_UI_REAL_MAIL=1: email stays on (.env.local), so the approval email really goes to the Test Gmail (demo addresses are skipped).
+const REAL_MAIL = process.env.MR_UI_REAL_MAIL === "1";
+const BASE = `http://localhost:${PORT}`;
+const PW = "test@1234";
+const TEST = "shahariyaschatheri10@gmail.com";
+const CHROME = ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "/usr/bin/google-chrome"].find((p) => fs.existsSync(p));
+
+const dubai = (days: number) => new Date(Date.now() + 4 * 3600e3 + days * 86400e3).toISOString().slice(0, 10);
+let passed = 0;
+const pageErrors: string[] = [];
+
+async function step(name: string, fn: () => Promise<void>) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  \u2713 ${name}`);
+  } catch (e: any) {
+    console.error(`  \u2717 ${name}\n    ${e?.stack || e}`);
+    throw e;
+  }
+}
+
+async function startServer(): Promise<ChildProcess> {
+  const dir = process.env.MR_UI_DATA_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "mr-ui-"));
+  const child = spawn(process.execPath, [path.join("node_modules", "next", "dist", "bin", "next"), "start", "-p", String(PORT)], {
+    env: { ...process.env, MR_DATA_DIR: dir, APP_URL: BASE, MR_MAIL_TEST_TO: "", ...(REAL_MAIL ? {} : { SMTP_HOST: "" }) }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stderr!.on("data", (d) => process.stderr.write(`[server] ${d}`));
+  for (let i = 0; i < 60; i++) {
+    try {
+      if ((await fetch(`${BASE}/login`)).ok) return child;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error("Server did not start");
+}
+
+async function as(browser: Browser, email: string): Promise<Page> {
+  const ctx = await browser.newContext({ acceptDownloads: true });
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => pageErrors.push(`${email}: ${e.message}`));
+  await page.goto(`${BASE}/login`);
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(PW);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL(/\/requests/);
+  return page;
+}
+
+const flash = (p: Page) => p.locator('[role="status"], [role="alert"]').first().innerText();
+
+async function main() {
+  assert.ok(CHROME, "Chrome or Edge is needed");
+  const server = await startServer();
+  const browser = await chromium.launch({ executablePath: CHROME, headless: true });
+  try {
+    let reqUrl = "";
+    let poUrl = "";
+    let number = "";
+
+    console.log("\nSign in");
+    await step("wrong password is refused; Test signs in", async () => {
+      const p = await (await browser.newContext()).newPage();
+      await p.goto(`${BASE}/requests`);
+      await p.waitForURL(/\/login/);
+      await p.getByLabel("Email").fill(TEST);
+      await p.getByLabel("Password").fill("wrong");
+      await p.getByRole("button", { name: "Sign in" }).click();
+      await p.getByText("Wrong email or password.").waitFor();
+      const t = await as(browser, TEST);
+      await t.getByText("Test · Owner/Admin").waitFor();
+      await t.context().close();
+      await p.context().close();
+    });
+
+    console.log("\nRequester raises an MRF");
+    const eng = await as(browser, "engineer@demo.local");
+    await step("engineer fills the MRF (2 lines, one with expiry) and submits", async () => {
+      await eng.goto(`${BASE}/requests/new`);
+      await eng.getByLabel("Required by (date and time) *").fill(`${dubai(3)}T09:30`);
+      await eng.getByLabel("Your role").fill("Site Engineer");
+      await eng.getByLabel("Delivery location").fill("Gate 2");
+      await eng.getByLabel("Vehicle type").fill("3-ton truck");
+      await eng.getByLabel("Access checked?").selectOption("yes");
+      await eng.locator("#d0").fill("Cement OPC 50kg");
+      await eng.getByText(/Already in stock: Cement OPC 50kg, 120 bag free at JVC Store/).waitFor(); // live stock check
+      await eng.locator("#u0").selectOption("bag");
+      await eng.locator("#q0").fill("30");
+      await eng.locator("#p0").fill("18");
+      await eng.locator("#lu0").fill("GF slab");
+      await eng.locator("#pu0").fill("Slab casting");
+      await eng.getByRole("button", { name: "+ Add line" }).click();
+      await eng.locator("#d1").fill("Bitumen primer");
+      await eng.locator("#u1").selectOption("pail");
+      await eng.locator("#q1").fill("6");
+      await eng.locator("#p1").fill("30");
+      await eng.getByLabel("Has expiry?").nth(1).check();
+      await eng.locator("#sl1").fill("12 months");
+      await eng.getByText("AED 720.00").waitFor();
+      await eng.getByRole("button", { name: "Save & submit for approval" }).click();
+      await eng.waitForURL(/\/requests\/\d+\?ok=/);
+      const msg = await flash(eng);
+      number = /MRF-JVC-\d{4}-\d{4}/.exec(msg)![0];
+      assert.match(msg, REAL_MAIL ? /Emailed approval to Test\./ : /Email is off/);
+      reqUrl = eng.url().split("?")[0];
+      await eng.getByText("Pending approval").first().waitFor();
+    });
+    await step("requester cannot approve their own request (no approval form)", async () => {
+      assert.equal(await eng.getByRole("button", { name: "Save decisions" }).count(), 0);
+      await eng.getByText("Waiting for the request approver").waitFor();
+    });
+
+    console.log("\nApprover (Test) decides");
+    const test = await as(browser, TEST);
+    await step("Test sees it in the Approval Queue, approves 25 of 30 cement and all primer", async () => {
+      await test.goto(`${BASE}/approvals`);
+      await test.getByText(number).waitFor();
+      await test.getByLabel("Approved quantity for line 1").fill("25");
+      await test.getByRole("button", { name: "Save decisions" }).click();
+      await test.waitForURL(/ok=/);
+      assert.match(await flash(test), /2 line\(s\) decided/);
+    });
+    await step("history shows “approved 25 of 30”", async () => {
+      await test.goto(reqUrl);
+      await test.getByText(/approved 25 of 30/).waitFor();
+    });
+
+    console.log("\nStore keeper checks stock");
+    const store = await as(browser, "store@demo.local");
+    await step("store keeper sees the request and does the stock check (cement in stock, primer to buy)", async () => {
+      await store.goto(reqUrl);
+      const forms = store.locator("#stock-check form");
+      assert.equal(await forms.count(), 2);
+      await forms.nth(0).getByRole("button", { name: "Save" }).click();
+      await store.waitForURL(/ok=/);
+      assert.match(await flash(store), /In Stock – ready to issue/);
+      const f2 = store.locator("#stock-check form").first();
+      await f2.getByLabel("Result").selectOption("buy");
+      await f2.getByRole("button", { name: "Save" }).click();
+      await store.waitForURL(/ok=Not/);
+      assert.match(await flash(store), /to buy/);
+    });
+
+    console.log("\nCoordinator raises the PO");
+    const coord = await as(browser, "coordinator@demo.local");
+    await step("coordinator raises an LPO for the primer line", async () => {
+      await coord.goto(`${BASE}/pos`);
+      await coord.getByRole("link", { name: /JVC School Project: 1 line\(s\)/ }).click();
+      await coord.waitForURL(/\/pos\/new\?site=/);
+      await coord.getByLabel("Add Bitumen primer").check();
+      await coord.getByLabel("Unit price").fill("28");
+      const val = await coord.locator("select[name=supplier] option", { hasText: "Al Noor" }).first().getAttribute("value");
+      await coord.locator("select[name=supplier]").selectOption(val!);
+      await coord.getByLabel("Payment terms").fill("30 days");
+      await coord.getByRole("button", { name: "Raise PO for purchase approval" }).click();
+      await coord.waitForURL(/\/pos\/\d+\?ok=/);
+      poUrl = coord.url().split("?")[0];
+      assert.match(await flash(coord), /LPO-\d{4}-\d{4} raised/);
+      await coord.getByText("Waiting for purchase approval").first().waitFor();
+      await coord.getByText("NOT APPROVED").waitFor();
+      assert.equal(await coord.getByRole("button", { name: "Approve purchase" }).count(), 0, "coordinator cannot approve purchases");
+    });
+
+    console.log("\nPurchase approver approves by one-click email link");
+    let link = "";
+    await step("the PO email in the Outbox carries the purchase approver's own approve link", async () => {
+      await test.goto(`${BASE}/outbox`);
+      await test.getByRole("link", { name: /Purchase approval needed/ }).first().click();
+      await test.waitForURL(/outbox\?id=/);
+      const html = (await test.locator("iframe").getAttribute("srcdoc"))!;
+      assert.match(html, /purchase@demo\.local|Purchase Approver/);
+      link = /href="([^"]*\/email\/po\?t=[^"&]+)&amp;a=approve"/.exec(html)![1];
+    });
+    await step("link works without signing in, acts as the purchase approver, and only once", async () => {
+      const anon = await (await browser.newContext()).newPage();
+      await anon.goto(`${link}&a=approve`);
+      await anon.getByText("Acting as").waitFor();
+      await anon.getByText("Purchase Approver (demo)").waitFor();
+      await anon.getByRole("button", { name: "Approve purchase" }).click();
+      await anon.getByText(/Purchase approved/).first().waitFor();
+      await anon.goto(`${link}&a=approve`);
+      await anon.getByText(/already used/).waitFor();
+      await anon.context().close();
+    });
+
+    console.log("\nSend, receive, pay");
+    await step("coordinator marks it sent and confirmed; signature area now approved (no watermark)", async () => {
+      await coord.goto(poUrl);
+      assert.equal(await coord.getByText("NOT APPROVED").count(), 0);
+      await coord.getByRole("button", { name: "Mark sent to supplier" }).click();
+      await coord.waitForURL(/ok=/);
+      await coord.getByRole("button", { name: "Supplier confirmed" }).click();
+      await coord.waitForURL(/ok=.*Confirmed/);
+    });
+    await step("store keeper receives from the Receiving screen with a GRN (shelf-life item needs a date)", async () => {
+      await store.goto(`${BASE}/receiving`);
+      await store.getByRole("heading", { name: "Waiting to be received" }).waitFor();
+      await store.getByRole("link", { name: "Receive" }).first().click();
+      await store.waitForURL(/\/pos\/\d+\/receive/);
+      await store.getByLabel(/Exact unit, area or location where the goods were placed/).fill("Store room B");
+      await store.getByLabel("Delivery note reference").fill("DN-5512");
+      await store.getByRole("button", { name: "Save GRN" }).click();
+      await store.waitForURL(/err=/);
+      assert.match(await flash(store), /batch\/manufacture date or an expiry date/);
+      await store.getByLabel(/Exact unit, area or location where the goods were placed/).fill("Store room B");
+      await store.getByLabel("Expiry date").fill(dubai(365));
+      await store.getByLabel("Rejected").fill("1");
+      await store.getByLabel("Reject reason").fill("Damaged");
+      await store.getByRole("button", { name: "Save GRN" }).click();
+      await store.waitForURL(/\/pos\/\d+\?ok=/);
+      assert.match(await flash(store), /GRN-\d{4}-\d{4} saved\. PO is now Fully Delivered/);
+    });
+    await step("Receiving screen: the PO left the waiting list; the damaged pail is flagged in the goods-received log", async () => {
+      await store.goto(`${BASE}/receiving`);
+      await store.getByText("Nothing on its way").waitFor();
+      await store.getByText("1 pail: Damaged").waitFor();
+      await store.goto(`${BASE}/receiving?show=rejected`);
+      await store.getByRole("heading", { name: "Rejected and damaged goods" }).waitFor();
+      await store.getByText("Store room B").first().waitFor();
+    });
+    await step("accounts logs the payment", async () => {
+      const acc = await as(browser, "accounts@demo.local");
+      await acc.goto(poUrl);
+      await acc.getByLabel("Payment reference *").fill("TT-20261218-01");
+      await acc.getByRole("button", { name: "Log payment" }).click();
+      await acc.waitForURL(/ok=Payment/);
+      await acc.context().close();
+    });
+
+    console.log("\nIssue and close");
+    await step("store keeper issues both lines to exact locations", async () => {
+      await store.goto(reqUrl);
+      for (let i = 0; i < 2; i++) {
+        const form = store.locator("form", { has: store.getByRole("button", { name: "Issue", exact: true }) }).first();
+        await form.getByLabel(/Exact unit, area or location it goes to/).fill(`Level 1, grid A${i + 1}`);
+        await form.getByRole("button", { name: "Issue", exact: true }).click();
+        await store.waitForURL(/ok=Issued/);
+      }
+      await store.getByText("Issued – ready to close").first().waitFor();
+    });
+    await step("close request through the in-app confirm dialog → Closed", async () => {
+      await store.getByRole("button", { name: "Close request" }).click();
+      const dlg = store.getByRole("alertdialog");
+      await dlg.waitFor();
+      await dlg.getByRole("button", { name: "Close request" }).click();
+      await store.waitForURL(/ok=.*closed/);
+      await store.locator("h1").getByText("Closed").waitFor();
+    });
+
+    console.log("\nPrint, reports, stock, settings");
+    await step("MRF print shows the approval table filled from history", async () => {
+      await test.goto(reqUrl.replace("/requests/", "/print/request/"));
+      await test.getByText("Material Request Form (MRF) — JVC School Project").first().waitFor();
+      await test.getByRole("cell", { name: "Store Keeper (demo)" }).waitFor();
+    });
+    await step("MRF and LPO download as PDF", async () => {
+      for (const u of [reqUrl.replace("/requests/", "/api/pdf/request/"), poUrl.replace("/pos/", "/api/pdf/po/")]) {
+        const r = await test.request.get(u);
+        assert.equal(r.status(), 200, u);
+        assert.equal(r.headers()["content-type"], "application/pdf");
+        assert.equal((await r.body()).subarray(0, 5).toString(), "%PDF-");
+      }
+    });
+    await step("LPO print shows totals with VAT and the amount in words", async () => {
+      await test.goto(poUrl.replace("/pos/", "/print/po/"));
+      await test.getByText("LOCAL PURCHASE ORDER").waitFor();
+      await test.getByText("One Hundred Seventy Six dirhams and Forty fils only").waitFor();
+    });
+    await step("stock shows the ledger: cement 120 − 25 = 95, primer 6 in, 6 out", async () => {
+      await store.goto(`${BASE}/stock`);
+      const row = store.locator("tr", { hasText: "Cement OPC 50kg" }).first();
+      await row.getByText("95").first().waitFor();
+      await store.getByRole("cell", { name: "-6 pail" }).waitFor();
+    });
+    await step("store keeper edits a stock number in the table: 95 → 90, saved as an adjustment", async () => {
+      const row = store.locator("tr", { hasText: "Cement OPC 50kg" }).first();
+      await row.getByRole("button", { name: /Edit Cement OPC 50kg at .* \(now 95 / }).click();
+      const pop = store.getByRole("dialog");
+      await pop.getByLabel(/Quantity in store/).fill("90");
+      await pop.getByLabel("Reason").fill("Monthly count");
+      await pop.getByRole("button", { name: "Save" }).click();
+      await store.waitForURL(/[?&](ok|err)=/);
+      assert.match(await flash(store), /Cement OPC 50kg -5 bag/);
+      await row.getByRole("button", { name: /\(now 90 / }).waitFor();
+      await store.getByRole("cell", { name: /Counted 90 \(was 95\) — Monthly count/ }).waitFor();
+    });
+    await step("coordinator raises a PO with no request: types an item and picks a stock item", async () => {
+      await coord.goto(`${BASE}/pos/new`);
+      await coord.getByText("Nothing at this site is waiting to be bought").waitFor();
+      await coord.getByLabel("Item *").first().fill("Safety gloves");
+      await coord.getByLabel("Unit *").first().selectOption("pair");
+      await coord.getByLabel("Qty *").first().fill("10");
+      await coord.getByLabel("Unit price (AED) *").first().fill("5");
+      await coord.getByRole("button", { name: "Add item" }).click();
+      await coord.getByLabel("Item *").nth(1).fill("Cement OPC 50kg");
+      await coord.getByText("Stock item", { exact: true }).waitFor();
+      await coord.getByLabel("Qty *").nth(1).fill("4");
+      await coord.getByLabel("Unit price (AED) *").nth(1).fill("20");
+      await coord.getByText("AED 136.50").waitFor(); // (50 + 80) + 5% VAT
+      const val = await coord.locator("select[name=supplier] option", { hasText: "Al Noor" }).first().getAttribute("value");
+      await coord.locator("select[name=supplier]").selectOption(val!);
+      await coord.getByRole("button", { name: "Raise PO for purchase approval" }).click();
+      await coord.waitForURL(/\/pos\/\d+\?ok=/);
+      assert.match(await flash(coord), /LPO-\d{4}-\d{4} raised/);
+      await coord.getByText(/2 lines bought directly/).waitFor();
+      assert.equal(await coord.getByText("Direct purchase", { exact: true }).count(), 2);
+    });
+    await step("suppliers: list with last quote and delivery, supplier page with price history; add a supplier", async () => {
+      await coord.goto(`${BASE}/suppliers`);
+      const row = coord.locator("tr", { hasText: "Al Noor Building Materials LLC" }).first();
+      await row.waitFor();
+      await coord.getByRole("link", { name: "Al Noor Building Materials LLC" }).first().click();
+      await coord.waitForURL(/\/suppliers\/\d+/);
+      await coord.getByRole("heading", { name: "Price history" }).waitFor();
+      await coord.getByRole("cell", { name: "Bitumen primer" }).first().waitFor();
+      await coord.goto(`${BASE}/suppliers`);
+      await coord.locator("#sup_name").fill("Dubai Tools Trading");
+      await coord.locator("#sup_trade_licence").fill("TL-778");
+      await coord.locator("#sup_categories").fill("Power tools, generators");
+      await coord.getByRole("button", { name: "Add supplier" }).click();
+      await coord.waitForURL(/\/suppliers\/\d+\?ok=/);
+      assert.match(await flash(coord), /Dubai Tools Trading added/);
+      await coord.getByText("TL-778").waitFor();
+    });
+    await step("“My requests” shows only the requests I raised", async () => {
+      await test.goto(`${BASE}/requests?mine=1`);
+      await test.getByRole("heading", { name: "My Requests" }).waitFor();
+      await eng.goto(`${BASE}/requests`);
+      await eng.getByRole("heading", { name: "My Requests" }).waitFor();
+      await eng.getByRole("link", { name: number }).first().waitFor();
+    });
+    await step("reports load with tiles and the CSV export downloads", async () => {
+      await test.goto(`${BASE}/reports`);
+      await test.getByText("Awaiting approval").waitFor();
+      const [dl] = await Promise.all([test.waitForEvent("download"), test.getByRole("link", { name: "Export CSV" }).click()]);
+      const csv = fs.readFileSync((await dl.path())!, "utf8");
+      assert.match(csv, new RegExp(number));
+      assert.match(csv, /Closed/);
+    });
+    await step("settings, users and outbox pages open for Test; hidden from the engineer", async () => {
+      for (const p of ["/settings", "/users", "/outbox", "/stock", "/pos", "/approvals"]) {
+        const r = await test.goto(`${BASE}${p}`);
+        assert.equal(r!.status(), 200, p);
+      }
+      await eng.goto(`${BASE}/settings`);
+      await eng.waitForURL(/\/requests$/);
+      assert.equal(await eng.getByRole("link", { name: "Settings" }).count(), 0);
+    });
+
+    console.log("\nDelete a draft with the confirm dialog");
+    await step("engineer saves a draft and deletes it", async () => {
+      await eng.goto(`${BASE}/requests/new`);
+      await eng.getByLabel("Required by (date and time) *").fill(`${dubai(2)}T08:00`);
+      await eng.locator("#d0").fill("Gloves");
+      await eng.locator("#u0").selectOption("pair");
+      await eng.locator("#q0").fill("10");
+      await eng.locator("#p0").fill("5");
+      await eng.getByRole("button", { name: "Save draft" }).click();
+      await eng.waitForURL(/ok=Draft/);
+      await eng.getByRole("button", { name: "Delete" }).click();
+      await eng.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+      await eng.waitForURL(/\/requests\?ok=/);
+      assert.match(await flash(eng), /deleted/);
+    });
+
+    assert.deepEqual(pageErrors, [], "no browser errors");
+    console.log(`\nAll ${passed} UI checks passed.\n`);
+  } finally {
+    await browser.close();
+    server.kill();
+  }
+}
+
+main().catch(() => process.exit(1));

@@ -1,0 +1,111 @@
+@import "tailwindcss";
+
+/*
+  Design system notes (Refactoring UI):
+  - Hierarchy comes from weight and colour, not size: labels are smaller/greyer, values darker.
+  - One spacing scale (Tailwind's), generous whitespace, fewer borders: cards are separated by a
+    soft ring + shadow, table rows by hairlines only.
+  - Greys are slightly cool (slate). One brand colour (indigo) used sparingly for primary actions,
+    links and the current place. Status colours always come with a dot/icon + label.
+*/
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+  --shadow-xs: 0 1px 2px 0 rgb(16 24 40 / 0.05);
+  --shadow-card: 0 1px 2px 0 rgb(16 24 40 / 0.04), 0 1px 3px 0 rgb(16 24 40 / 0.04);
+  --shadow-pop: 0 12px 32px -8px rgb(16 24 40 / 0.18), 0 4px 8px -4px rgb(16 24 40 / 0.06);
+}
+
+html { color-scheme: light; }
+body { position: relative; background: #f6f7f9; color: #0f172a; font-feature-settings: "cv11", "ss01"; }
+.root { isolation: isolate; }
+
+@layer components {
+  /* surfaces */
+  .card { @apply rounded-xl bg-white p-5 shadow-card ring-1 ring-slate-900/[0.06]; }
+  .card-flush { @apply overflow-hidden rounded-xl bg-white shadow-card ring-1 ring-slate-900/[0.06]; }
+  .card-title { @apply mb-4 text-[15px] font-semibold tracking-tight text-slate-900; }
+  .card-sub { @apply -mt-3 mb-4 text-[13px] text-slate-500; }
+
+  /* form controls */
+  .label { @apply mb-1.5 block text-[13px] font-medium text-slate-700; }
+  .hint { @apply mt-1 text-xs text-slate-500; }
+  .input {
+    @apply block min-h-9 w-full rounded-lg border-0 bg-white px-3 py-1.5 text-sm text-slate-900 shadow-xs ring-1 ring-slate-300 ring-inset
+      placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-600 focus:outline-none
+      disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 disabled:ring-slate-200;
+  }
+  select.input:not([size]) {
+    @apply appearance-none bg-no-repeat pr-9;
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%2364748b'%3e%3cpath fill-rule='evenodd' d='M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z' clip-rule='evenodd'/%3e%3c/svg%3e");
+    background-position: right 0.6rem center;
+    background-size: 1.1rem;
+  }
+  select.input[size] { @apply py-1; }
+  input[type="checkbox"]:not(.switch) { @apply size-4 rounded border-slate-300 accent-indigo-600; }
+
+  /* buttons */
+  .btn {
+    @apply inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-white px-3.5 text-sm font-semibold whitespace-nowrap text-slate-800
+      shadow-xs ring-1 ring-slate-300 transition-colors ring-inset hover:bg-slate-50
+      focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600
+      disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary { @apply bg-indigo-600 text-white ring-0 hover:bg-indigo-500; }
+  .btn-success { @apply bg-emerald-600 text-white ring-0 hover:bg-emerald-500; }
+  .btn-danger { @apply bg-rose-600 text-white ring-0 hover:bg-rose-500; }
+  .btn-ghost { @apply bg-transparent shadow-none ring-0 hover:bg-slate-100; }
+  .btn-danger-ghost { @apply bg-transparent text-rose-700 shadow-none ring-0 hover:bg-rose-50; }
+  .btn-sm { @apply h-8 rounded-md px-2.5 text-[13px]; }
+
+  /* tables: hairlines only, quiet headers, tabular numbers */
+  .tbl { @apply w-full border-collapse text-sm; }
+  .tbl th { @apply border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 text-left text-xs font-medium whitespace-nowrap text-slate-500; }
+  .tbl td { @apply border-b border-slate-100 px-4 py-3 align-top text-slate-700; }
+  .tbl tbody tr:last-child td { @apply border-b-0; }
+  .tbl .num { @apply text-right tabular-nums; }
+  .card .tbl th:first-child, .card .tbl td:first-child { @apply pl-0; }
+  .card .tbl th:last-child, .card .tbl td:last-child { @apply pr-0; }
+  .card .tbl th { @apply bg-transparent; }
+
+  .link { @apply font-medium text-indigo-600 hover:text-indigo-500 hover:underline; }
+  .muted { @apply text-slate-500; }
+  .kbd { @apply rounded border border-slate-200 bg-slate-50 px-1.5 text-[11px] font-medium text-slate-500; }
+
+  /* floating layers (Radix + Base UI) */
+  .pop { @apply rounded-xl bg-white p-1 shadow-pop ring-1 ring-slate-900/10 outline-none; }
+  .pop-item { @apply flex cursor-default items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-slate-700 outline-none select-none data-[highlighted]:bg-slate-100 data-[highlighted]:text-slate-900; }
+}
+
+@keyframes overlay-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes content-in { from { opacity: 0; transform: translate(-50%, -48%) scale(.97) } to { opacity: 1; transform: translate(-50%, -50%) scale(1) } }
+@keyframes drawer-in { from { transform: translateX(-100%) } to { transform: translateX(0) } }
+.anim-overlay { animation: overlay-in 150ms ease-out; }
+.anim-content { animation: content-in 160ms cubic-bezier(.16, 1, .3, 1); }
+.anim-drawer { animation: drawer-in 200ms cubic-bezier(.16, 1, .3, 1); }
+
+/* Phones: 16px text in boxes, so iPhone Safari does not zoom the page when a box is tapped */
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px; }
+}
+
+/* Phones: plain tables marked .tbl-stack show each row as a block, with the column name beside each value
+   (labels are filled in by components/StackLabels.tsx) */
+@media (max-width: 767px) {
+  table.tbl-stack, table.tbl-stack tbody, table.tbl-stack tfoot, table.tbl-stack tr, table.tbl-stack td { display: block; width: 100%; }
+  table.tbl-stack thead { display: none; }
+  table.tbl-stack tr { padding: 12px 16px; border-bottom: 1px solid var(--color-slate-100); }
+  table.tbl-stack tbody tr:last-child { border-bottom: 0; }
+  .card table.tbl-stack tr { padding-left: 0; padding-right: 0; }
+  table.tbl-stack td { position: relative; border: 0 !important; padding: 3px 0 !important; text-align: left !important;
+    min-width: 0 !important; max-width: none !important; white-space: normal !important; }
+  table.tbl-stack td[data-label] { padding-left: 38% !important; min-height: 26px; }
+  table.tbl-stack td[data-label]::before { content: attr(data-label); position: absolute; left: 0; top: 4px; width: 35%;
+    font-size: 12px; line-height: 1.3; color: var(--color-slate-500); }
+  table.tbl-stack td:empty { display: none; }
+}
+
+@media print {
+  .no-print { display: none !important; }
+  body { background: #fff; }
+  @page { margin: 12mm; }
+}

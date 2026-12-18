@@ -1,0 +1,238 @@
+import { redirect } from "next/navigation";
+import { addRoleAction, addZoneAction, emailReportAction, removeRoleAction, removeZoneAction, saveEmailSettingsAction, saveSettingsAction, saveSiteAction, testEmailAction } from "@/app/actions";
+import { emailOffReason, emailSettings, smtpReady } from "@/lib/mail";
+import { requireCtx } from "@/lib/auth";
+import { all } from "@/lib/db";
+import { imageData } from "@/lib/lpo";
+import { canSettings, sites } from "@/lib/queries";
+import { ROLES } from "@/lib/shared";
+import { Flash, PageHead } from "@/components/ui";
+import Tabs from "@/components/Tabs";
+import Toggle from "@/components/Toggle";
+import { CheckCircle2, CircleAlert, Mail, Send, X } from "lucide-react";
+
+function RoleCard({ role, help, rows, users, stores }: { role: string; help: string; rows: any[]; users: any[]; stores?: any[] }) {
+  const mine = rows.filter((r) => r.role === role);
+  return (
+    <div className="flex flex-col rounded-xl bg-white p-4 ring-1 ring-slate-900/8">
+      <div className="flex items-center justify-between"><div className="text-sm font-semibold text-slate-900">{ROLES[role]}</div><span className="rounded-full bg-slate-100 px-2 text-xs font-medium tabular-nums text-slate-600">{mine.length}</span></div>
+      <p className="mb-3 mt-0.5 text-xs text-slate-500">{help}</p>
+      <ul className="mb-3 flex-1 space-y-1.5">
+        {!mine.length && <li className="text-sm text-slate-400">Nobody yet</li>}
+        {mine.map((r) => (
+          <li key={r.id} className="flex items-center justify-between gap-2 text-sm">
+            <span className="min-w-0"><span className="font-medium text-slate-800">{r.name}</span> <span className="text-xs text-slate-500">{r.email}</span>{role === "store_keeper" && <span className="ml-1 rounded bg-slate-100 px-1.5 text-xs">{r.store_name || "All stores"}</span>}</span>
+            <form action={removeRoleAction} data-confirm={`Remove ${ROLES[role]} from ${r.name}?`} data-confirm-title="Remove role" data-confirm-ok="Remove" data-confirm-tone="danger">
+              <input type="hidden" name="id" value={r.id} /><button className="btn btn-sm btn-ghost" type="submit" aria-label={`Remove ${r.name}`}><X className="size-4" aria-hidden /></button>
+            </form>
+          </li>
+        ))}
+      </ul>
+      <form action={addRoleAction} className="flex flex-wrap gap-2">
+        <input type="hidden" name="role" value={role} />
+        <select name="user_id" className="input w-full min-w-0" required aria-label={`Person to add as ${ROLES[role]}`}>
+          <option value="">Add a person…</option>
+          {users.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.email})</option>)}
+        </select>
+        {stores && (
+          <select name="site_id" className="input min-w-0 flex-1" aria-label="Store">
+            <option value="">All stores</option>{stores.map((s) => <option key={s.id} value={s.id}>{s.store_name}</option>)}
+          </select>
+        )}
+        <button className="btn btn-sm" type="submit">Add</button>
+      </form>
+    </div>
+  );
+}
+
+/** System-wide email settings (app_email_settings): master switch, sender name, server status, test. */
+function EmailTab() {
+  const es = emailSettings();
+  const off = emailOffReason();
+  const box = process.env.SMTP_FROM || process.env.SMTP_USER || "";
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <section className="card">
+        <h2 className="card-title">Email for all companies</h2>
+        <p className="card-sub">If email is off, every step still saves. The on-screen message then says the email was not sent, and it is kept in the Outbox.</p>
+        <form action={saveEmailSettingsAction} className="space-y-4">
+          <Toggle name="enabled" defaultChecked={es.enabled} label="Send emails" hint="Master switch for every Material Requests email." />
+          <div>
+            <label className="label" htmlFor="from_name">Sender name</label>
+            <input id="from_name" name="from_name" defaultValue={es.from_name} className="input" required maxLength={80} />
+            <p className="hint">Emails show the person who did the step: “Sruthy Suresh via {es.from_name}”. Replies go to that person’s own email.</p>
+          </div>
+          <button className="btn btn-primary" type="submit">Save email settings</button>
+        </form>
+      </section>
+      <section className="card">
+        <h2 className="card-title">Status</h2>
+        <div className={`mb-4 flex items-start gap-2 rounded-lg p-3 text-sm ${off ? "bg-amber-50 text-amber-900" : "bg-emerald-50 text-emerald-900"}`}>
+          {off ? <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden /> : <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden />}
+          <span>{off ? <>Email is <b>off</b>: {off}.</> : <>Email is <b>on</b>. Sending from {box}.</>}</span>
+        </div>
+        <dl className="mb-4 space-y-2 text-sm">
+          <div className="flex justify-between gap-3"><dt className="text-slate-500">Mail server</dt><dd className="text-right">{smtpReady() ? `${process.env.SMTP_HOST}:${process.env.SMTP_PORT || 587}` : "Not set up"}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-slate-500">Company mailbox</dt><dd className="truncate text-right">{box || "—"}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-slate-500">Test mode</dt><dd className="text-right">{process.env.MR_MAIL_TEST_TO ? `On → ${process.env.MR_MAIL_TEST_TO}` : "Off"}</dd></div>
+        </dl>
+        {!smtpReady() && <p className="mb-4 text-xs text-slate-500">The mail server and its password are set in <span className="kbd">.env.local</span> on the server (SMTP_HOST, SMTP_USER, SMTP_PASS), then the app is restarted.</p>}
+        <form action={testEmailAction}><input type="hidden" name="back" value="/settings" /><button className="btn" type="submit"><Send className="size-4" aria-hidden />Send test email to me</button></form>
+      </section>
+    </div>
+  );
+}
+
+export default async function SettingsPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
+  const ctx = await requireCtx();
+  if (!canSettings(ctx.who)) redirect("/requests");
+  const sp = await searchParams;
+  const st = ctx.settings;
+  const users = all<any>("SELECT id, name, email FROM users WHERE active=1 ORDER BY name");
+  const rows = all<any>(
+    `SELECT r.*, u.name, u.email, s.store_name FROM mr_roles r JOIN users u ON u.id=r.user_id LEFT JOIN mr_sites s ON s.id=r.site_id WHERE r.company_id=? ORDER BY u.name`, ctx.cid,
+  );
+  const siteList = sites(ctx.cid, false);
+  const zones = all<any>("SELECT z.* FROM mr_zones z JOIN mr_sites s ON s.id=z.site_id WHERE s.company_id=? ORDER BY z.name", ctx.cid);
+  const images: [string, string][] = [["lpo_letterhead", "Letterhead banner"], ["lpo_signature", "Signature"], ["lpo_stamp", "Stamp"]];
+
+  return (
+    <div>
+      <PageHead eyebrow={ctx.company.name} title="Settings" sub="Everything here is per company. Changes to rules, LPO print and roles are logged in history." />
+      <Flash sp={sp} />
+      <Tabs id="settings" tabs={[
+        { value: "access", label: "Access & roles", content: <>
+      <section className="card">
+        <h2 className="card-title">Approvals &amp; access</h2>
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <RoleCard role="request_approver" help="Gets the request email, approves or rejects requests, sees every request and the Approval Queue, can raise and edit POs." rows={rows} users={users} />
+          <RoleCard role="purchase_approver" help="Gets the PO email and approves or rejects purchases. If nobody has this role, request approvers decide purchases." rows={rows} users={users} />
+          <RoleCard role="settings" help="Opens and changes these settings." rows={rows} users={users} />
+          <RoleCard role="reports" help="Opens History & Reports, the CSV export and the emailed report; sees every request and PO, read only." rows={rows} users={users} />
+        </div>
+      </section>
+
+      <section className="card">
+        <h2 className="card-title">Other roles</h2>
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+          <RoleCard role="store_keeper" help="Stock check, receive, issue and returns for one store or all stores." rows={rows} users={users} stores={siteList} />
+          <RoleCard role="coordinator" help="Sees and routes every request, checks stock at any store, raises POs. Cannot approve purchases." rows={rows} users={users} />
+          <RoleCard role="accounts" help="Sees POs and logs payments. Does not see requests." rows={rows} users={users} />
+        </div>
+      </section>
+
+      </> },
+        { value: "stores", label: "Stores & zones", content: <>
+      <section className="card overflow-x-auto">
+        <h2 className="card-title">Projects, buildings &amp; yards</h2>
+        <table className="tbl tbl-stack">
+          <thead><tr><th>Code</th><th>Name</th><th>Kind</th><th>Store name</th><th>Construction project ref</th><th>Active</th><th></th></tr></thead>
+          <tbody>
+            {[...siteList, null].map((s) => (
+              <tr key={s?.id ?? "new"}>
+                <td colSpan={7} className="p-0">
+                  <form action={saveSiteAction} className="grid grid-cols-2 items-center gap-2 px-2.5 py-2 lg:grid-cols-[90px_1fr_120px_1fr_1fr_70px_90px]">
+                    {s && <input type="hidden" name="id" value={s.id} />}
+                    <input name="code" defaultValue={s?.code || ""} placeholder="Code" className="input uppercase" required aria-label="Code" />
+                    <input name="name" defaultValue={s?.name || ""} placeholder={s ? "" : "New project, building or yard"} className="input" required aria-label="Name" />
+                    <select name="kind" defaultValue={s?.kind || "project"} className="input" aria-label="Kind"><option value="project">Project</option><option value="building">Building</option><option value="yard">Yard</option></select>
+                    <input name="store_name" defaultValue={s?.store_name || ""} placeholder="Store name" className="input" aria-label="Store name" />
+                    <input name="project_ref" defaultValue={s?.project_ref || ""} placeholder="optional" className="input" aria-label="Project reference" />
+                    <label className="flex items-center gap-1 text-sm"><input type="checkbox" name="active" value="1" defaultChecked={s ? !!s.active : true} /> Active</label>
+                    <button className="btn btn-sm" type="submit">{s ? "Save" : "Add"}</button>
+                  </form>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="card">
+        <h2 className="card-title">Delivery zones</h2>
+        <p className="mb-3 text-xs text-slate-500">Gates, floors or zones per site, offered as delivery and placement locations.</p>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {siteList.filter((s) => s.active).map((s) => (
+            <div key={s.id} className="rounded-xl bg-white p-4 ring-1 ring-slate-900/8">
+              <div className="mb-2 font-medium">{s.name}</div>
+              <ul className="mb-2 space-y-1">
+                {zones.filter((z) => z.site_id === s.id).map((z) => (
+                  <li key={z.id} className="flex items-center justify-between text-sm">{z.name}
+                    <form action={removeZoneAction}><input type="hidden" name="id" value={z.id} /><button className="btn btn-sm" type="submit" aria-label={`Remove ${z.name}`}>×</button></form>
+                  </li>
+                ))}
+              </ul>
+              <form action={addZoneAction} className="flex gap-2">
+                <input type="hidden" name="site_id" value={s.id} />
+                <input name="name" className="input" placeholder="e.g. Gate 2, Level 3" required aria-label={`New zone for ${s.name}`} />
+                <button className="btn btn-sm" type="submit">Add</button>
+              </form>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      </> },
+        { value: "rules", label: "Rules & report", content: <>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <section className="card">
+          <h2 className="card-title">Rules</h2>
+          <form action={saveSettingsAction} className="space-y-3">
+            <input type="hidden" name="rules_form" value="1" />
+            <div className="grid grid-cols-2 gap-3">
+              <div><label className="label" htmlFor="stale_days">Days before a request counts as stale</label><input id="stale_days" name="stale_days" type="number" min="1" defaultValue={st.stale_days} className="input" /></div>
+              <div><label className="label" htmlFor="vat_rate">Default PO VAT rate %</label><input id="vat_rate" name="vat_rate" type="number" step="any" defaultValue={st.vat_rate} className="input" /></div>
+            </div>
+            <div><label className="label" htmlFor="tool_approval_threshold">Tool/equipment limit (AED)</label>
+              <input id="tool_approval_threshold" name="tool_approval_threshold" type="number" min="0" step="any" defaultValue={st.tool_approval_threshold || "0"} className="input max-w-48" />
+              <p className="hint">A tool/equipment request worth this much or more is approved only by the purchase approver, like a not-in-stock purchase. 0 = off.</p></div>
+            <Toggle name="allow_self_approve" defaultChecked={st.allow_self_approve === "1"} label="Allow approving your own requests" hint={<span className="text-amber-700">Testing only. Leave off on live.</span>} />
+            <button className="btn btn-primary" type="submit">Save rules</button>
+          </form>
+        </section>
+        <section className="card">
+          <h2 className="card-title">Email boxes</h2>
+          <form action={saveSettingsAction} className="space-y-3">
+            <div><label className="label" htmlFor="new_request_cc">New requests also go to</label><input id="new_request_cc" name="new_request_cc" defaultValue={st.new_request_cc || ""} className="input" placeholder="name@company.com, other@company.com" />
+              <p className="hint">An information copy of each new or amended request, without Approve / Reject buttons. Comma-separated.</p></div>
+            <div><label className="label" htmlFor="report_to">Weekly report goes to</label><input id="report_to" name="report_to" defaultValue={st.report_to} className="input" />
+              <p className="hint">Comma-separated. Empty = the approvers and coordinators.</p></div>
+            <button className="btn btn-primary" type="submit">Save</button>
+          </form>
+          <form action={emailReportAction} className="mt-3"><input type="hidden" name="back" value="/settings" /><button className="btn" type="submit"><Mail className="size-4" aria-hidden />Email report now</button></form>
+        </section>
+      </div>
+
+      </> },
+        { value: "lpo", label: "LPO print", content: <>
+      <section className="card">
+        <h2 className="card-title">LPO print</h2>
+        <form action={saveSettingsAction} encType="multipart/form-data" className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            {images.map(([k, label]) => {
+              const src = imageData(st[k]);
+              return (
+                <div key={k} className="rounded-xl bg-white p-4 ring-1 ring-slate-900/8">
+                  <div className="label">{label} (JPEG, PNG or WebP)</div>
+                  <div className="mb-2 flex h-24 items-center justify-center rounded bg-slate-50">
+                    {src ? <img src={src} alt={label} className="max-h-24 max-w-full object-contain" /> : <span className="text-xs text-slate-400">None uploaded</span>}
+                  </div>
+                  <input type="file" name={k} accept="image/jpeg,image/png,image/webp" className="input" aria-label={`Upload ${label}`} />
+                  {src && <label className="mt-2 flex items-center gap-2 text-xs"><input type="checkbox" name={`remove_${k}`} value="1" /> Remove</label>}
+                </div>
+              );
+            })}
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div><label className="label" htmlFor="signer_title">Signer title</label><input id="signer_title" name="signer_title" defaultValue={st.signer_title} className="input" /></div>
+            <div><label className="label" htmlFor="default_contact">Default contact person</label><input id="default_contact" name="default_contact" defaultValue={st.default_contact} className="input" /></div>
+          </div>
+          <button className="btn btn-primary" type="submit">Save LPO print settings</button>
+        </form>
+      </section>
+      </> },
+        ...(ctx.who.isAdmin ? [{ value: "email", label: "Email", content: <EmailTab /> }] : []),
+      ]} />
+    </div>
+  );
+}

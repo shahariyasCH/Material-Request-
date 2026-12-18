@@ -1,0 +1,103 @@
+// Pure constants and helpers, safe to import anywhere (server, client, emails).
+
+export const UNITS = ["pcs", "bag", "roll", "ton", "kg", "m", "m²", "m³", "ltr", "set", "box", "pail", "drum", "sheet", "length", "pair", "lot"];
+
+export const LINE_STATUS: Record<string, string> = {
+  draft: "Draft",
+  pending_approval: "Pending approval",
+  approved_stock_check: "Approved – stock check",
+  rejected: "Rejected",
+  in_stock: "In Stock – ready to issue",
+  to_buy: "Approved – to buy",
+  po_raised: "PO Raised",
+  partially_delivered: "Partially Delivered",
+  delivered: "Delivered",
+  issued: "Issued",
+  tools_out: "Tools Out",
+  returned: "Returned",
+  cancelled: "Cancelled",
+};
+
+export const REQUEST_STATUS: Record<string, string> = {
+  ...LINE_STATUS,
+  ready_to_close: "Issued – ready to close",
+  closed: "Closed",
+};
+
+export const PO_STATUS: Record<string, string> = {
+  pending_approval: "Waiting for purchase approval",
+  rejected: "Purchase rejected",
+  approved: "Purchase approved – send to supplier",
+  sent: "Sent to Supplier",
+  confirmed: "Confirmed",
+  partially_delivered: "Partially Delivered",
+  fully_delivered: "Fully Delivered",
+  closed: "Closed",
+  cancelled: "Cancelled",
+};
+
+export const ROLES: Record<string, string> = {
+  request_approver: "Request approver",
+  purchase_approver: "Purchase approver",
+  coordinator: "Coordinator",
+  store_keeper: "Store / Yard keeper",
+  accounts: "Accounts",
+  settings: "Settings access",
+  reports: "History & Reports access",
+};
+
+export function statusTone(s: string): string {
+  if (["rejected", "cancelled"].includes(s)) return "bg-red-50 text-red-700 ring-red-200";
+  if (["closed", "issued", "returned", "fully_delivered", "ready_to_close"].includes(s)) return "bg-emerald-50 text-emerald-700 ring-emerald-200";
+  if (["pending_approval", "draft"].includes(s)) return "bg-amber-50 text-amber-800 ring-amber-200";
+  if (["tools_out"].includes(s)) return "bg-violet-50 text-violet-700 ring-violet-200";
+  return "bg-sky-50 text-sky-700 ring-sky-200";
+}
+
+export function money(n: number | null | undefined): string {
+  return Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export function qtyFmt(n: number | null | undefined): string {
+  const v = Number(n || 0);
+  return Number.isInteger(v) ? String(v) : v.toLocaleString("en-US", { maximumFractionDigits: 3 });
+}
+
+const ONES = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+const TENS = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+
+function under1000(n: number): string {
+  const parts: string[] = [];
+  if (n >= 100) {
+    parts.push(`${ONES[Math.floor(n / 100)]} Hundred`);
+    n %= 100;
+  }
+  if (n >= 20) {
+    parts.push(TENS[Math.floor(n / 10)] + (n % 10 ? ` ${ONES[n % 10]}` : ""));
+  } else if (n > 0) parts.push(ONES[n]);
+  return parts.join(" ");
+}
+
+function intWords(n: number): string {
+  if (n === 0) return "Zero";
+  const scales: [number, string][] = [[1e9, "Billion"], [1e6, "Million"], [1e3, "Thousand"]];
+  const out: string[] = [];
+  for (const [v, name] of scales) {
+    if (n >= v) {
+      out.push(`${under1000(Math.floor(n / v))} ${name}`);
+      n %= v;
+    }
+  }
+  if (n > 0) out.push(under1000(n));
+  return out.join(" ");
+}
+
+/** "Three Thousand Forty Five dirhams only" (fils added when present). */
+export function amountInWords(amount: number): string {
+  const total = Math.round(amount * 100);
+  const dirhams = Math.floor(total / 100);
+  const fils = total % 100;
+  let s = `${intWords(dirhams)} dirhams`;
+  if (fils) s += ` and ${intWords(fils)} fils`;
+  return `${s} only`;
+}

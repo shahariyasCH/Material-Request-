@@ -1,0 +1,157 @@
+import { all, one, run } from "./db";
+import { esc, layout, sendToMany, table, type Sender } from "./mail";
+import { notifyToolOverdue } from "./notify";
+import { requestStatus, setting, usersWithRole, companies } from "./queries";
+import { REQUEST_STATUS, money, qtyFmt } from "./shared";
+import { daysAgo, now, today } from "./time";
+
+export type ReportFilter = { from: string; to: string; site?: number; status?: string };
+
+export function defaultFilter(): ReportFilter {
+  return { from: daysAgo(90).slice(0, 10), to: today() };
+}
+
+/** Requests in the filter, with their worked-out status. */
+export function filteredRequests(cid: number, f: ReportFilter) {
+  const rows = all<any>(
+    `SELECT r.*, s.name site_name, s.code site_code, u.name requester_name FROM mr_requests r
+     JOIN mr_sites s ON s.id=r.site_id JOIN users u ON u.id=r.requested_by
+     WHERE r.company_id=? AND r.is_draft=0 AND substr(r.submitted_at,1,10) BETWEEN ? AND ? ${f.site ? "AND r.site_id=?" : ""}
+     ORDER BY r.submitted_at DESC`,
+    ...(f.site ? [cid, f.from, f.to, f.site] : [cid, f.from, f.to]),
+  );
+  const lines = all<any>(
+    `SELECT l.request_id, l.status, l.qty, l.est_price FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id WHERE r.company_id=? AND r.is_draft=0`, cid,
+  );
+  const byReq = new Map<number, any[]>();
+  for (const l of lines) (byReq.get(l.request_id) || byReq.set(l.request_id, []).get(l.request_id)!).push(l);
+  const out = rows.map((r) => {
+    const ls = byReq.get(r.id) || [];
+    return { ...r, status: requestStatus(r, ls), lines: ls.length, value: ls.reduce((s, l) => s + l.qty * l.est_price, 0) };
+  });
+  return f.status ? out.filter((r) => r.status === f.status) : out;
+}
+
+const OPEN_EXCLUDE = ["closed", "cancelled", "rejected", "draft"];
+
+export function tiles(cid: number) {
+  const stale = Number(setting(cid, "stale_days", "7")) || 7;
+  const reqs = filteredRequests(cid, { from: "2000-01-01", to: "2999-12-31" });
+  const awaiting = reqs.filter((r) => r.status === "pending_approval").length;
+  const staleCutoff = daysAgo(stale);
+  const staleList = reqs.filter((r) => !OPEN_EXCLUDE.includes(r.status) && r.submitted_at < staleCutoff);
+  const overdue = overdueTools(cid);
+  const low = lowStock(cid);
+  return { awaiting, stale, staleList, overdue, low };
+}
+
+export function overdueTools(cid: number) {
+  return all<any>(
+    `SELECT l.*, r.number req_number, r.site_id, s.name site_name, u.name requester_name FROM mr_request_lines l
+     JOIN mr_requests r ON r.id=l.request_id JOIN mr_sites s ON s.id=r.site_id JOIN users u ON u.id=r.requested_by
+     WHERE r.company_id=? AND l.status='tools_out' AND l.expected_return < ? ORDER BY l.expected_return`, cid, today(),
+  );
+}
+
+export function lowStock(cid: number) {
+  return all<any>(
+    `SELECT i.id, i.name, i.unit, i.reorder_level, COALESCE(SUM(sl.qty),0) balance FROM mr_items i
+     LEFT JOIN mr_stock_ledger sl ON sl.item_id=i.id WHERE i.company_id=? AND i.hidden=0 AND i.reorder_level > 0
+     GROUP BY i.id HAVING balance <= i.reorder_level ORDER BY i.name`, cid,
+  );
+}
+
+const SPEND_PO = "p.status NOT IN ('cancelled','rejected','pending_approval')";
+
+export function spend(cid: number, f: ReportFilter) {
+  const base = `FROM mr_pos p JOIN mr_po_lines pl ON pl.po_id=p.id JOIN co_suppliers sp ON sp.id=p.supplier_id JOIN mr_sites s ON s.id=p.site_id
+     WHERE p.company_id=? AND ${SPEND_PO} AND substr(p.created_at,1,10) BETWEEN ? AND ? ${f.site ? "AND p.site_id=?" : ""}`;
+  const args = f.site ? [cid, f.from, f.to, f.site] : [cid, f.from, f.to];
+  const amt = "SUM(pl.qty*pl.unit_price*(1+p.vat_rate/100.0))";
+  return {
+    bySupplier: all<any>(`SELECT sp.name k, ${amt} amount, COUNT(DISTINCT p.id) pos ${base} GROUP BY sp.id ORDER BY amount DESC`, ...args),
+    byProject: all<any>(`SELECT s.name k, ${amt} amount, COUNT(DISTINCT p.id) pos ${base} GROUP BY s.id ORDER BY amount DESC`, ...args),
+    byMonth: all<any>(`SELECT substr(p.created_at,1,7) k, ${amt} amount, COUNT(DISTINCT p.id) pos ${base} GROUP BY k ORDER BY k`, ...args),
+  };
+}
+
+export function supplierHistory(cid: number, f: ReportFilter) {
+  return all<any>(
+    `SELECT p.id, p.number, p.status, p.created_at, sp.name supplier, s.name site, SUM(pl.qty*pl.unit_price*(1+p.vat_rate/100.0)) amount
+     FROM mr_pos p JOIN mr_po_lines pl ON pl.po_id=p.id JOIN co_suppliers sp ON sp.id=p.supplier_id JOIN mr_sites s ON s.id=p.site_id
+     WHERE p.company_id=? AND substr(p.created_at,1,10) BETWEEN ? AND ? ${f.site ? "AND p.site_id=?" : ""}
+     GROUP BY p.id ORDER BY sp.name, p.created_at DESC`,
+    ...(f.site ? [cid, f.from, f.to, f.site] : [cid, f.from, f.to]),
+  );
+}
+
+export function countBy<T>(rows: T[], key: (r: T) => string) {
+  const m = new Map<string, number>();
+  for (const r of rows) m.set(key(r), (m.get(key(r)) || 0) + 1);
+  return [...m.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+/** The emailed report (mr_report_html). */
+export function reportHtml(cid: number): string {
+  const company = one<any>("SELECT name FROM companies WHERE id=?", cid)?.name || "";
+  const t = tiles(cid);
+  const last30 = spend(cid, { from: daysAgo(30).slice(0, 10), to: today() });
+  const spend30 = last30.bySupplier.reduce((s, r) => s + r.amount, 0);
+  const newThisWeek = filteredRequests(cid, { from: daysAgo(7).slice(0, 10), to: today() }).length;
+  const f = defaultFilter();
+  const reqs = filteredRequests(cid, f);
+  const sixMonths = spend(cid, { from: daysAgo(183).slice(0, 10), to: today() });
+  const tile = (label: string, v: number | string) =>
+    `<td style="border:1px solid #e5e7eb;padding:10px;text-align:center;width:25%"><div style="font-size:22px;font-weight:bold">${v}</div><div style="font-size:12px;color:#6b7280">${esc(label)}</div></td>`;
+  const sp = spend(cid, f);
+  return layout(`Material Requests report — ${company}`, `
+    <p style="margin:0 0 10px">Spend in the last 30 days: <b>AED ${money(spend30)}</b> · New requests this week: <b>${newThisWeek}</b></p>
+    <table style="border-collapse:collapse;width:100%"><tr>${tile("Awaiting approval", t.awaiting)}${tile(`Open > ${t.stale} days`, t.staleList.length)}${tile("Tools overdue", t.overdue.length)}${tile("Stock running low", t.low.length)}</tr></table>
+    <h3>Requests by status (last 90 days)</h3>${table(["Status", "Requests"], countBy(reqs, (r) => REQUEST_STATUS[r.status] || r.status).map(([k, v]) => [esc(k), v]))}
+    <h3>Requests by project</h3>${table(["Project", "Requests"], countBy(reqs, (r) => r.site_name).map(([k, v]) => [esc(k), v]))}
+    <h3>Requests sitting too long</h3>${t.staleList.length ? table(["Request", "Project", "Status", "Submitted"], t.staleList.map((r) => [esc(r.number), esc(r.site_name), esc(REQUEST_STATUS[r.status]), esc(r.submitted_at)])) : "<p>None.</p>"}
+    <h3>Overdue tools</h3>${t.overdue.length ? table(["Tool", "Request", "Who has it", "Due"], t.overdue.map((l) => [esc(l.description), esc(l.req_number), esc(l.requester_name), esc(l.expected_return)])) : "<p>None.</p>"}
+    <h3>Spend by supplier (last 90 days)</h3>${sp.bySupplier.length ? table(["Supplier", "POs", "AED incl. VAT"], sp.bySupplier.map((r) => [esc(r.k), r.pos, money(r.amount)])) : "<p>No spend.</p>"}
+    <h3>Spend by project</h3>${sp.byProject.length ? table(["Project", "POs", "AED incl. VAT"], sp.byProject.map((r) => [esc(r.k), r.pos, money(r.amount)])) : "<p>No spend.</p>"}
+    <h3>Spend by month (last 6 months)</h3>${sixMonths.byMonth.length ? table(["Month", "POs", "AED incl. VAT"], sixMonths.byMonth.map((r) => [esc(r.k), r.pos, money(r.amount)])) : "<p>No spend.</p>"}
+    <h3>Stock running low</h3>${t.low.length ? table(["Item", "Balance", "Reorder level"], t.low.map((i) => [esc(i.name), `${qtyFmt(i.balance)} ${esc(i.unit)}`, qtyFmt(i.reorder_level)])) : "<p>None.</p>"}
+  `);
+}
+
+/** "Report goes to" (comma-separated), else approvers and coordinators. */
+export function reportRecipients(cid: number) {
+  const list = setting(cid, "report_to").split(",").map((x) => x.trim()).filter(Boolean);
+  if (list.length) return list.map((email) => ({ email, name: email }));
+  return [...usersWithRole(cid, "request_approver"), ...usersWithRole(cid, "coordinator")];
+}
+
+export function emailReport(cid: number, by?: Sender | null): string {
+  const company = one<any>("SELECT name FROM companies WHERE id=?", cid)?.name || "";
+  const html = reportHtml(cid);
+  return sendToMany(cid, reportRecipients(cid), `Material Requests weekly report — ${company}`, () => html,
+    { by, nobody: "nobody is in “Weekly report goes to”, and no approver or coordinator has an email", what: "report",
+      files: [{ filename: `Material-Requests-report-${today()}.pdf`, html }] });
+}
+
+/** Cron: weekly report, for each company, to its report recipients. */
+export function cronWeeklyReport(): string[] {
+  return companies().map((c) => `${c.name}: ${emailReport(c.id)}`);
+}
+
+/** Cron: one alert per overdue tool, logged in the request's history. */
+export function cronToolOverdue(): string[] {
+  const out: string[] = [];
+  for (const c of companies()) {
+    for (const l of overdueTools(c.id)) {
+      if (l.overdue_alert_sent) continue;
+      const r = notifyToolOverdue(c.id, l);
+      run("UPDATE mr_request_lines SET overdue_alert_sent=? WHERE id=?", now(), l.id);
+      run(
+        "INSERT INTO mr_history (company_id, entity, entity_id, ref, action, note, created_at) VALUES (?,?,?,?,?,?,?)",
+        c.id, "request", l.request_id, l.req_number, "Tool overdue alert sent", `${l.description}, due ${l.expected_return}`, now(),
+      );
+      out.push(`${c.name}: ${l.req_number} ${l.description} — ${r}`);
+    }
+  }
+  return out;
+}

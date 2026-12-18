@@ -1,0 +1,141 @@
+"use client";
+import Link from "next/link";
+import { useMemo, useRef } from "react";
+import { createColumnHelper } from "@tanstack/react-table";
+import { AlertTriangle, Wrench } from "lucide-react";
+import type { Features } from "@/lib/table";
+import { PO_STATUS, REQUEST_STATUS, money, qtyFmt } from "@/lib/shared";
+import { fmtDate, fmtDateTime } from "@/lib/time";
+import DataTable, { type Facet } from "./DataTable";
+import { Badge, Empty } from "./ui";
+import StockCell from "./StockCell";
+
+// ---------------- requests ----------------
+export type ReqRow = {
+  id: number; ref: string; site_name: string; type: string; items: string; lines: number; requester_name: string;
+  required_by: string; submitted: string; value: number; status: string; overdue: boolean;
+};
+const rq = createColumnHelper<Features, ReqRow>();
+const reqColumns = [
+  rq.accessor("ref", {
+    header: "Request", sortFn: "alphanumeric",
+    cell: (i) => (
+      <div>
+        <Link className="whitespace-nowrap font-semibold text-slate-900 hover:text-indigo-600" href={`/requests/${i.row.original.id}`}>{i.getValue()}</Link>
+        <div className="flex items-center gap-1 text-xs text-slate-500">{i.row.original.type === "tool" && <Wrench className="size-3" aria-label="Tool/Equipment" />}{i.row.original.site_name}</div>
+      </div>
+    ),
+  }),
+  rq.accessor("items", {
+    header: "Items", enableSorting: false,
+    cell: (i) => <div className="max-w-[22rem] truncate text-slate-600" title={i.getValue()}>{i.getValue()}<span className="ml-1 text-xs text-slate-400">· {i.row.original.lines} line{i.row.original.lines === 1 ? "" : "s"}</span></div>,
+  }),
+  rq.accessor("requester_name", { header: "Raised by", sortFn: "text" }),
+  rq.accessor("required_by", {
+    header: "Required by", sortFn: "alphanumeric",
+    cell: (i) => <span className={`whitespace-nowrap ${i.row.original.overdue ? "font-medium text-rose-700" : ""}`}>{i.row.original.overdue && <AlertTriangle className="mr-1 inline size-3.5" aria-label="Past due" />}{fmtDateTime(i.getValue())}</span>,
+  }),
+  rq.accessor("value", { header: "Est. AED", sortFn: "basic", cell: (i) => money(i.getValue()) }),
+  rq.accessor("status", { header: "Status", filterFn: "equalsString", sortFn: "alphanumeric", cell: (i) => <Badge status={i.getValue()} /> }),
+];
+const REQ_FACET: Facet = {
+  column: "status", label: "status",
+  options: ["draft", "pending_approval", "approved_stock_check", "to_buy", "po_raised", "partially_delivered", "delivered", "in_stock", "tools_out", "ready_to_close", "closed", "rejected", "cancelled"].map((v) => ({ value: v, label: REQUEST_STATUS[v] })),
+};
+
+export function RequestsTable({ rows, initialStatus }: { rows: ReqRow[]; initialStatus?: string }) {
+  return (
+    <DataTable data={rows} columns={reqColumns} facet={REQ_FACET} initialFacet={initialStatus} numeric={["value"]} searchPlaceholder="Search MRF no., item, person…"
+      rowHref={(r) => `/requests/${r.id}`} empty={<Empty title="No requests here">Raise one with “New request”, or clear the filters.</Empty>} />
+  );
+}
+
+// ---------------- purchase orders ----------------
+export type PoRow = { id: number; number: string; created_at: string; supplier_name: string; site_name: string; created_by_name: string; grand: number; payment_ref: string; status: string };
+const pc = createColumnHelper<Features, PoRow>();
+const poColumns = [
+  pc.accessor("number", { header: "LPO", sortFn: "alphanumeric", cell: (i) => <Link className="font-semibold text-slate-900 hover:text-indigo-600" href={`/pos/${i.row.original.id}`}>{i.getValue()}</Link> }),
+  pc.accessor("created_at", { header: "Date", sortFn: "alphanumeric", cell: (i) => <span className="whitespace-nowrap">{fmtDate(i.getValue())}</span> }),
+  pc.accessor("supplier_name", { header: "Supplier", sortFn: "text", cell: (i) => <span className="font-medium text-slate-900">{i.getValue()}</span> }),
+  pc.accessor("site_name", { header: "Deliver to", sortFn: "text" }),
+  pc.accessor("created_by_name", { header: "Raised by", sortFn: "text" }),
+  pc.accessor("grand", { header: "AED incl. VAT", sortFn: "basic", cell: (i) => money(i.getValue()) }),
+  pc.accessor("payment_ref", { header: "Payment", enableSorting: false, cell: (i) => i.getValue() ? <span className="text-xs">{i.getValue()}</span> : <span className="text-slate-300">—</span> }),
+  pc.accessor("status", { header: "Status", filterFn: "equalsString", sortFn: "alphanumeric", cell: (i) => <Badge status={i.getValue()} kind="po" /> }),
+];
+const PO_FACET: Facet = { column: "status", label: "status", options: Object.entries(PO_STATUS).map(([value, label]) => ({ value, label })) };
+
+export function PosTable({ rows }: { rows: PoRow[] }) {
+  return (
+    <DataTable data={rows} columns={poColumns} facet={PO_FACET} numeric={["grand"]} searchPlaceholder="Search LPO, supplier, site…"
+      initialSort={[{ id: "number", desc: true }]} rowHref={(r) => `/pos/${r.id}`} empty={<Empty title="No purchase orders">Raise one from lines marked “to buy”.</Empty>} />
+  );
+}
+
+// ---------------- suppliers ----------------
+export type SupRow = { id: number; name: string; contact: string; categories: string; pos: number; spend: number; last_quote: string; last_delivery: string; active: boolean };
+const su = createColumnHelper<Features, SupRow>();
+const supColumns = [
+  su.accessor("name", {
+    header: "Supplier", sortFn: "text",
+    cell: (i) => (
+      <div>
+        <Link className="font-semibold text-slate-900 hover:text-indigo-600" href={`/suppliers/${i.row.original.id}`}>{i.getValue()}</Link>
+        {!i.row.original.active && <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-500">Inactive</span>}
+        {i.row.original.contact && <div className="text-xs text-slate-500">{i.row.original.contact}</div>}
+      </div>
+    ),
+  }),
+  su.accessor("categories", { header: "Supplies", enableSorting: false, cell: (i) => <div className="max-w-[18rem] truncate text-slate-600" title={i.getValue()}>{i.getValue() || <span className="text-slate-300">—</span>}</div> }),
+  su.accessor("pos", { header: "POs", sortFn: "basic" }),
+  su.accessor("spend", { header: "Spend AED", sortFn: "basic", cell: (i) => money(i.getValue()) }),
+  su.accessor("last_quote", { header: "Last quote", sortFn: "alphanumeric", cell: (i) => i.getValue() ? <span className="whitespace-nowrap">{fmtDate(i.getValue())}</span> : <span className="text-slate-300">—</span> }),
+  su.accessor("last_delivery", { header: "Last delivery", sortFn: "alphanumeric", cell: (i) => i.getValue() ? <span className="whitespace-nowrap">{fmtDate(i.getValue())}</span> : <span className="text-slate-300">—</span> }),
+];
+export function SuppliersTable({ rows }: { rows: SupRow[] }) {
+  return (
+    <DataTable data={rows} columns={supColumns} numeric={["pos", "spend"]} searchPlaceholder="Search suppliers, items…"
+      initialSort={[{ id: "name", desc: false }]} rowHref={(r) => `/suppliers/${r.id}`} empty={<Empty title="No suppliers yet">Add one below, or when raising a PO.</Empty>} />
+  );
+}
+
+// ---------------- stock ----------------
+export type StockRow = { id: number; name: string; unit: string; category: string; reorder: number; total: number; low: boolean; [store: `s_${number}`]: number };
+
+export function StockTable({ rows, stores, actions, editable = [] }: { rows: StockRow[]; stores: { id: number; store_name: string }[]; actions?: Record<number, React.ReactNode>; editable?: number[] }) {
+  const sc = createColumnHelper<Features, StockRow>();
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
+  const editRef = useRef(editable);
+  editRef.current = editable;
+  // columns depend on the company's stores, so they are built once per store list
+  const columns = useStableColumns(stores.map((s) => s.id).join(","), () => [
+    sc.accessor("name", {
+      header: "Item", sortFn: "text",
+      cell: (i) => (
+        <div>
+          <span className="font-medium text-slate-900">{i.getValue()}</span>
+          {i.row.original.low && <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-amber-50 px-1.5 py-px text-[11px] font-semibold text-amber-800 ring-1 ring-amber-600/20"><AlertTriangle className="size-3" aria-hidden />Low</span>}
+          {i.row.original.category && <div className="text-xs text-slate-500">{i.row.original.category}</div>}
+        </div>
+      ),
+    }),
+    sc.accessor("unit", { header: "Unit", enableSorting: false }),
+    ...stores.map((s) =>
+      sc.accessor((r) => r[`s_${s.id}`] || 0, {
+        id: `s_${s.id}`, header: s.store_name, sortFn: "basic",
+        cell: (i) => <StockCell value={(i.getValue() as number) || 0} itemId={i.row.original.id} itemName={i.row.original.name} unit={i.row.original.unit} siteId={s.id} storeName={s.store_name} editable={editRef.current.includes(s.id)} />,
+      }),
+    ),
+    sc.accessor("total", { header: "Total", sortFn: "basic", cell: (i) => <span className="font-semibold text-slate-900">{qtyFmt(i.getValue())}</span> }),
+    sc.display({ id: "actions", header: "Reorder level", cell: (i) => actionsRef.current?.[i.row.original.id] ?? qtyFmt(i.row.original.reorder) }),
+  ]);
+  return (
+    <DataTable data={rows} columns={columns} numeric={["total", ...stores.map((s) => `s_${s.id}`)]} pageSize={20} searchPlaceholder="Search items…"
+      initialSort={[{ id: "name", desc: false }]} empty={<Empty title="No stock items yet" />} />
+  );
+}
+
+function useStableColumns<T>(key: string, make: () => T): T {
+  return useMemo(make, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+}

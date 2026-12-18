@@ -1,0 +1,198 @@
+import { all, one, val } from "./db";
+
+export class MrError extends Error {}
+export function fail(msg: string): never {
+  throw new MrError(msg);
+}
+
+export type Role = { role: string; site_id: number | null };
+export type Who = { id: number; name: string; email: string; isAdmin: boolean; roles: Role[] };
+export type Ctx = { cid: number; who: Who };
+
+export function loadWho(userId: number, cid: number): Who | null {
+  const u = one<any>("SELECT * FROM users WHERE id=? AND active=1", userId);
+  if (!u) return null;
+  const roles = all<Role>("SELECT role, site_id FROM mr_roles WHERE company_id=? AND user_id=?", cid, userId);
+  return { id: u.id, name: u.name, email: u.email, isAdmin: !!u.is_admin, roles };
+}
+
+export function getSettings(cid: number): Record<string, string> {
+  const rows = all<{ key: string; value: string }>("SELECT key, value FROM mr_settings WHERE company_id=?", cid);
+  return Object.fromEntries(rows.map((r) => [r.key, r.value ?? ""]));
+}
+export function setting(cid: number, key: string, def = ""): string {
+  return val<string>("SELECT value FROM mr_settings WHERE company_id=? AND key=?", cid, key) ?? def;
+}
+
+// ---------- permission checks (the brief's mr_* checks) ----------
+export const has = (w: Who, role: string) => w.roles.some((r) => r.role === role);
+export const hasAnyRole = (w: Who) => w.roles.length > 0;
+/** Owner/Admin, coordinator, request approver. */
+export const seesAll = (w: Who) => w.isAdmin || has(w, "coordinator") || has(w, "request_approver");
+/** Coordinator powers: Owner/Admin, coordinator. */
+export const canManage = (w: Who) => w.isAdmin || has(w, "coordinator");
+/** Store work at a site: managers, or a store keeper of that site or of all sites. */
+export const keepsSite = (w: Who, siteId: number) =>
+  canManage(w) || w.roles.some((r) => r.role === "store_keeper" && (r.site_id === null || r.site_id === siteId));
+export const isStoreKeeper = (w: Who) => has(w, "store_keeper");
+export const poCanEdit = (w: Who) => canManage(w) || has(w, "request_approver") || has(w, "purchase_approver");
+export const canSeePos = (w: Who) => w.isAdmin || hasAnyRole(w);
+export const canReports = (w: Who) => seesAll(w) || has(w, "reports");
+export const canSettings = (w: Who) => w.isAdmin || has(w, "settings");
+export const canApproveRequests = (w: Who) => has(w, "request_approver");
+export const canLogPayment = (w: Who) => w.isAdmin || has(w, "accounts");
+export const canSeeSuppliers = (w: Who) => poCanEdit(w) || canReports(w) || canSettings(w);
+
+export function companyHasPurchaseApprover(cid: number): boolean {
+  return Number(val("SELECT COUNT(*) FROM mr_roles WHERE company_id=? AND role='purchase_approver'", cid)) > 0;
+}
+/** Only a purchase approver decides; if the company has none, its request approvers do. */
+export function canDecidePo(cid: number, w: Who): boolean {
+  if (has(w, "purchase_approver")) return true;
+  return !companyHasPurchaseApprover(cid) && has(w, "request_approver");
+}
+
+/** Spec §7: tool/equipment above an AED limit (Settings → Rules) always needs the purchase approver (Mr. Amran),
+ *  same as a not-in-stock purchase. 0 = off. */
+export function toolLimit(cid: number, req: { type: string }, lines: { qty: number; est_price: number; status?: string }[]) {
+  const threshold = Number(setting(cid, "tool_approval_threshold", "0")) || 0;
+  const value = lines.filter((l) => l.status !== "rejected").reduce((s, l) => s + Number(l.qty) * Number(l.est_price), 0);
+  return { needs: req.type === "tool" && threshold > 0 && value >= threshold, threshold, value };
+}
+/** Who may decide this request's lines: the request approver, or for tool/equipment over the limit the purchase approver. */
+export function mayApproveRequest(cid: number, w: Who, req: { type: string }, lines: { qty: number; est_price: number; status?: string }[]): boolean {
+  return toolLimit(cid, req, lines).needs ? canDecidePo(cid, w) : canApproveRequests(w);
+}
+/** Submitted requests with lines waiting for approval that this person may decide, oldest first. */
+export function approvableRequests(cid: number, w: Who) {
+  if (!canApproveRequests(w) && !canDecidePo(cid, w)) return [];
+  const reqs = all<any>(
+    `SELECT r.*, s.name site_name, u.name requester_name FROM mr_requests r JOIN mr_sites s ON s.id=r.site_id JOIN users u ON u.id=r.requested_by
+     WHERE r.company_id=? AND r.is_draft=0 AND EXISTS (SELECT 1 FROM mr_request_lines l WHERE l.request_id=r.id AND l.status='pending_approval')
+     ORDER BY r.submitted_at`, cid,
+  );
+  return reqs.filter((r) => mayApproveRequest(cid, w, r, getLines(r.id)));
+}
+
+export function canSeeRequest(w: Who, req: { requested_by: number; site_id: number; is_draft: number }): boolean {
+  if (seesAll(w) || has(w, "reports")) return true;
+  if (req.requested_by === w.id) return true;
+  if (!req.is_draft && w.roles.some((r) => r.role === "store_keeper" && (r.site_id === null || r.site_id === req.site_id))) return true;
+  return false;
+}
+
+// ---------- request status ----------
+const RANK: Record<string, number> = {
+  draft: 0, pending_approval: 1, approved_stock_check: 2, to_buy: 3, po_raised: 4, partially_delivered: 5,
+  delivered: 6, in_stock: 6, tools_out: 7, issued: 8, returned: 8,
+};
+export const FINAL_LINE = ["issued", "returned", "rejected", "cancelled"];
+/** Statuses after which a line counts as bought, delivered or issued. */
+export const COMMITTED_LINE = ["po_raised", "partially_delivered", "delivered", "issued", "tools_out", "returned"];
+
+/** The request status is worked out from its lines: the least advanced open line sets it (mr_request_status). */
+export function requestStatus(req: any, lines: { status: string }[]): string {
+  if (req.is_draft) return "draft";
+  if (req.closed_at) return "closed";
+  if (lines.length && lines.every((l) => l.status === "rejected" || l.status === "cancelled")) {
+    if (lines.every((l) => l.status === "rejected")) return "rejected";
+    return "cancelled";
+  }
+  const open = lines.filter((l) => !FINAL_LINE.includes(l.status));
+  if (!open.length) return "ready_to_close";
+  return open.reduce((a, b) => ((RANK[b.status] ?? 99) < (RANK[a.status] ?? 99) ? b : a)).status;
+}
+
+export function getRequest(id: number, cid: number) {
+  return one<any>(
+    `SELECT r.*, s.code site_code, s.name site_name, s.store_name, s.project_ref, u.name requester_name, u.email requester_email
+     FROM mr_requests r JOIN mr_sites s ON s.id=r.site_id JOIN users u ON u.id=r.requested_by
+     WHERE r.id=? AND r.company_id=?`, id, cid);
+}
+export function getLines(requestId: number) {
+  return all<any>(
+    `SELECT l.*, i.name item_name, i.unit item_unit FROM mr_request_lines l LEFT JOIN mr_items i ON i.id=l.item_id
+     WHERE l.request_id=? ORDER BY l.line_no, l.id`, requestId);
+}
+export function getLine(lineId: number, cid: number) {
+  return one<any>(
+    `SELECT l.*, r.site_id, r.company_id, r.requested_by, r.type req_type, r.number req_number, r.is_draft, r.closed_at
+     FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id WHERE l.id=? AND r.company_id=?`, lineId, cid);
+}
+
+export function requestRef(req: { number?: string | null; id: number }) {
+  return req.number || `Draft #${req.id}`;
+}
+
+// ---------- stock ----------
+export function balance(itemId: number, siteId: number): number {
+  return Number(val("SELECT COALESCE(SUM(qty),0) FROM mr_stock_ledger WHERE item_id=? AND site_id=?", itemId, siteId) || 0);
+}
+
+/**
+ * Stock promised to open lines at a store: In Stock lines (their stock qty), Pending Approval lines that still
+ * carry a stock qty, and Delivered goods received for a line but not yet issued.
+ */
+export function promised(itemId: number, siteId: number, exceptLineId = 0): number {
+  return Number(
+    val(
+      `SELECT COALESCE(SUM(CASE
+          WHEN l.status IN ('in_stock','pending_approval') THEN COALESCE(l.stock_qty,0)
+          WHEN l.status IN ('delivered','partially_delivered') THEN l.received_qty
+          ELSE 0 END),0)
+       FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
+       WHERE l.item_id=? AND r.site_id=? AND l.id<>? AND r.closed_at IS NULL`, itemId, siteId, exceptLineId) || 0,
+  );
+}
+
+/** Free stock = balance − stock promised to other open lines at that store. */
+export function freeStock(itemId: number, siteId: number, exceptLineId = 0): number {
+  return balance(itemId, siteId) - promised(itemId, siteId, exceptLineId);
+}
+
+// ---------- people ----------
+export function usersWithRole(cid: number, role: string, siteId?: number) {
+  const rows = all<any>(
+    `SELECT DISTINCT u.id, u.name, u.email FROM mr_roles r JOIN users u ON u.id=r.user_id
+     WHERE r.company_id=? AND r.role=? AND u.active=1 ${siteId ? "AND (r.site_id IS NULL OR r.site_id=?)" : ""}`,
+    ...(siteId ? [cid, role, siteId] : [cid, role]),
+  );
+  return rows as { id: number; name: string; email: string }[];
+}
+export function userById(id: number) {
+  return one<{ id: number; name: string; email: string }>("SELECT id, name, email FROM users WHERE id=?", id);
+}
+
+// ---------- POs ----------
+export function getPo(id: number, cid: number) {
+  return one<any>(
+    `SELECT p.*, s.code site_code, s.name site_name, s.store_name, sp.name supplier_name, sp.phone supplier_phone,
+       sp.address supplier_address, sp.email supplier_email, sp.trn supplier_trn, u.name created_by_name, d.name decided_by_name
+     FROM mr_pos p JOIN mr_sites s ON s.id=p.site_id JOIN co_suppliers sp ON sp.id=p.supplier_id
+     JOIN users u ON u.id=p.created_by LEFT JOIN users d ON d.id=p.decided_by
+     WHERE p.id=? AND p.company_id=?`, id, cid);
+}
+export function getPoLines(poId: number) {
+  return all<any>(
+    `SELECT pl.*, l.request_id, l.status line_status, l.qty asked_qty, l.approved_qty, COALESCE(l.has_expiry, pl.has_expiry) has_expiry, r.number req_number
+     FROM mr_po_lines pl LEFT JOIN mr_request_lines l ON l.id=pl.request_line_id LEFT JOIN mr_requests r ON r.id=l.request_id
+     WHERE pl.po_id=? ORDER BY pl.id`, poId);
+}
+export function poTotals(lines: { qty: number; unit_price: number }[], vatRate: number) {
+  const total = lines.reduce((s, l) => s + Number(l.qty) * Number(l.unit_price), 0);
+  const vat = Math.round(total * vatRate) / 100;
+  return { total, vat, grand: Math.round((total + vat) * 100) / 100 };
+}
+
+export function history(entity: string, entityId: number) {
+  return all<any>(
+    `SELECT h.*, u.name user_name FROM mr_history h LEFT JOIN users u ON u.id=h.user_id
+     WHERE h.entity=? AND h.entity_id=? ORDER BY h.id`, entity, entityId);
+}
+
+export function companies() {
+  return all<{ id: number; name: string }>("SELECT id, name FROM companies WHERE active=1 AND is_construction=1 ORDER BY id");
+}
+export function sites(cid: number, activeOnly = true) {
+  return all<any>(`SELECT * FROM mr_sites WHERE company_id=? ${activeOnly ? "AND active=1" : ""} ORDER BY id`, cid);
+}

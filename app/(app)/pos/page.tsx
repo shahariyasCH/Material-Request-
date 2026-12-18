@@ -1,0 +1,47 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { Plus, ShoppingCart } from "lucide-react";
+import { requireCtx } from "@/lib/auth";
+import { all } from "@/lib/db";
+import { canReports, canSeePos, poCanEdit } from "@/lib/queries";
+import { Flash, PageHead } from "@/components/ui";
+import { PosTable, type PoRow } from "@/components/tables";
+
+export default async function PosPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
+  const ctx = await requireCtx();
+  if (!canSeePos(ctx.who) && !canReports(ctx.who)) redirect("/requests");
+  const sp = await searchParams;
+  const pos = all<any>(
+    `SELECT p.*, s.name site_name, sp.name supplier_name, u.name created_by_name,
+       (SELECT SUM(qty*unit_price) FROM mr_po_lines WHERE po_id=p.id) total
+     FROM mr_pos p JOIN mr_sites s ON s.id=p.site_id JOIN co_suppliers sp ON sp.id=p.supplier_id JOIN users u ON u.id=p.created_by
+     WHERE p.company_id=? ORDER BY p.id DESC`, ctx.cid,
+  );
+  const rows: PoRow[] = pos.map((p) => ({
+    id: p.id, number: p.number, created_at: p.created_at, supplier_name: p.supplier_name, site_name: p.site_name, created_by_name: p.created_by_name,
+    grand: Math.round((p.total || 0) * (1 + p.vat_rate / 100) * 100) / 100, payment_ref: p.payment_ref || "", status: p.status,
+  }));
+  const toBuy = all<any>(
+    `SELECT s.id, s.name, COUNT(*) n FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id JOIN mr_sites s ON s.id=r.site_id
+     WHERE r.company_id=? AND l.status='to_buy' GROUP BY s.id`, ctx.cid,
+  );
+  return (
+    <div>
+      <PageHead title="Purchase Orders" sub="LPOs need the purchase approver's OK before they go to the supplier.">
+        {poCanEdit(ctx.who) && <Link href="/pos/new" className="btn btn-primary"><Plus className="size-4" aria-hidden />New PO</Link>}
+      </PageHead>
+      <Flash sp={sp} />
+      {toBuy.length > 0 && poCanEdit(ctx.who) && (
+        <div className="card mb-6 flex flex-wrap items-center gap-3 bg-gradient-to-r from-indigo-50 to-white">
+          <span className="flex size-9 items-center justify-center rounded-lg bg-indigo-600 text-white"><ShoppingCart className="size-4" aria-hidden /></span>
+          <div className="mr-auto">
+            <div className="text-sm font-semibold text-slate-900">Waiting to be bought</div>
+            <div className="text-[13px] text-slate-600">Approved lines the store does not have. Raise a PO per site.</div>
+          </div>
+          {toBuy.map((t) => <Link key={t.id} href={`/pos/new?site=${t.id}`} className="btn btn-sm">{t.name}: {t.n} line(s) → raise PO</Link>)}
+        </div>
+      )}
+      <PosTable rows={rows} />
+    </div>
+  );
+}
