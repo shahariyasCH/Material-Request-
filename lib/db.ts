@@ -198,6 +198,13 @@ function migrate(d: DatabaseSync) {
   const supCols = (d.prepare("PRAGMA table_info(co_suppliers)").all() as Row[]).map((c) => c.name);
   if (!supCols.includes("trade_licence")) d.exec("ALTER TABLE co_suppliers ADD COLUMN trade_licence TEXT");
   if (!supCols.includes("categories")) d.exec("ALTER TABLE co_suppliers ADD COLUMN categories TEXT");
+  // Tools & equipment are kept apart from materials on the Stock page. Existing items: the "Tools" category or used on a tool request.
+  const itemCols = (d.prepare("PRAGMA table_info(mr_items)").all() as Row[]).map((c) => c.name);
+  if (!itemCols.includes("is_tool")) {
+    d.exec(`ALTER TABLE mr_items ADD COLUMN is_tool INTEGER NOT NULL DEFAULT 0;
+      UPDATE mr_items SET is_tool=1 WHERE lower(coalesce(category,'')) LIKE '%tool%' OR lower(coalesce(category,'')) LIKE '%equipment%'
+        OR id IN (SELECT l.item_id FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id WHERE r.type='tool' AND l.item_id IS NOT NULL);`);
+  }
   // Direct purchases: a PO line need not come from a request. Older databases had request_line_id NOT NULL, so rebuild the table once.
   // (New table first, then drop and rename, so mr_grn_lines keeps pointing at "mr_po_lines".)
   const poCols = d.prepare("PRAGMA table_info(mr_po_lines)").all() as Row[];
@@ -256,7 +263,7 @@ function seed(d: DatabaseSync) {
     const cos = ["Madar Alwadi", "AL MANKHOOL", "TAJ ALSULTAN"].map((nm) => Number(addCo.run(nm).lastInsertRowid));
     const addRole = d.prepare("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)");
     const addSup = d.prepare("INSERT INTO co_suppliers (company_id, name, phone, email, address, contact_person, created_at) VALUES (?,?,?,?,?,?,?)");
-    const addItem = d.prepare("INSERT INTO mr_items (company_id, name, unit, category, reorder_level, created_at) VALUES (?,?,?,?,?,?)");
+    const addItem = d.prepare("INSERT INTO mr_items (company_id, name, unit, category, reorder_level, created_at, is_tool) VALUES (?,?,?,?,?,?,?)");
     const addLedger = d.prepare("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, reason, user_id, created_at) VALUES (?,?,?,?,?,?,?,?)");
 
     for (const cid of cos) {
@@ -283,7 +290,7 @@ function seed(d: DatabaseSync) {
       ["Concrete vibrator", "pcs", "Tools", 0, 2],
     ];
     for (const [name, unit, cat, reorder, qty] of items) {
-      const iid = Number(addItem.run(madar, name, unit, cat, reorder, t).lastInsertRowid);
+      const iid = Number(addItem.run(madar, name, unit, cat, reorder, t, cat === "Tools" ? 1 : 0).lastInsertRowid);
       if (qty > 0) addLedger.run(madar, iid, jvc, "opening", qty, "Opening stock (seed)", test, t);
     }
     d.exec("COMMIT");

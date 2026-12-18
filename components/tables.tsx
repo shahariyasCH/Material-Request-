@@ -100,16 +100,16 @@ export function SuppliersTable({ rows }: { rows: SupRow[] }) {
 }
 
 // ---------------- stock ----------------
-export type StockRow = { id: number; name: string; unit: string; category: string; reorder: number; total: number; low: boolean; [store: `s_${number}`]: number };
+export type StockRow = { id: number; name: string; unit: string; category: string; reorder: number; total: number; low: boolean; out?: number; [store: `s_${number}`]: number };
 
-export function StockTable({ rows, stores, actions, editable = [] }: { rows: StockRow[]; stores: { id: number; store_name: string }[]; actions?: Record<number, React.ReactNode>; editable?: number[] }) {
+export function StockTable({ rows, stores, actions, editable = [], tools = false }: { rows: StockRow[]; stores: { id: number; store_name: string }[]; actions?: Record<number, React.ReactNode>; editable?: number[]; tools?: boolean }) {
   const sc = createColumnHelper<Features, StockRow>();
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
   const editRef = useRef(editable);
   editRef.current = editable;
   // columns depend on the company's stores, so they are built once per store list
-  const columns = useStableColumns(stores.map((s) => s.id).join(","), () => [
+  const columns = useStableColumns(stores.map((s) => s.id).join(",") + (tools ? ":t" : ""), () => [
     sc.accessor("name", {
       header: "Item", sortFn: "text",
       cell: (i) => (
@@ -127,12 +127,13 @@ export function StockTable({ rows, stores, actions, editable = [] }: { rows: Sto
         cell: (i) => <StockCell value={(i.getValue() as number) || 0} itemId={i.row.original.id} itemName={i.row.original.name} unit={i.row.original.unit} siteId={s.id} storeName={s.store_name} editable={editRef.current.includes(s.id)} />,
       }),
     ),
-    sc.accessor("total", { header: "Total", sortFn: "basic", cell: (i) => <span className="font-semibold text-slate-900">{qtyFmt(i.getValue())}</span> }),
+    sc.accessor("total", { header: tools ? "In stores" : "Total", sortFn: "basic", cell: (i) => <span className="font-semibold text-slate-900">{qtyFmt(i.getValue())}</span> }),
+    ...(tools ? [sc.accessor((r) => r.out || 0, { id: "out", header: "Out on loan", sortFn: "basic", cell: (i) => (i.getValue() as number) ? <span className="font-medium text-amber-700">{qtyFmt(i.getValue() as number)}</span> : <span className="text-slate-300">0</span> })] : []),
     sc.display({ id: "actions", header: "Reorder level", cell: (i) => actionsRef.current?.[i.row.original.id] ?? qtyFmt(i.row.original.reorder) }),
   ]);
   return (
-    <DataTable data={rows} columns={columns} numeric={["total", ...stores.map((s) => `s_${s.id}`)]} pageSize={20} searchPlaceholder="Search items…"
-      initialSort={[{ id: "name", desc: false }]} empty={<Empty title="No stock items yet" />} />
+    <DataTable data={rows} columns={columns} numeric={["total", "out", ...stores.map((s) => `s_${s.id}`)]} pageSize={20} searchPlaceholder={tools ? "Search tools…" : "Search materials…"}
+      initialSort={[{ id: "name", desc: false }]} empty={<Empty title={tools ? "No tools or equipment yet" : "No materials yet"}>{tools ? "Add one below, or move an item here from Materials with the ⇄ button." : undefined}</Empty>} />
   );
 }
 

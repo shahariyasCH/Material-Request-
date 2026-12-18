@@ -41,6 +41,7 @@ export default function StockCell({ value, itemId, itemName, unit, siteId, store
             <input type="hidden" name="item_id" value={itemId} />
             <input type="hidden" name="site_id" value={siteId} />
             <input type="hidden" name="kind" value="count" />
+            <input type="hidden" name="tab" value={sp.get("tab") || ""} />
             <div>
               <label className="label" htmlFor={`sc_q_${itemId}_${siteId}`}>Quantity in store ({unit})</label>
               <input id={`sc_q_${itemId}_${siteId}`} name="qty" type="number" step="any" min="0" required autoFocus defaultValue={value || 0} className="input" />

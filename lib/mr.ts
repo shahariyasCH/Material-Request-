@@ -50,8 +50,9 @@ function ensureItem(ctx: Ctx, line: any): number {
   if (line.item_id) return line.item_id;
   let id = matchItem(ctx.cid, line.description, line.unit);
   if (!id) {
-    id = run("INSERT INTO mr_items (company_id, name, unit, created_at) VALUES (?,?,?,?)", ctx.cid, line.description, line.unit, now()).id;
-    log(ctx, "stock", id, line.description, "Stock item created", { note: `From ${line.req_number || "request"} line` });
+    const tool = line.req_type === "tool" || one<any>("SELECT 1 x FROM mr_requests WHERE id=? AND type='tool'", line.request_id ?? 0) ? 1 : 0;
+    id = run("INSERT INTO mr_items (company_id, name, unit, created_at, is_tool) VALUES (?,?,?,?,?)", ctx.cid, line.description, line.unit, now(), tool).id;
+    log(ctx, "stock", id, line.description, "Stock item created", { note: `From ${line.req_number || "request"} line${tool ? " · tool/equipment" : ""}` });
   }
   run("UPDATE mr_request_lines SET item_id=? WHERE id=?", id, line.id);
   return id;
@@ -316,7 +317,7 @@ export function stockCheck(ctx: Ctx, lineId: number, input: { item_id?: unknown;
     let itemId: number | null = l.item_id;
     const newName = s(input.new_item_name);
     if (newName) {
-      itemId = run("INSERT INTO mr_items (company_id, name, unit, reorder_level, created_at) VALUES (?,?,?,?,?)", ctx.cid, newName, l.unit, Math.max(0, n(input.new_item_reorder) || 0), now()).id;
+      itemId = run("INSERT INTO mr_items (company_id, name, unit, reorder_level, created_at, is_tool) VALUES (?,?,?,?,?,?)", ctx.cid, newName, l.unit, Math.max(0, n(input.new_item_reorder) || 0), now(), l.req_type === "tool" ? 1 : 0).id;
       log(ctx, "stock", itemId, newName, "Stock item created", { note: `From ${l.req_number} line ${l.line_no}` });
     } else if (s(input.item_id)) {
       const item = one<any>("SELECT * FROM mr_items WHERE id=? AND company_id=? AND hidden=0", n(input.item_id), ctx.cid) || fail("Choose a stock item of this company.");
@@ -700,7 +701,7 @@ export function closeRequest(ctx: Ctx, requestId: number): Result {
 // =====================================================================================
 const canStoreWork = (ctx: Ctx) => isManager(ctx) || isStoreKeeper(ctx.who);
 
-export function createItem(ctx: Ctx, input: { name: unknown; unit: unknown; category?: unknown; reorder_level?: unknown }): Result {
+export function createItem(ctx: Ctx, input: { name: unknown; unit: unknown; category?: unknown; reorder_level?: unknown; is_tool?: unknown }): Result {
   if (!canStoreWork(ctx)) fail("Only a store keeper or a manager can add stock items.");
   const name = s(input.name);
   const unit = s(input.unit);
@@ -708,9 +709,20 @@ export function createItem(ctx: Ctx, input: { name: unknown; unit: unknown; cate
   if (!UNITS.includes(unit)) fail("Choose a unit.");
   if (matchItem(ctx.cid, name, unit)) fail("An item with that name and unit already exists.");
   const reorder = Math.max(0, n(input.reorder_level) || 0);
-  const id = run("INSERT INTO mr_items (company_id, name, unit, category, reorder_level, created_at) VALUES (?,?,?,?,?,?)", ctx.cid, name, unit, s(input.category), reorder, now()).id;
-  log(ctx, "stock", id, name, "Stock item created");
-  return { id, notice: `Item “${name}” added.` };
+  const tool = ["1", "true", "tool"].includes(s(input.is_tool)) ? 1 : 0;
+  const id = run("INSERT INTO mr_items (company_id, name, unit, category, reorder_level, created_at, is_tool) VALUES (?,?,?,?,?,?,?)", ctx.cid, name, unit, s(input.category), reorder, now(), tool).id;
+  log(ctx, "stock", id, name, "Stock item created", tool ? { note: "Tool/equipment" } : {});
+  return { id, notice: `${tool ? "Tool" : "Item"} “${name}” added.` };
+}
+
+/** Moves an item between Materials and Tools & equipment on the Stock page. */
+export function setItemTool(ctx: Ctx, itemId: number, tool: boolean): Result {
+  if (!canStoreWork(ctx)) fail("Only a store keeper or a manager can change stock items.");
+  const item = one<any>("SELECT * FROM mr_items WHERE id=? AND company_id=?", itemId, ctx.cid) || fail("Item not found.");
+  if (!!item.is_tool === tool) return { id: itemId, notice: "No change." };
+  run("UPDATE mr_items SET is_tool=? WHERE id=?", tool ? 1 : 0, itemId);
+  log(ctx, "stock", itemId, item.name, tool ? "Moved to Tools & equipment" : "Moved to Materials", { field: "type", old: tool ? "Material" : "Tool/equipment", new: tool ? "Tool/equipment" : "Material" });
+  return { id: itemId, notice: `“${item.name}” moved to ${tool ? "Tools & equipment" : "Materials"}.` };
 }
 
 export function updateItem(ctx: Ctx, itemId: number, input: { name?: unknown; category?: unknown; reorder_level?: unknown }): Result {

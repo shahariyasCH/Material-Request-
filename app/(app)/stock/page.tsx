@@ -1,11 +1,12 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
-import { Trash2 } from "lucide-react";
-import { createItemAction, deleteItemAction, stockMoveAction, updateItemAction } from "@/app/actions";
+import { ArrowRightLeft, Trash2 } from "lucide-react";
+import { createItemAction, deleteItemAction, setItemToolAction, stockMoveAction, updateItemAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { canManage, isStoreKeeper, keepsSite, seesAll, sites } from "@/lib/queries";
 import { UNITS, qtyFmt } from "@/lib/shared";
-import { fmtDateTime } from "@/lib/time";
+import { fmtDate, fmtDateTime, today } from "@/lib/time";
 import { Empty, Flash, PageHead, Tile } from "@/components/ui";
 import { StockTable, type StockRow } from "@/components/tables";
 
@@ -14,8 +15,20 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
   const w = ctx.who;
   if (!(canManage(w) || isStoreKeeper(w) || seesAll(w))) redirect("/requests");
   const sp = await searchParams;
+  const tools = sp.tab === "tools";
+  const tab = tools ? "tools" : "";
   const stores = sites(ctx.cid);
-  const items = all<any>("SELECT * FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", ctx.cid);
+  const allItems = all<any>("SELECT * FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", ctx.cid);
+  const items = allItems.filter((i) => !!i.is_tool === tools);
+  const toolCount = allItems.filter((i) => i.is_tool).length;
+  // Tools out on loan: issued on a tool request and not returned yet.
+  const out = all<any>(
+    `SELECT l.id, l.item_id, l.description, l.unit, l.issued_qty, l.issue_location, l.issued_at, l.expected_return,
+            r.id req_id, r.number req_number, s.store_name, u.name requester
+     FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id JOIN mr_sites s ON s.id=r.site_id LEFT JOIN users u ON u.id=r.requested_by
+     WHERE r.company_id=? AND l.status='tools_out' ORDER BY l.expected_return, l.id`, ctx.cid,
+  );
+  const now = today();
   const bal = all<any>("SELECT item_id, site_id, SUM(qty) q FROM mr_stock_ledger WHERE company_id=? GROUP BY item_id, site_id", ctx.cid);
   const myStores = stores.filter((s) => keepsSite(w, s.id));
   const canWork = canManage(w) || isStoreKeeper(w);
@@ -26,6 +39,7 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
       r.total += Number(b.q);
     }
     r.low = i.reorder_level > 0 && r.total <= i.reorder_level;
+    if (tools) r.out = out.filter((o) => o.item_id === i.id).reduce((t, o) => t + Number(o.issued_qty), 0);
     return r;
   });
   const actions: Record<number, React.ReactNode> = {};
@@ -35,12 +49,22 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
         <div className="flex items-center gap-1">
           <form action={updateItemAction} className="flex gap-1">
             <input type="hidden" name="id" value={i.id} />
+            <input type="hidden" name="tab" value={tab} />
             <input name="reorder_level" type="number" step="any" min="0" defaultValue={i.reorder_level} className="input h-8 min-h-8 w-20 py-1" aria-label={`Reorder level for ${i.name}`} />
             <button className="btn btn-sm" type="submit">Set</button>
+          </form>
+          <form action={setItemToolAction}>
+            <input type="hidden" name="id" value={i.id} />
+            <input type="hidden" name="tab" value={tab} />
+            <input type="hidden" name="is_tool" value={tools ? "0" : "1"} />
+            <button className="btn btn-sm btn-ghost" type="submit" title={tools ? "Move to Materials" : "Move to Tools & equipment"} aria-label={`Move ${i.name} to ${tools ? "Materials" : "Tools & equipment"}`}>
+              <ArrowRightLeft className="size-4" aria-hidden />
+            </button>
           </form>
           {canManage(w) && (
             <form action={deleteItemAction} data-confirm={`Delete “${i.name}”? Refused while it is in stock, on an open request or on an open PO. An item with history is hidden instead.`} data-confirm-title="Delete stock item" data-confirm-ok="Delete" data-confirm-tone="danger">
               <input type="hidden" name="id" value={i.id} />
+              <input type="hidden" name="tab" value={tab} />
               <button className="btn btn-sm btn-danger-ghost" type="submit" aria-label={`Delete ${i.name}`}><Trash2 className="size-4" aria-hidden /></button>
             </form>
           )}
@@ -50,21 +74,72 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
   }
   const moves = all<any>(
     `SELECT l.*, i.name item_name, i.unit, s.store_name, u.name user_name FROM mr_stock_ledger l JOIN mr_items i ON i.id=l.item_id
-     JOIN mr_sites s ON s.id=l.site_id LEFT JOIN users u ON u.id=l.user_id WHERE l.company_id=? ORDER BY l.id DESC LIMIT 40`, ctx.cid,
+     JOIN mr_sites s ON s.id=l.site_id LEFT JOIN users u ON u.id=l.user_id WHERE l.company_id=? AND i.is_tool=? ORDER BY l.id DESC LIMIT 40`, ctx.cid, tools ? 1 : 0,
   );
   const low = rows.filter((r) => r.low).length;
+  const overdue = out.filter((o) => o.expected_return && o.expected_return < now);
+  const tabCls = (on: boolean) => `-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 pb-3 text-sm font-medium transition ${on ? "border-indigo-600 text-slate-900" : "border-transparent text-slate-500 hover:text-slate-800"}`;
+  const count = (n: number, on: boolean) => <span className={`rounded-full px-2 py-px text-xs font-semibold ${on ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>{n}</span>;
 
   return (
     <div className="space-y-6">
       <PageHead title="Stock" sub="Click a store's number to correct it. Each change is saved as a ledger movement with a reason." />
       <Flash sp={sp} />
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Tile label="Stock items" value={rows.length} />
-        <Tile label="Stores" value={stores.length} />
-        <Tile label="Running low" value={low} warn={low > 0} note="At or below the reorder level" />
-        <Tile label="Recent movements" value={moves.length} note="Shown in the ledger below" />
-      </div>
-      <StockTable rows={rows} stores={stores.map((s) => ({ id: s.id, store_name: s.store_name }))} actions={canWork ? actions : undefined} editable={myStores.map((s) => s.id)} />
+      <nav className="flex gap-6 border-b border-slate-200" aria-label="Stock type">
+        <Link href="/stock" className={tabCls(!tools)} aria-current={!tools ? "page" : undefined}>Materials {count(allItems.length - toolCount, !tools)}</Link>
+        <Link href="/stock?tab=tools" className={tabCls(tools)} aria-current={tools ? "page" : undefined}>Tools &amp; equipment {count(toolCount, tools)}</Link>
+      </nav>
+      {tools ? (
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <Tile label="Tools & equipment" value={rows.length} />
+          <Tile label="In the stores" value={qtyFmt(rows.reduce((t, r) => t + r.total, 0))} note="Pieces ready to issue" />
+          <Tile label="Out on loan" value={qtyFmt(out.reduce((t, o) => t + Number(o.issued_qty), 0))} note={`${out.length} issue${out.length === 1 ? "" : "s"} not returned`} />
+          <Tile label="Overdue" value={overdue.length} warn={overdue.length > 0} note="Past the return date" />
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <Tile label="Materials" value={rows.length} />
+          <Tile label="Stores" value={stores.length} />
+          <Tile label="Running low" value={low} warn={low > 0} note="At or below the reorder level" />
+          <Tile label="Recent movements" value={moves.length} note="Shown in the ledger below" />
+        </div>
+      )}
+      <StockTable tools={tools} rows={rows} stores={stores.map((s) => ({ id: s.id, store_name: s.store_name }))} actions={canWork ? actions : undefined} editable={myStores.map((s) => s.id)} />
+
+      {tools && (
+        <section className="card-flush">
+          <div className="border-b border-slate-100 px-5 py-4">
+            <h2 className="text-[15px] font-semibold text-slate-900">Tools out now</h2>
+            <p className="mt-0.5 text-xs text-slate-500">Issued on tool requests and not returned yet. The store logs the return on the request.</p>
+          </div>
+          {!out.length ? <div className="p-5"><Empty title="No tools are out">Tools issued on a tool request show here until they come back.</Empty></div> : (
+            <div className="overflow-x-auto">
+              <table className="tbl tbl-stack">
+                <thead><tr><th>Tool</th><th className="text-right">Qty</th><th>Request</th><th>Store</th><th>Issued to</th><th>Issued</th><th>Due back</th></tr></thead>
+                <tbody>
+                  {out.map((o) => {
+                    const late = o.expected_return && o.expected_return < now;
+                    return (
+                      <tr key={o.id} className={late ? "bg-rose-50/60" : ""}>
+                        <td className="font-medium text-slate-900">{o.description}</td>
+                        <td className="num">{qtyFmt(o.issued_qty)} {o.unit}</td>
+                        <td><Link className="link" href={`/requests/${o.req_id}`}>{o.req_number}</Link>{o.requester && <div className="text-xs text-slate-500">{o.requester}</div>}</td>
+                        <td className="whitespace-nowrap">{o.store_name}</td>
+                        <td>{o.issue_location}</td>
+                        <td className="whitespace-nowrap text-slate-500">{fmtDate(o.issued_at)}</td>
+                        <td className="whitespace-nowrap">
+                          {fmtDate(o.expected_return)}
+                          {late && <span className="ml-2 rounded-full bg-rose-100 px-1.5 py-px text-[11px] font-semibold text-rose-700">Overdue</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {canWork && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -73,8 +148,10 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
             <p className="card-sub">Needs a reason. A store can never go below 0. Every change is kept in the ledger.</p>
             {!myStores.length ? <Empty title="You do not keep any store" /> : (
               <form action={stockMoveAction} className="grid grid-cols-2 gap-4">
+                <input type="hidden" name="tab" value={tab} />
                 <div className="col-span-2"><label className="label" htmlFor="m_item">Item</label>
-                  <select id="m_item" name="item_id" className="input" required>{items.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit})</option>)}</select></div>
+                  <select id="m_item" name="item_id" className="input" required>{items.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit})</option>)}</select>
+                  {!items.length && <p className="hint">Add {tools ? "a tool" : "an item"} first.</p>}</div>
                 <div><label className="label" htmlFor="m_site">Store</label>
                   <select id="m_site" name="site_id" className="input">{myStores.map((s) => <option key={s.id} value={s.id}>{s.store_name}</option>)}</select></div>
                 <div><label className="label" htmlFor="m_kind">Movement</label>
@@ -86,21 +163,22 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
             )}
           </section>
           <section className="card">
-            <h2 className="card-title">Add stock item</h2>
-            <p className="card-sub">Lines on requests are matched to items by name and unit.</p>
+            <h2 className="card-title">{tools ? "Add tool or equipment" : "Add material"}</h2>
+            <p className="card-sub">Lines on requests are matched to items by name and unit.{tools ? " Tools are issued on loan and logged back in." : ""}</p>
             <form action={createItemAction} className="grid grid-cols-2 gap-4">
-              <div className="col-span-2"><label className="label" htmlFor="i_name">Name</label><input id="i_name" name="name" className="input" required /></div>
+              <input type="hidden" name="is_tool" value={tools ? "1" : "0"} />
+              <div className="col-span-2"><label className="label" htmlFor="i_name">Name</label><input id="i_name" name="name" className="input" required placeholder={tools ? "e.g. Concrete vibrator" : "e.g. Cement OPC 50kg"} /></div>
               <div><label className="label" htmlFor="i_unit">Unit</label><select id="i_unit" name="unit" className="input">{UNITS.map((u) => <option key={u}>{u}</option>)}</select></div>
               <div><label className="label" htmlFor="i_cat">Category</label><input id="i_cat" name="category" className="input" /></div>
               <div><label className="label" htmlFor="i_re">Reorder level</label><input id="i_re" name="reorder_level" type="number" step="any" min="0" className="input" /></div>
-              <div className="flex items-end justify-end"><button className="btn btn-primary" type="submit">Add item</button></div>
+              <div className="flex items-end justify-end"><button className="btn btn-primary" type="submit">{tools ? "Add tool" : "Add material"}</button></div>
             </form>
           </section>
         </div>
       )}
 
       <section className="card-flush">
-        <div className="border-b border-slate-100 px-5 py-4"><h2 className="text-[15px] font-semibold text-slate-900">Latest ledger movements</h2></div>
+        <div className="border-b border-slate-100 px-5 py-4"><h2 className="text-[15px] font-semibold text-slate-900">Latest {tools ? "tool" : "material"} movements</h2></div>
         <div className="overflow-x-auto">
           <table className="tbl tbl-stack">
             <thead><tr><th>When</th><th>Store</th><th>Item</th><th>Movement</th><th className="text-right">Qty</th><th>Reason</th><th>By</th></tr></thead>

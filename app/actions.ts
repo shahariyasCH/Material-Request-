@@ -235,17 +235,22 @@ export async function receiveAction(fd: FormData) {
 }
 
 // ---------- stock ----------
+/** Back to the Stock tab the form was on. */
+const stockBack = (fd: FormData) => (str(fd, "tab") === "tools" ? "/stock?tab=tools" : "/stock");
 export async function createItemAction(fd: FormData) {
-  await act("/stock", (ctx) => mr.createItem(ctx, { name: fd.get("name"), unit: fd.get("unit"), category: fd.get("category"), reorder_level: fd.get("reorder_level") }));
+  await act(str(fd, "is_tool") === "1" ? "/stock?tab=tools" : "/stock", (ctx) => mr.createItem(ctx, { name: fd.get("name"), unit: fd.get("unit"), category: fd.get("category"), reorder_level: fd.get("reorder_level"), is_tool: fd.get("is_tool") }));
 }
 export async function updateItemAction(fd: FormData) {
-  await act("/stock", (ctx) => mr.updateItem(ctx, num(fd, "id"), { name: fd.get("name"), category: fd.get("category"), reorder_level: fd.get("reorder_level") }));
+  await act(stockBack(fd), (ctx) => mr.updateItem(ctx, num(fd, "id"), { name: fd.get("name"), category: fd.get("category"), reorder_level: fd.get("reorder_level") }));
+}
+export async function setItemToolAction(fd: FormData) {
+  await act(stockBack(fd), (ctx) => mr.setItemTool(ctx, num(fd, "id"), str(fd, "is_tool") === "1"));
 }
 export async function stockMoveAction(fd: FormData) {
-  await act("/stock", (ctx) => mr.stockMove(ctx, { item_id: fd.get("item_id"), site_id: fd.get("site_id"), kind: fd.get("kind"), qty: fd.get("qty"), reason: fd.get("reason") }));
+  await act(stockBack(fd), (ctx) => mr.stockMove(ctx, { item_id: fd.get("item_id"), site_id: fd.get("site_id"), kind: fd.get("kind"), qty: fd.get("qty"), reason: fd.get("reason") }));
 }
 export async function deleteItemAction(fd: FormData) {
-  await act("/stock", (ctx) => mr.deleteItem(ctx, num(fd, "id")));
+  await act(stockBack(fd), (ctx) => mr.deleteItem(ctx, num(fd, "id")));
 }
 
 // ---------- settings ----------

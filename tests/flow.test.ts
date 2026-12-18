@@ -443,6 +443,19 @@ async function main() {
     mr.stockMove(store(), { item_id: cem, site_id: JVC, kind: "count", qty: 78, reason: "Recount" });
     assert.equal(q.balance(cem, JVC), 78);
   });
+  await step("tools are kept apart from materials; items can be moved between them", () => {
+    const flag = (id: number) => one<any>("SELECT is_tool FROM mr_items WHERE id=?", id).is_tool;
+    assert.equal(flag(item("Concrete vibrator")), 1, "seeded Tools item is a tool");
+    assert.equal(flag(item("Cement OPC 50kg")), 0, "cement is a material");
+    const drill = mr.createItem(store(), { name: "Hammer drill", unit: "pcs", is_tool: "1" }).id!;
+    assert.equal(flag(drill), 1);
+    assert.match(mr.setItemTool(store(), drill, false).notice!, /moved to Materials/);
+    assert.equal(flag(drill), 0);
+    mr.setItemTool(store(), drill, true);
+    assert.equal(flag(drill), 1);
+    refuses(() => mr.setItemTool(eng(), drill, false), /store keeper or a manager/);
+    assert.match(mr.deleteItem(coord(), drill).notice!, /deleted|hidden/);
+  });
   await step("delete item: needs a manager, refused while in stock, hidden when it has history", () => {
     refuses(() => mr.deleteItem(store(), item("Plywood 18mm")), /needs a manager/);
     refuses(() => mr.deleteItem(coord(), item("Cement OPC 50kg")), /still in stock/);

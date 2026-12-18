@@ -295,6 +295,20 @@ async function main() {
       await row.getByRole("button", { name: /\(now 90 / }).waitFor();
       await store.getByRole("cell", { name: /Counted 90 \(was 95\) — Monthly count/ }).waitFor();
     });
+    await step("stock: tools & equipment have their own tab; a new tool lands there", async () => {
+      await store.goto(`${BASE}/stock`);
+      await store.locator("tr", { hasText: "Cement OPC 50kg" }).first().waitFor();
+      assert.equal(await store.locator("tr", { hasText: "Concrete vibrator" }).count(), 0, "tools are not on the Materials tab");
+      await store.getByRole("link", { name: /Tools & equipment/ }).click();
+      await store.waitForURL(/tab=tools/);
+      await store.locator("tr", { hasText: "Concrete vibrator" }).first().waitFor();
+      assert.equal(await store.locator("tr", { hasText: "Cement OPC 50kg" }).count(), 0, "materials are not on the Tools tab");
+      await store.getByText("Tools out now").waitFor();
+      await store.getByLabel("Name").fill("Laser level");
+      await store.getByRole("button", { name: "Add tool" }).click();
+      await store.waitForURL(/tab=tools.*ok=/);
+      await store.locator("tr", { hasText: "Laser level" }).first().waitFor();
+    });
     await step("coordinator raises a PO with no request: types an item and picks a stock item", async () => {
       await coord.goto(`${BASE}/pos/new`);
       await coord.getByText("Nothing at this site is waiting to be bought").waitFor();
