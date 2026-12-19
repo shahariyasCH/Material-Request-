@@ -3,10 +3,10 @@ import { Plus } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
 import { all, one } from "@/lib/db";
 import { filteredRequests, reportFilterFrom } from "@/lib/report";
-import { approvableRequests, canApproveRequests, canPage, canDecidePo, canManage, requestProgress, requestStatus, requestRef } from "@/lib/queries";
+import { approvableRequests, canApproveRequests, canPage, canDecidePo, canManage, canSeePos, requestProgress, requestStatus, requestRef } from "@/lib/queries";
 import { fmtDate, now } from "@/lib/time";
 import { Flash, PageHead, ReportScope, Tile } from "@/components/ui";
-import { RequestsTable, type ReqRow } from "@/components/tables";
+import { RequestsTable, type ReqDoc, type ReqRow } from "@/components/tables";
 
 export default async function RequestsPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
@@ -61,6 +61,16 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
     `SELECT l.request_id id, MAX(p.status IN ('draft','pending_approval')) waiting FROM mr_po_lines pl JOIN mr_pos p ON p.id=pl.po_id
      JOIN mr_request_lines l ON l.id=pl.request_line_id WHERE p.company_id=? GROUP BY l.request_id`, ctx.cid,
   ).map((o) => [o.id, !!o.waiting]));
+  // The papers each request has: its LPOs and GRNs (for people with a role) and GINs
+  const docs = new Map<number, ReqDoc[]>();
+  const addDocs = (kind: ReqDoc["kind"], found: any[]) => { for (const d of found) (docs.get(d.request_id) || docs.set(d.request_id, []).get(d.request_id)!).push({ kind, id: d.id, number: d.number }); };
+  if (canSeePos(w)) {
+    addDocs("po", all<any>(`SELECT DISTINCT l.request_id, p.id, p.number FROM mr_pos p JOIN mr_po_lines pl ON pl.po_id=p.id JOIN mr_request_lines l ON l.id=pl.request_line_id
+      WHERE p.company_id=? AND p.status NOT IN ('draft','rejected','cancelled') ORDER BY p.id`, ctx.cid));
+    addDocs("grn", all<any>(`SELECT DISTINCT l.request_id, g.id, g.number FROM mr_grns g JOIN mr_grn_lines gl ON gl.grn_id=g.id JOIN mr_po_lines pl ON pl.id=gl.po_line_id
+      JOIN mr_request_lines l ON l.id=pl.request_line_id WHERE g.company_id=? ORDER BY g.id`, ctx.cid));
+  }
+  addDocs("gin", all<any>("SELECT request_id, id, number FROM mr_gins WHERE company_id=? ORDER BY id", ctx.cid));
   const by = new Map<number, any[]>();
   for (const l of lines) (by.get(l.request_id) || by.set(l.request_id, []).get(l.request_id)!).push(l);
   const t = now().slice(0, 16);
@@ -74,6 +84,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
       requester_name: r.requester_name, required_by: r.required_by, submitted: r.submitted_at || r.created_at,
       value: ls.reduce((s, l) => s + l.qty * l.est_price, 0), status,
       progress: p && { steps: p.steps.map((s) => s.label), at: p.at, next: p.next },
+      docs: r.is_draft ? [] : [{ kind: "request" as const, id: r.id, number: requestRef(r) }, ...(docs.get(r.id) || [])],
       overdue: r.required_by < t && !["closed", "cancelled", "rejected", "ready_to_close"].includes(status),
       open: all_ && !["draft", "closed", "cancelled", "rejected"].includes(status),
     };

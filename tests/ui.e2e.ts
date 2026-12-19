@@ -620,6 +620,8 @@ async function main() {
       for (const want of ["request/", "po/", "grn/", "report/all", "report/status", "report/activity", "stock/balances", "stock/movements", "stock/tools-out", "stock/expiring"])
         assert.ok(seen.some((h) => h.includes(`/api/pdf/${want}`)), want);
       await test.goto(`${BASE}/requests`);
+      const papers = test.locator("tbody tr").filter({ hasText: /MRF-JVC-\d{4}-0001/ }).getByRole("group", { name: "Download PDFs" });
+      assert.deepEqual((await papers.getByRole("link").allInnerTexts()).map((t) => t.trim()), ["MRF", "LPO", "GRN", "GIN"], "one button per paper in the request's row");
       const [file] = await Promise.all([test.waitForEvent("download"), test.locator("tbody").getByRole("link", { name: /^Download MRF-.* as PDF$/ }).first().click()]);
       assert.match(file.suggestedFilename(), /^MRF-JVC-\d{4}-\d{4}\.pdf$/);
       assert.equal(new URL(test.url()).pathname, "/requests", "the list stays open");

@@ -19,7 +19,24 @@ export type ReqRow = {
   open?: boolean;
   /** Steps of this request and the one it is at (steps.length = all done); null when rejected or cancelled. */
   progress: { steps: string[]; at: number; next: string } | null;
+  /** The papers of this request that can be downloaded, in the order they were made. */
+  docs: ReqDoc[];
 };
+export type ReqDoc = { kind: "request" | "po" | "grn" | "gin"; id: number; number: string };
+const DOC_LABEL = { request: "MRF", po: "LPO", grn: "GRN", gin: "GIN" };
+
+/** One small PDF button per paper. When there are two of a kind, the last digits tell them apart. */
+function DocButtons({ docs }: { docs: ReqDoc[] }) {
+  if (!docs.length) return null;
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Download PDFs">
+      {docs.map((d) => (
+        <PdfButton key={`${d.kind}${d.id}`} row href={`/api/pdf/${d.kind}/${d.id}`} name={d.number}
+          label={docs.filter((x) => x.kind === d.kind).length > 1 ? `${DOC_LABEL[d.kind]} ${d.number.slice(-4)}` : DOC_LABEL[d.kind]} />
+      ))}
+    </div>
+  );
+}
 
 /** The request page's Progress in one line: a tick per finished step, a ring on the current one, and what comes next. */
 function MiniProgress({ p }: { p: NonNullable<ReqRow["progress"]> }) {
@@ -45,21 +62,18 @@ const reqColumns = [
   rq.accessor("ref", {
     header: "Request", sortFn: "alphanumeric",
     cell: (i) => (
-      <div className="flex items-start justify-between gap-3 md:block">
-        <div>
+      <div>
         <div className="flex items-center gap-2">
           {i.row.original.open && <span className="blink inline-block size-2.5 shrink-0 rounded-full bg-rose-500 ring-2 ring-rose-200" title="Not closed yet" aria-label="Not closed yet" />}
           <Link className="whitespace-nowrap font-semibold text-slate-900 hover:text-indigo-600" href={`/requests/${i.row.original.id}`}>{i.getValue()}</Link>
         </div>
         <div className="flex items-center gap-1 text-xs text-slate-500">{i.row.original.type !== "material" && <Wrench className="size-3" aria-label={REQUEST_TYPE[i.row.original.type]} />}{i.row.original.site_name}</div>
-        </div>
-        {i.row.original.status !== "draft" && <div className="md:mt-2"><PdfButton row href={`/api/pdf/request/${i.row.original.id}`} name={i.getValue()} /></div>}
       </div>
     ),
   }),
   rq.accessor("items", {
-    header: "Items", enableSorting: false,
-    cell: (i) => <div className="max-w-[11rem] truncate text-slate-600 2xl:max-w-[22rem] max-md:max-w-none max-md:line-clamp-2 max-md:whitespace-normal" title={i.getValue()}>{i.getValue()}<span className="ml-1 text-xs text-slate-400">· {i.row.original.lines} line{i.row.original.lines === 1 ? "" : "s"}</span></div>,
+    header: "Items and PDFs", enableSorting: false,
+    cell: (i) => <div className="md:max-w-[11rem] 2xl:max-w-[22rem]"><div className="max-w-[11rem] truncate text-slate-600 2xl:max-w-[22rem] max-md:max-w-none max-md:line-clamp-2 max-md:whitespace-normal" title={i.getValue()}>{i.getValue()}<span className="ml-1 text-xs text-slate-400">· {i.row.original.lines} line{i.row.original.lines === 1 ? "" : "s"}</span></div><DocButtons docs={i.row.original.docs} /></div>,
   }),
   rq.accessor("status", {
     header: "Status and progress", filterFn: "equalsString", sortFn: "alphanumeric", meta: { wide: true },
