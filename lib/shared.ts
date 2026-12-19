@@ -46,6 +46,28 @@ export const ROLES: Record<string, string> = {
   reports: "History & Reports access",
 };
 
+/** Pages a user can be given on the Users page. "My Requests" is always there; Users is for Owner/Admin only. */
+export const PAGES: Record<string, string> = {
+  approvals: "Approval Queue",
+  pos: "Purchase Orders",
+  receiving: "Receiving",
+  suppliers: "Suppliers",
+  stock: "Stock",
+  reports: "History & Reports",
+  settings: "Settings",
+  outbox: "Outbox",
+};
+/** Pages a role needs to do its work: ticked automatically when the role is given (Owner/Admin can untick). */
+export const ROLE_PAGES: Record<string, string[]> = {
+  request_approver: ["approvals", "pos", "suppliers", "stock", "reports"],
+  purchase_approver: ["approvals", "pos", "suppliers"],
+  coordinator: ["pos", "receiving", "suppliers", "stock", "reports"],
+  store_keeper: ["pos", "receiving", "stock"],
+  accounts: ["pos"],
+  settings: ["settings", "outbox", "suppliers"],
+  reports: ["reports", "pos", "suppliers"],
+};
+
 export function statusTone(s: string): string {
   if (["rejected", "cancelled"].includes(s)) return "bg-red-50 text-red-700 ring-red-200";
   if (["closed", "issued", "returned", "fully_delivered", "ready_to_close"].includes(s)) return "bg-emerald-50 text-emerald-700 ring-emerald-200";

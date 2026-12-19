@@ -127,6 +127,33 @@ async function main() {
     const to = all<any>("SELECT intended_to FROM mr_mail_log WHERE id>?", before).map((m) => m.intended_to).sort();
     assert.deepEqual(to, ["coordinator@demo.local", "engineer@demo.local", "store@demo.local"]);
   });
+  await step("page access: Owner/Admin opens everything; others only ticked pages; roles tick their pages", () => {
+    assert.ok(q.canPage(test().who, "settings") && q.canPage(test().who, "outbox"), "admin: every page");
+    assert.deepEqual(eng().who.pages, [], "engineer (no roles): only My Requests");
+    assert.ok(["pos", "receiving", "stock"].every((p) => store().who.pages.includes(p)), "store keeper got its pages on first run");
+    assert.ok(!q.canPage(store().who, "settings"));
+    refuses(() => mr.setUserPages(store(), uid("engineer@demo.local"), ["stock"]), /Only Owner\/Admin/);
+    refuses(() => mr.setUserPages(test(), uid(T), ["stock"]), /opens every page/);
+    assert.match(mr.setUserPages(test(), uid("engineer@demo.local"), ["stock", "nonsense"]).notice!, /Page access saved/);
+    assert.deepEqual(eng().who.pages, ["stock"]);
+    mr.setUserPages(test(), uid("engineer@demo.local"), []);
+    const r = mr.addRole(test(), uid("engineer@demo.local"), "accounts");
+    assert.match(r.notice!, /Pages ticked for them: Purchase Orders/);
+    mr.removeRole(test(), Number(val("SELECT id FROM mr_roles WHERE user_id=? AND role='accounts'", uid("engineer@demo.local"))));
+    mr.setUserPages(test(), uid("engineer@demo.local"), []);
+    const id = mr.createUser(test(), { name: "Viewer", email: "viewer@demo.local", password: "secret12", pages: ["reports"] }).id!;
+    assert.deepEqual(q.loadWho(id, madar)!.pages, ["reports"]);
+  });
+  await step("others' requests: hidden from people without a part in them", () => {
+    const rid = mr.saveDraft(eng(), null, header(), [{ description: "Sand", unit: "bag", qty: 1, est_price: 3 }]).id!;
+    mr.submitRequest(eng(), rid);
+    const req = q.getRequest(rid, madar);
+    assert.ok(q.canSeeRequest(eng().who, req), "own request");
+    assert.ok(q.canSeeRequest(test().who, req), "admin");
+    assert.ok(!q.canSeeRequest(ctx("accounts@demo.local").who, req), "accounts has no part in it");
+    assert.ok(q.canSeeRequest(ctx("viewer@demo.local").who, req), "History & Reports page ticked: may open it");
+    mr.cancelRequest(eng(), rid, "test");
+  });
   await step("approval email: the requester is left out, unless approving your own requests is allowed", () => {
     const mails = (ref: string) => all<any>("SELECT intended_to FROM mr_mail_log WHERE subject LIKE ?", `Approval needed: ${ref}%`).map((m) => m.intended_to);
     const a = mr.saveDraft(test(), null, header(), [{ description: "Sand", unit: "bag", qty: 1, est_price: 3 }]).id!;

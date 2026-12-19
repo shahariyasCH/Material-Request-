@@ -7,7 +7,7 @@ import {
 } from "./queries";
 import { replaceLinks } from "./mail";
 import { notifyLowStock, notifyPoDecided, notifyPoForApproval, notifyRequestDecided, notifyRequestForApproval, notifyToBuy } from "./notify";
-import { UNITS, money, qtyFmt, ROLES } from "./shared";
+import { PAGES, ROLE_PAGES, UNITS, money, qtyFmt, ROLES } from "./shared";
 import { now, today, year } from "./time";
 
 export type Result = { id?: number; notice?: string; next?: string };
@@ -929,8 +929,27 @@ export function addRole(ctx: Ctx, userId: unknown, role: unknown, siteId?: unkno
   const dup = val("SELECT id FROM mr_roles WHERE company_id=? AND user_id=? AND role=? AND site_id IS ?", ctx.cid, u.id, r, site);
   if (dup) fail(`${u.name} already has that role.`);
   run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", ctx.cid, u.id, r, site, now());
+  // Tick the pages this role works on (Owner/Admin can untick them on the Users page).
+  const added = (ROLE_PAGES[r] ?? []).filter((p) => run("INSERT OR IGNORE INTO user_pages (user_id, page) VALUES (?,?)", u.id, p).changes);
   log(ctx, "settings", null, "Roles", "Role given", { note: `${u.name}: ${ROLES[r]}${site ? ` (${one<any>("SELECT store_name FROM mr_sites WHERE id=?", site)?.store_name})` : r === "store_keeper" ? " (all stores)" : ""}` });
-  return { notice: `${u.name} is now ${ROLES[r]}.` };
+  return { notice: `${u.name} is now ${ROLES[r]}.${added.length && !u.is_admin ? ` Pages ticked for them: ${added.map((p) => PAGES[p]).join(", ")}.` : ""}` };
+}
+
+/** Users page: the pages a (non-admin) user may open. "My Requests" is always there. */
+export function setUserPages(ctx: Ctx, userId: number, pages: string[]): Result {
+  if (!ctx.who.isAdmin) fail("Only Owner/Admin can change page access.");
+  const u = one<any>("SELECT * FROM users WHERE id=?", userId) || fail("User not found.");
+  if (u.is_admin) fail(`${u.name} is Owner/Admin and opens every page.`);
+  const want = [...new Set(pages.filter((p) => PAGES[p]))];
+  const had = all<any>("SELECT page FROM user_pages WHERE user_id=?", userId).map((p) => p.page as string);
+  return tx(() => {
+    run("DELETE FROM user_pages WHERE user_id=?", userId);
+    for (const p of want) run("INSERT INTO user_pages (user_id, page) VALUES (?,?)", userId, p);
+    const on = want.filter((p) => !had.includes(p)).map((p) => PAGES[p]);
+    const off = had.filter((p) => !want.includes(p)).map((p) => PAGES[p] ?? p);
+    if (on.length || off.length) log(ctx, "settings", null, "Users", "Page access changed", { note: `${u.name}: ${[on.length ? `+ ${on.join(", ")}` : "", off.length ? `− ${off.join(", ")}` : ""].filter(Boolean).join(" · ")}` });
+    return { notice: on.length || off.length ? `Page access saved for ${u.name}.` : "No change." };
+  });
 }
 
 export function removeRole(ctx: Ctx, roleId: number): Result {
@@ -1003,7 +1022,7 @@ export function removeZone(ctx: Ctx, zoneId: number): Result {
 }
 
 // ---------- users (admin) ----------
-export function createUser(ctx: Ctx, input: { name: unknown; email: unknown; password: unknown; is_admin?: unknown }): Result {
+export function createUser(ctx: Ctx, input: { name: unknown; email: unknown; password: unknown; is_admin?: unknown; pages?: string[] }): Result {
   if (!ctx.who.isAdmin) fail("Only Owner/Admin can add users.");
   const name = s(input.name);
   const email = s(input.email).toLowerCase();
@@ -1013,7 +1032,9 @@ export function createUser(ctx: Ctx, input: { name: unknown; email: unknown; pas
   if (pw.length < 6) fail("Password must be at least 6 characters.");
   if (val("SELECT id FROM users WHERE email=?", email)) fail("A user with that email already exists.");
   const id = run("INSERT INTO users (name, email, password_hash, is_admin, created_at) VALUES (?,?,?,?,?)", name, email, hashPassword(pw), s(input.is_admin) === "1" ? 1 : 0, now()).id;
-  log(ctx, "settings", null, "Users", "User added", { note: `${name} <${email}>` });
+  const pages = s(input.is_admin) === "1" ? [] : (input.pages ?? []).filter((p) => PAGES[p]);
+  for (const p of new Set(pages)) run("INSERT OR IGNORE INTO user_pages (user_id, page) VALUES (?,?)", id, p);
+  log(ctx, "settings", null, "Users", "User added", { note: `${name} <${email}>${pages.length ? ` · pages: ${pages.map((p) => PAGES[p]).join(", ")}` : ""}` });
   return { id, notice: `${name} added.` };
 }
 export function setPassword(ctx: Ctx, userId: number, pw: unknown): Result {

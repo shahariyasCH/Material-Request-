@@ -369,8 +369,35 @@ async function main() {
         assert.equal(r!.status(), 200, p);
       }
       await eng.goto(`${BASE}/settings`);
-      await eng.waitForURL(/\/requests$/);
+      await eng.waitForURL(/\/requests\?err=/);
+      assert.match(await flash(eng), /do not have access to that page/);
       assert.equal(await eng.getByRole("link", { name: "Settings" }).count(), 0);
+    });
+    await step("page access: the engineer sees only My Requests until Test ticks Stock for them", async () => {
+      await eng.goto(`${BASE}/requests`);
+      const menu = eng.getByRole("navigation").first();
+      for (const label of ["Approval Queue", "Purchase Orders", "Stock", "Settings", "Users"]) assert.equal(await menu.getByRole("link", { name: label, exact: true }).count(), 0, label);
+      await test.goto(`${BASE}/users`);
+      const row = test.locator("tr", { hasText: "engineer@demo.local" });
+      await row.getByLabel("Stock for Site Engineer (demo)").check();
+      await row.getByRole("button", { name: /Save page access/ }).click();
+      await test.waitForURL(/ok=/);
+      assert.match(await flash(test), /Page access saved for Site Engineer/);
+      await eng.goto(`${BASE}/stock`);
+      await eng.getByRole("heading", { name: "Stock" }).waitFor();
+      await test.goto(`${BASE}/users`);
+      await test.locator("tr", { hasText: "engineer@demo.local" }).getByLabel("Stock for Site Engineer (demo)").uncheck();
+      await test.locator("tr", { hasText: "engineer@demo.local" }).getByRole("button", { name: /Save page access/ }).click();
+      await test.waitForURL(/ok=/);
+      await eng.goto(`${BASE}/stock`);
+      await eng.waitForURL(/\/requests\?err=/);
+    });
+    await step("non-admins see only their own requests; the coordinator's other work is under Waiting for me", async () => {
+      await coord.goto(`${BASE}/requests`);
+      await coord.getByRole("heading", { name: "My Requests" }).waitFor();
+      assert.equal(await coord.getByRole("link", { name: number }).count(), 0, "the engineer's request is not in the coordinator's list");
+      await test.goto(`${BASE}/requests`);
+      await test.getByRole("link", { name: number }).first().waitFor();
     });
 
     console.log("\nDelete a draft with the confirm dialog");

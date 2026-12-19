@@ -296,7 +296,10 @@ export async function emailReportAction(fd: FormData) {
 
 // ---------- users ----------
 export async function createUserAction(fd: FormData) {
-  await act("/users", (ctx) => mr.createUser(ctx, { name: fd.get("name"), email: fd.get("email"), password: fd.get("password"), is_admin: fd.get("is_admin") }));
+  await act("/users", (ctx) => mr.createUser(ctx, { name: fd.get("name"), email: fd.get("email"), password: fd.get("password"), is_admin: fd.get("is_admin"), pages: fd.getAll("pages").map(String) }));
+}
+export async function setUserPagesAction(fd: FormData) {
+  await act("/users", (ctx) => mr.setUserPages(ctx, num(fd, "id"), fd.getAll("pages").map(String)));
 }
 export async function setPasswordAction(fd: FormData) {
   await act(str(fd, "back") || "/users", (ctx) => mr.setPassword(ctx, num(fd, "id"), fd.get("password")));

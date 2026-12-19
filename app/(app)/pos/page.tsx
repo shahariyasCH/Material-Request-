@@ -3,13 +3,13 @@ import { redirect } from "next/navigation";
 import { Plus, ShoppingCart } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
-import { canReports, canSeePos, poCanEdit } from "@/lib/queries";
+import { canReports, canSeePos, poCanEdit, canPage, NO_PAGE } from "@/lib/queries";
 import { Flash, PageHead } from "@/components/ui";
 import { PosTable, type PoRow } from "@/components/tables";
 
 export default async function PosPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
-  if (!canSeePos(ctx.who) && !canReports(ctx.who)) redirect("/requests");
+  if (!canPage(ctx.who, "pos")) redirect(NO_PAGE);
   const sp = await searchParams;
   const pos = all<any>(
     `SELECT p.*, s.name site_name, sp.name supplier_name, u.name created_by_name,

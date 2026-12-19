@@ -4,7 +4,7 @@ import { ArrowRightLeft, Trash2 } from "lucide-react";
 import { createItemAction, deleteItemAction, setItemToolAction, stockMoveAction, updateItemAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
-import { canManage, isStoreKeeper, keepsSite, seesAll, sites } from "@/lib/queries";
+import { canManage, isStoreKeeper, keepsSite, seesAll, sites, canPage, NO_PAGE } from "@/lib/queries";
 import { UNITS, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime, today } from "@/lib/time";
 import { Empty, Flash, PageHead, Tile } from "@/components/ui";
@@ -13,7 +13,7 @@ import { StockTable, type StockRow } from "@/components/tables";
 export default async function StockPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
   const w = ctx.who;
-  if (!(canManage(w) || isStoreKeeper(w) || seesAll(w))) redirect("/requests");
+  if (!canPage(w, "stock")) redirect(NO_PAGE);
   const sp = await searchParams;
   const tools = sp.tab === "tools";
   const tab = tools ? "tools" : "";

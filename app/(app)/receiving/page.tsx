@@ -2,7 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AlertTriangle, PackageCheck } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
-import { canManage, isStoreKeeper } from "@/lib/queries";
+import { canManage, isStoreKeeper, canPage, NO_PAGE } from "@/lib/queries";
 import { grnLog, receivingSites, waitingPos } from "@/lib/receiving";
 import { qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
@@ -11,7 +11,7 @@ import { Badge, Empty, Flash, PageHead, Tile } from "@/components/ui";
 export default async function ReceivingPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
   const w = ctx.who;
-  if (!canManage(w) && !isStoreKeeper(w)) redirect("/requests");
+  if (!canPage(w, "receiving")) redirect(NO_PAGE);
   const sp = await searchParams;
   const stores = receivingSites(ctx.cid, w);
   const store = Number(sp.store) || 0;

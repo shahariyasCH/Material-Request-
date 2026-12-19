@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { requireCtx } from "@/lib/auth";
 import { one } from "@/lib/db";
 import { emailEnabled, outbox } from "@/lib/mail";
-import { canSettings } from "@/lib/queries";
+import { canSettings, canPage, NO_PAGE } from "@/lib/queries";
 import { fmtDateTime } from "@/lib/time";
 import { Empty, Flash, PageHead } from "@/components/ui";
 import { RotateCw, Send } from "lucide-react";
@@ -11,7 +11,7 @@ import { resendMailAction, testEmailAction } from "@/app/actions";
 
 export default async function OutboxPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
-  if (!ctx.who.isAdmin && !canSettings(ctx.who)) redirect("/requests");
+  if (!canPage(ctx.who, "outbox")) redirect(NO_PAGE);
   const sp = await searchParams;
   const mails = outbox(300);
   const open = sp.id ? one<any>("SELECT * FROM mr_mail_log WHERE id=?", Number(sp.id)) : null;

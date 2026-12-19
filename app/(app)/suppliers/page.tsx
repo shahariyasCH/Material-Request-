@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { saveSupplierAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
-import { canSeeSuppliers, canSettings, poCanEdit } from "@/lib/queries";
+import { canSeeSuppliers, canSettings, poCanEdit, canPage, NO_PAGE } from "@/lib/queries";
 import { supplierList } from "@/lib/suppliers";
 import { Flash, PageHead, Tile } from "@/components/ui";
 import { SuppliersTable, type SupRow } from "@/components/tables";
@@ -10,7 +10,7 @@ import SupplierFields from "@/components/SupplierFields";
 export default async function SuppliersPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
   const w = ctx.who;
-  if (!canSeeSuppliers(w)) redirect("/requests");
+  if (!canPage(w, "suppliers")) redirect(NO_PAGE);
   const sp = await searchParams;
   const list = supplierList(ctx.cid);
   const rows: SupRow[] = list.map((s) => ({

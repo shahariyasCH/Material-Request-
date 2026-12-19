@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Plus } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
-import { has, requestStatus, requestRef, seesAll } from "@/lib/queries";
+import { approvableRequests, canApproveRequests, canDecidePo, canManage, requestStatus, requestRef } from "@/lib/queries";
 import { now } from "@/lib/time";
 import { Flash, PageHead, Tile } from "@/components/ui";
 import { RequestsTable, type ReqRow } from "@/components/tables";
@@ -11,26 +11,36 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
   const ctx = await requireCtx();
   const sp = await searchParams;
   const w = ctx.who;
-  const all_ = seesAll(w) || has(w, "reports");
-  const keeperSites = w.roles.filter((r) => r.role === "store_keeper");
-  const keepsAll = keeperSites.some((r) => r.site_id === null);
-  const keeperIds = keeperSites.map((r) => r.site_id).filter(Boolean) as number[];
+  // Owner/Admin sees every request. Everyone else sees only the requests they raised ("My Requests"),
+  // plus a "Waiting for me" tab with requests that need their step now (approve, stock check, issue, tool return).
+  const all_ = w.isAdmin;
+  const keeper = w.roles.filter((r) => r.role === "store_keeper");
+  const keepsAll = keeper.some((r) => r.site_id === null);
+  const keeperIds = keeper.map((r) => r.site_id).filter(Boolean) as number[];
+  const approver = canApproveRequests(w) || canDecidePo(ctx.cid, w);
+  const taskIds = all_ ? [] : [
+    ...(approver ? approvableRequests(ctx.cid, w).map((r) => r.id) : []),
+    ...(keeper.length || canManage(w)
+      ? all<any>(
+          `SELECT DISTINCT r.id FROM mr_requests r JOIN mr_request_lines l ON l.request_id=r.id
+           WHERE r.company_id=? AND r.is_draft=0 AND l.status IN ('approved_stock_check','in_stock','delivered','tools_out')
+           ${canManage(w) || keepsAll ? "" : `AND r.site_id IN (${keeperIds.map(() => "?").join(",") || "0"})`}`,
+          ctx.cid, ...(canManage(w) || keepsAll ? [] : keeperIds),
+        ).map((r) => r.id)
+      : []),
+  ];
+  const tab = !all_ && sp.tab === "tasks" ? "tasks" : sp.mine === "1" || !all_ ? "mine" : "all";
+  const mine = tab === "mine";
+  const onlyOwn = !all_ && !taskIds.length;
 
   let where = "r.company_id=?";
   const args: any[] = [ctx.cid];
-  if (!all_ && !keeperSites.length) {
+  if (tab === "mine") {
     where += " AND r.requested_by=?";
     args.push(w.id);
-  } else if (!all_) {
-    // store keepers: their own, plus submitted requests of their store(s)
-    where += keepsAll ? " AND (r.requested_by=? OR r.is_draft=0)" : ` AND (r.requested_by=? OR (r.is_draft=0 AND r.site_id IN (${keeperIds.map(() => "?").join(",") || "0"})))`;
-    args.push(w.id, ...(keepsAll ? [] : keeperIds));
-  }
-  const onlyOwn = !all_ && !keeperSites.length;
-  const mine = onlyOwn || sp.mine === "1";
-  if (mine && !onlyOwn) {
-    where += " AND r.requested_by=?";
-    args.push(w.id);
+  } else if (tab === "tasks") {
+    where += ` AND r.id IN (${[...new Set(taskIds)].map(() => "?").join(",") || "0"})`;
+    args.push(...new Set(taskIds));
   }
   const reqs = all<any>(
     `SELECT r.*, s.name site_name, u.name requester_name FROM mr_requests r JOIN mr_sites s ON s.id=r.site_id
@@ -56,14 +66,21 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
 
   return (
     <div>
-      <PageHead title={mine ? "My Requests" : "Material Requests"} sub={mine ? "Requests you raised, with where each one is now." : all_ ? "Every request of this company, from raised to closed." : "Your requests and your store's submitted requests."}>
+      <PageHead title={mine ? "My Requests" : tab === "tasks" ? "Waiting for me" : "Material Requests"} sub={mine ? "Requests you raised, with where each one is now." : tab === "tasks" ? "Other people's requests that need your step now: approval, stock check, issue or tool return." : "Every request of this company, from raised to closed."}>
         <Link href="/requests/new" className="btn btn-primary"><Plus className="size-4" aria-hidden />New request (MRF)</Link>
       </PageHead>
       <Flash sp={sp} />
       {!onlyOwn && (
         <nav aria-label="Which requests" className="mb-4 inline-flex rounded-lg bg-slate-100 p-1 text-sm font-medium">
-          <Link href="/requests" aria-current={!mine ? "page" : undefined} className={`rounded-md px-3 py-1.5 ${!mine ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"}`}>{all_ ? "All requests" : "My store"}</Link>
+          {all_ ? (
+            <Link href="/requests" aria-current={tab === "all" ? "page" : undefined} className={`rounded-md px-3 py-1.5 ${tab === "all" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"}`}>All requests</Link>
+          ) : null}
           <Link href="/requests?mine=1" aria-current={mine ? "page" : undefined} className={`rounded-md px-3 py-1.5 ${mine ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"}`}>My requests</Link>
+          {!all_ ? (
+            <Link href="/requests?tab=tasks" aria-current={tab === "tasks" ? "page" : undefined} className={`rounded-md px-3 py-1.5 ${tab === "tasks" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"}`}>
+              Waiting for me <span className="ml-1 rounded-full bg-indigo-100 px-1.5 text-xs text-indigo-700">{new Set(taskIds).size}</span>
+            </Link>
+          ) : null}
         </nav>
       )}
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -72,7 +89,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
         <Tile label="To buy or on order" value={n("to_buy", "po_raised", "partially_delivered")} href="/requests?status=to_buy" />
         <Tile label="Ready to issue" value={n("in_stock", "delivered")} href="/requests?status=in_stock" note={n("tools_out") ? `${n("tools_out")} tool request(s) out on site` : undefined} />
       </div>
-      <RequestsTable key={`${sp.status || "all"}-${mine}`} rows={rows} initialStatus={sp.status} />
+      <RequestsTable key={`${sp.status || "all"}-${tab}`} rows={rows} initialStatus={sp.status} />
     </div>
   );
 }

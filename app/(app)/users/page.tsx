@@ -1,8 +1,8 @@
 import { redirect } from "next/navigation";
-import { createUserAction, setPasswordAction, setUserActiveAction } from "@/app/actions";
+import { createUserAction, setPasswordAction, setUserActiveAction, setUserPagesAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
-import { ROLES } from "@/lib/shared";
+import { PAGES, ROLES } from "@/lib/shared";
 import { Flash, PageHead } from "@/components/ui";
 
 export default async function UsersPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
@@ -11,6 +11,27 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
   const sp = await searchParams;
   const users = all<any>("SELECT * FROM users ORDER BY active DESC, name");
   const roles = all<any>("SELECT r.user_id, r.role, c.name company FROM mr_roles r JOIN companies c ON c.id=r.company_id");
+  const pageRows = all<any>("SELECT user_id, page FROM user_pages");
+  const pagesOf = (id: number) => pageRows.filter((p) => p.user_id === id).map((p) => p.page as string);
+  // Page access: tick boxes per user. Owner/Admin always opens every page.
+  const pagesForm = (u: any) => u.is_admin ? (
+    <p className="text-xs text-slate-500">Owner/Admin: every page, including Users.</p>
+  ) : (
+    <form action={setUserPagesAction} className="space-y-2">
+      <input type="hidden" name="id" value={u.id} />
+      <div className="grid grid-cols-1 gap-x-6 gap-y-2 min-[420px]:grid-cols-2">
+        <label className="flex items-center gap-2 text-sm text-slate-400" title="Everyone can raise requests and see their own">
+          <input type="checkbox" checked disabled className="size-4" /> My Requests
+        </label>
+        {Object.entries(PAGES).map(([key, label]) => (
+          <label key={key} className="flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" name="pages" value={key} defaultChecked={pagesOf(u.id).includes(key)} className="size-4" aria-label={`${label} for ${u.name}`} /> {label}
+          </label>
+        ))}
+      </div>
+      <button className="btn btn-sm" type="submit" aria-label={`Save page access for ${u.name}`}>Save access</button>
+    </form>
+  );
   const rolesOf = (id: number) => {
     const mine = roles.filter((r) => r.user_id === id);
     if (!mine.length) return "Requester";
@@ -39,7 +60,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
   );
   return (
     <div className="space-y-6">
-      <PageHead title="Users" sub="Everyone with the Construction module can raise requests. Give roles per company in Settings." />
+      <PageHead title="Users" sub="Owner/Admin opens every page. Everyone else sees My Requests plus the pages you tick here. Roles (what they may do on those pages) are given per company in Settings." />
       <Flash sp={sp} />
       {/* phone: one card per user */}
       <ul className="space-y-3 md:hidden">
@@ -53,21 +74,23 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
               {activeForm(u)}
             </div>
             <div className="text-xs leading-5 text-slate-600">{rolesOf(u.id)}</div>
+            <div><div className="mb-1.5 text-xs font-medium text-slate-700">Page access</div>{pagesForm(u)}</div>
             {pwForm(u)}
           </li>
         ))}
       </ul>
       <section className="card-flush hidden overflow-x-auto md:block">
         <table className="tbl [&_td]:align-middle">
-          <thead><tr><th>Name</th><th>Email</th><th>Roles</th><th>Reset password</th><th><span className="sr-only">Access</span></th></tr></thead>
+          <thead><tr><th>Name</th><th>Roles</th><th>Page access</th><th>Reset password</th><th><span className="sr-only">Active</span></th></tr></thead>
           <tbody>
             {users.map((u) => (
               <tr key={u.id} className={u.active ? "" : "opacity-50"}>
                 <td className="font-medium text-slate-900">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">{u.name}{u.is_admin ? <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-600">Owner/Admin</span> : null}</div>
+                  <div className="text-xs font-normal text-slate-500">{u.email}</div>
                 </td>
-                <td className="whitespace-nowrap">{u.email}</td>
-                <td className="min-w-64 max-w-md text-xs leading-5 text-slate-600">{rolesOf(u.id)}</td>
+                <td className="min-w-44 max-w-60 text-xs leading-5 text-slate-600">{rolesOf(u.id)}</td>
+                <td className="w-[24rem] min-w-[22rem]">{pagesForm(u)}</td>
                 <td>{pwForm(u)}</td>
                 <td className="text-right">{activeForm(u)}</td>
               </tr>
@@ -83,6 +106,15 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
           <div><label className="label" htmlFor="u_pw">Password</label><input id="u_pw" name="password" type="password" minLength={6} autoComplete="new-password" className="input" required /></div>
           <label className="flex h-9 items-center gap-2 text-sm whitespace-nowrap text-slate-700"><input type="checkbox" name="is_admin" value="1" className="size-4 rounded border-slate-300" /> Owner/Admin</label>
           <button className="btn btn-primary" type="submit">Add user</button>
+          <fieldset className="sm:col-span-2 lg:col-span-5">
+            <legend className="label">Page access (ignored for Owner/Admin)</legend>
+            <div className="flex flex-wrap gap-x-5 gap-y-2">
+              <label className="flex items-center gap-2 text-sm text-slate-400"><input type="checkbox" checked disabled className="size-4" /> My Requests</label>
+              {Object.entries(PAGES).map(([key, label]) => (
+                <label key={key} className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" name="pages" value={key} className="size-4" /> {label}</label>
+              ))}
+            </div>
+          </fieldset>
         </form>
       </section>
     </div>

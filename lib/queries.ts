@@ -6,14 +6,15 @@ export function fail(msg: string): never {
 }
 
 export type Role = { role: string; site_id: number | null };
-export type Who = { id: number; name: string; email: string; isAdmin: boolean; roles: Role[] };
+export type Who = { id: number; name: string; email: string; isAdmin: boolean; roles: Role[]; pages: string[] };
 export type Ctx = { cid: number; who: Who };
 
 export function loadWho(userId: number, cid: number): Who | null {
   const u = one<any>("SELECT * FROM users WHERE id=? AND active=1", userId);
   if (!u) return null;
   const roles = all<Role>("SELECT role, site_id FROM mr_roles WHERE company_id=? AND user_id=?", cid, userId);
-  return { id: u.id, name: u.name, email: u.email, isAdmin: !!u.is_admin, roles };
+  const pages = all<{ page: string }>("SELECT page FROM user_pages WHERE user_id=?", userId).map((p) => p.page);
+  return { id: u.id, name: u.name, email: u.email, isAdmin: !!u.is_admin, roles, pages };
 }
 
 export function getSettings(cid: number): Record<string, string> {
@@ -37,8 +38,12 @@ export const keepsSite = (w: Who, siteId: number) =>
 export const isStoreKeeper = (w: Who) => has(w, "store_keeper");
 export const poCanEdit = (w: Who) => canManage(w) || has(w, "request_approver") || has(w, "purchase_approver");
 export const canSeePos = (w: Who) => w.isAdmin || hasAnyRole(w);
-export const canReports = (w: Who) => seesAll(w) || has(w, "reports");
-export const canSettings = (w: Who) => w.isAdmin || has(w, "settings");
+/** Where someone goes when they open a page they have no access to. */
+export const NO_PAGE = "/requests?err=You do not have access to that page. Ask the Owner/Admin to tick it for you on the Users page.";
+/** Page access (Users page tick boxes): Owner/Admin opens every page; anyone else only the pages ticked for them. */
+export const canPage = (w: Who, page: string) => w.isAdmin || (w.pages ?? []).includes(page);
+export const canReports = (w: Who) => seesAll(w) || has(w, "reports") || canPage(w, "reports");
+export const canSettings = (w: Who) => w.isAdmin || has(w, "settings") || canPage(w, "settings");
 export const canApproveRequests = (w: Who) => has(w, "request_approver");
 export const canLogPayment = (w: Who) => w.isAdmin || has(w, "accounts");
 export const canSeeSuppliers = (w: Who) => poCanEdit(w) || canReports(w) || canSettings(w);
@@ -75,8 +80,10 @@ export function approvableRequests(cid: number, w: Who) {
 }
 
 export function canSeeRequest(w: Who, req: { requested_by: number; site_id: number; is_draft: number }): boolean {
-  if (seesAll(w) || has(w, "reports")) return true;
-  if (req.requested_by === w.id) return true;
+  if (w.isAdmin || req.requested_by === w.id) return true;
+  if (req.is_draft) return false;
+  // Others' requests open only for people whose work involves them (approving, buying, store work) or with History & Reports.
+  if (has(w, "coordinator") || has(w, "request_approver") || has(w, "purchase_approver") || canPage(w, "reports")) return true;
   if (!req.is_draft && w.roles.some((r) => r.role === "store_keeper" && (r.site_id === null || r.site_id === req.site_id))) return true;
   return false;
 }

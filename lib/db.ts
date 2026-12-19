@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { now } from "./time";
+import { ROLE_PAGES } from "./shared";
 
 export const DATA_DIR = process.env.MR_DATA_DIR || path.join(process.cwd(), "data");
 export const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
@@ -17,8 +18,9 @@ export function db(): DatabaseSync {
     const file = process.env.MR_DB_FILE || path.join(DATA_DIR, "mr.db");
     const d = new DatabaseSync(file);
     d.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-    migrate(d);
+    const newPages = migrate(d);
     seed(d);
+    if (newPages) backfillPages(d);
     g.__mrdb = d;
   }
   return g.__mrdb;
@@ -183,8 +185,12 @@ CREATE INDEX IF NOT EXISTS ix_hist ON mr_history(entity, entity_id);
 CREATE INDEX IF NOT EXISTS ix_roles ON mr_roles(company_id, user_id);
 `;
 
-function migrate(d: DatabaseSync) {
+/** Returns true when the page-access table was just made, so existing users get the pages they could open before. */
+function migrate(d: DatabaseSync): boolean {
+  const hadPages = !!d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_pages'").get();
   d.exec(SCHEMA);
+  // Page access: which menu pages a (non-admin) user may open. Owner/Admin sees everything.
+  d.exec("CREATE TABLE IF NOT EXISTS user_pages (user_id INTEGER NOT NULL REFERENCES users(id), page TEXT NOT NULL, PRIMARY KEY (user_id, page))");
   // System email settings (one row): the master switch and the sender name shown as "<person> via <sender name>".
   d.exec(`CREATE TABLE IF NOT EXISTS app_email_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL DEFAULT 1, from_name TEXT NOT NULL DEFAULT 'Material Requests',
@@ -219,6 +225,7 @@ function migrate(d: DatabaseSync) {
       ALTER TABLE mr_po_lines_new RENAME TO mr_po_lines;
       COMMIT; PRAGMA foreign_keys=ON;`);
   }
+  return !hadPages;
 }
 
 export const DEFAULT_SITES = [
@@ -244,6 +251,14 @@ export function setupCompany(d: DatabaseSync, cid: number) {
   set.run(cid, "signer_title", "Purchase Officer");
   set.run(cid, "default_contact", "");
   set.run(cid, "tool_approval_threshold", "0"); // AED; tool/equipment at or above it needs the purchase approver. 0 = off
+}
+
+/** First run of page access: tick the pages each user's roles already let them open, so nothing is lost. */
+function backfillPages(d: DatabaseSync) {
+  const add = d.prepare("INSERT OR IGNORE INTO user_pages (user_id, page) VALUES (?, ?)");
+  for (const r of d.prepare("SELECT DISTINCT user_id, role FROM mr_roles").all() as Row[]) {
+    for (const p of ROLE_PAGES[String(r.role)] ?? []) add.run(r.user_id as number, p);
+  }
 }
 
 function seed(d: DatabaseSync) {

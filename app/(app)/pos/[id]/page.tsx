@@ -4,7 +4,7 @@ import { decidePoAction, paymentAction, poTransitionAction, resendPoEmailAction 
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { lpoHtml } from "@/lib/lpo";
-import { canDecidePo, canLogPayment, canReports, canSeePos, companyHasPurchaseApprover, getPo, getPoLines, history, keepsSite, poCanEdit, usersWithRole } from "@/lib/queries";
+import { canDecidePo, canLogPayment, canReports, canSeePos, companyHasPurchaseApprover, getPo, getPoLines, history, keepsSite, poCanEdit, usersWithRole, canPage, NO_PAGE } from "@/lib/queries";
 import { qtyFmt } from "@/lib/shared";
 import { fmtDateTime } from "@/lib/time";
 import { Badge, Dl, Flash, HistoryTable, PageHead } from "@/components/ui";
@@ -20,7 +20,7 @@ function Transition({ id, to, label, confirm, tone, reason }: { id: number; to: 
 
 export default async function PoPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
-  if (!canSeePos(ctx.who) && !canReports(ctx.who)) redirect("/requests");
+  if (!canPage(ctx.who, "pos") && !(canPage(ctx.who, "approvals") && canDecidePo(ctx.cid, ctx.who))) redirect(NO_PAGE);
   const { id } = await params;
   const sp = await searchParams;
   const po = getPo(Number(id), ctx.cid);

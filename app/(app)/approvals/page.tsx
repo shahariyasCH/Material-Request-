@@ -2,7 +2,8 @@ import Link from "next/link";
 import { decidePoAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
-import { approvableRequests, canApproveRequests, canDecidePo, getLines, getPoLines, poTotals, requestRef, setting, toolLimit } from "@/lib/queries";
+import { redirect } from "next/navigation";
+import { approvableRequests, canApproveRequests, canDecidePo, canPage, NO_PAGE, getLines, getPoLines, poTotals, requestRef, setting, toolLimit } from "@/lib/queries";
 import { money } from "@/lib/shared";
 import { fmtDateTime } from "@/lib/time";
 import { Empty, Flash, PageHead } from "@/components/ui";
@@ -12,6 +13,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
   const ctx = await requireCtx();
   const sp = await searchParams;
   const w = ctx.who;
+  if (!canPage(w, "approvals")) redirect(NO_PAGE);
   const selfOk = setting(ctx.cid, "allow_self_approve") === "1";
   const reqs = approvableRequests(ctx.cid, w);
   const pos = canDecidePo(ctx.cid, w)

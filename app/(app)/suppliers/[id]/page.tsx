@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { saveSupplierAction, setSupplierActiveAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
-import { canSeeSuppliers, canSettings, poCanEdit } from "@/lib/queries";
+import { canSeeSuppliers, canSettings, poCanEdit, canPage, NO_PAGE } from "@/lib/queries";
 import { money, qtyFmt } from "@/lib/shared";
 import { supplierDetail } from "@/lib/suppliers";
 import { fmtDate, fmtDateTime } from "@/lib/time";
@@ -12,7 +12,7 @@ import SupplierFields from "@/components/SupplierFields";
 export default async function SupplierPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
   const w = ctx.who;
-  if (!canSeeSuppliers(w)) redirect("/requests");
+  if (!canPage(w, "suppliers") && !canPage(w, "pos")) redirect(NO_PAGE);
   const { id } = await params;
   const sp = await searchParams;
   const d = supplierDetail(ctx.cid, Number(id));

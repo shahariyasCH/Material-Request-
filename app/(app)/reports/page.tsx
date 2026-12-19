@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { emailReportAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
-import { canReports, sites } from "@/lib/queries";
+import { canReports, sites, canPage, NO_PAGE } from "@/lib/queries";
 import { countBy, defaultFilter, filteredRequests, spend, supplierHistory, tiles } from "@/lib/report";
 import { PO_STATUS, REQUEST_STATUS, money, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
@@ -39,7 +39,7 @@ function BarList({ rows, fmt = String, label = (k: string) => k }: { rows: { k: 
 
 export default async function ReportsPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
-  if (!canReports(ctx.who)) redirect("/requests");
+  if (!canPage(ctx.who, "reports")) redirect(NO_PAGE);
   const sp = await searchParams;
   const d = defaultFilter();
   const f = { from: sp.from || d.from, to: sp.to || d.to, site: Number(sp.site) || undefined, status: sp.status || undefined };

@@ -4,7 +4,7 @@ import { emailOffReason, emailSettings, smtpReady } from "@/lib/mail";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { imageData } from "@/lib/lpo";
-import { canSettings, sites } from "@/lib/queries";
+import { canSettings, sites, canPage, NO_PAGE } from "@/lib/queries";
 import { ROLES } from "@/lib/shared";
 import { Flash, PageHead } from "@/components/ui";
 import Tabs from "@/components/Tabs";
@@ -85,7 +85,7 @@ function EmailTab() {
 
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
-  if (!canSettings(ctx.who)) redirect("/requests");
+  if (!canPage(ctx.who, "settings")) redirect(NO_PAGE);
   const sp = await searchParams;
   const st = ctx.settings;
   const users = all<any>("SELECT id, name, email FROM users WHERE active=1 ORDER BY name");
