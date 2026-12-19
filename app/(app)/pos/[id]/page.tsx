@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { decidePoAction, paymentAction, poTransitionAction, resendPoEmailAction, submitPoDraftAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
+import PdfButton from "@/components/PdfButton";
 import { lpoHtml } from "@/lib/lpo";
 import { canDecidePo, canLogPayment, canReports, canSeePos, companyHasPurchaseApprover, getPo, getPoLines, history, keepsSite, poCanEdit, usersWithRole, canPage, NO_PAGE } from "@/lib/queries";
 import { qtyFmt } from "@/lib/shared";
@@ -131,7 +132,7 @@ export default async function PoPage({ params, searchParams }: { params: Promise
             <tbody>
               {grns.map((g) => (
                 <tr key={g.id}>
-                  <td className="font-medium">{g.number}{g.dn_ref ? <div className="text-xs text-slate-500">DN {g.dn_ref}</div> : null}</td>
+                  <td className="font-medium">{g.number}{g.dn_ref ? <div className="text-xs text-slate-500">DN {g.dn_ref}</div> : null}<div className="mt-1.5"><PdfButton row href={`/api/pdf/grn/${g.id}`} name={g.number} /></div></td>
                   <td>{fmtDateTime(g.created_at)}<div className="text-xs text-slate-500">{g.received_by_name}</div></td>
                   <td>{g.location}</td>
                   <td className="text-xs">{grnLines.filter((x) => x.grn_id === g.id).map((x) => (

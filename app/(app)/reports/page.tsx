@@ -8,13 +8,17 @@ import { countBy, defaultFilter, filteredRequests, spend, supplierHistory, tiles
 import { PO_STATUS, REQUEST_STATUS, money, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
 import { Empty, Flash, PageHead, Tile } from "@/components/ui";
+import PdfButton from "@/components/PdfButton";
 import { PeriodFilter, Pager, rangeParams, rangeText } from "@/components/PeriodFilter";
 import { Download, Mail } from "lucide-react";
 
-function Section({ title, sub, children }: { title: string; sub?: React.ReactNode; children: React.ReactNode }) {
+function Section({ title, sub, pdf, children }: { title: string; sub?: React.ReactNode; pdf: string; children: React.ReactNode }) {
   return (
     <section className="card overflow-x-auto">
-      <div className="mb-4 flex items-baseline justify-between gap-3"><h2 className="card-title">{title}</h2>{sub && <span className="text-sm text-slate-500">{sub}</span>}</div>
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div><h2 className="card-title mb-0">{title}</h2>{sub && <div className="mt-0.5 text-sm text-slate-500">{sub}</div>}</div>
+        <PdfButton href={pdf} name={title} />
+      </div>
       {children}
     </section>
   );
@@ -55,6 +59,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const hist = supplierHistory(ctx.cid, f);
   const qs = new URLSearchParams(Object.entries({ from: f.from, to: f.to, site: sp.site || "", status: sp.status || "" }).filter(([, v]) => v)).toString();
   // Latest activity has its own period, separate from the report filter above; each keeps the other's choice.
+  const pdf = (section: string) => `/api/pdf/report/${section}?${qs}`;
   const range = activityRange(sp);
   const act = activity(ctx.cid, range, Number(sp.apage));
   const reportKeep = Object.entries({ from: sp.from, to: sp.to, site: sp.site, status: sp.status }).filter((e): e is [string, string] => !!e[1]);
@@ -76,6 +81,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     <div className="space-y-6">
       <PageHead title="History & Reports" sub={`${fmtDate(f.from)} – ${fmtDate(f.to)}${f.site ? "" : " · all projects"}`}>
         <a href={`/api/reports/csv?${qs}`} className="btn"><Download className="size-4" aria-hidden />Export CSV</a>
+        <PdfButton href={pdf("all")} name="the whole report" label="Download PDF" className="btn" />
         <form action={emailReportAction} data-confirm="Send the report now to the report recipients (Settings → Report goes to, else approvers and coordinators)?" data-confirm-title="Email report now" data-confirm-ok="Send">
           <button className="btn btn-primary" type="submit"><Mail className="size-4" aria-hidden />Email report now</button>
         </form>
@@ -99,22 +105,22 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       </form>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Section title="Requests by status" sub={`${reqs.length} in range`}>
+        <Section pdf={pdf("status")} title="Requests by status" sub={`${reqs.length} in range`}>
           {!reqs.length ? <Empty>No requests in this range.</Empty> : <BarList rows={countBy(reqs, (r) => r.status).map(([k, v]) => ({ k, v, href: drill("/requests", { status: k }) }))} label={(k) => REQUEST_STATUS[k] || k} />}
         </Section>
-        <Section title="Requests by project">
+        <Section pdf={pdf("project")} title="Requests by project">
           {!reqs.length ? <Empty>No requests in this range.</Empty> : <BarList rows={countBy(reqs, (r) => String(r.site_id)).map(([k, v]) => ({ k: siteName.get(k)!, id: Number(k), v, href: drill("/requests", { site: k, status: f.status }) }))} />}
         </Section>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      <Section title={`Requests sitting too long (open > ${t.stale} days)`}>
+      <Section pdf={pdf("stale")} title={`Requests sitting too long (open > ${t.stale} days)`}>
         {!t.staleList.length ? <p className="text-sm text-slate-500">Nothing open longer than {t.stale} days.</p> : (
           <table className="tbl tbl-stack"><thead><tr><th>Request</th><th>Project</th><th>Status</th><th>Submitted</th></tr></thead>
             <tbody>{t.staleList.map((r) => <tr key={r.id}><td><Link className="link" href={`/requests/${r.id}`}>{r.number}</Link></td><td>{r.site_name}</td><td>{REQUEST_STATUS[r.status]}</td><td>{fmtDateTime(r.submitted_at)}</td></tr>)}</tbody></table>
         )}
       </Section>
-      <Section title="Overdue tools">
+      <Section pdf={pdf("tools")} title="Overdue tools">
         {!t.overdue.length ? <p className="text-sm text-slate-500">No tools are overdue.</p> : (
           <table className="tbl tbl-stack"><thead><tr><th>Tool</th><th>Request</th><th>Who has it</th><th>Where</th><th>Due</th></tr></thead>
             <tbody>{t.overdue.map((l) => <tr key={l.id}><td>{l.description}</td><td><Link className="link" href={`/requests/${l.request_id}`}>{l.req_number}</Link></td><td>{l.requester_name}</td><td>{l.issue_location}</td><td className="font-semibold text-rose-700">{l.expected_return}</td></tr>)}</tbody></table>
@@ -123,31 +129,31 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <Section title="Spend by supplier" sub={`AED ${money(totalSpend)}`}>
+        <Section pdf={pdf("suppliers")} title="Spend by supplier" sub={`AED ${money(totalSpend)}`}>
           {!sp_.bySupplier.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.bySupplier.map((r) => ({ k: r.k, id: r.id, v: r.amount, note: `${r.pos} PO(s)`, href: poHref({ supplier: r.id }) }))} fmt={money} />}
         </Section>
-        <Section title="Spend by project">
+        <Section pdf={pdf("projects")} title="Spend by project">
           {!sp_.byProject.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.byProject.map((r) => ({ k: r.k, id: r.id, v: r.amount, href: poHref({ site: r.id }) }))} fmt={money} />}
         </Section>
-        <Section title="Spend by month">
+        <Section pdf={pdf("months")} title="Spend by month">
           {!sp_.byMonth.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.byMonth.map((r) => ({ k: r.k, v: r.amount, href: poHref(monthDates(r.k)) }))} fmt={money} />}
         </Section>
       </div>
       <p className="text-xs text-slate-500">Spend counts POs from purchase approval onwards (not waiting, rejected or cancelled), including VAT.</p>
 
-      <Section title="Supplier history">
+      <Section pdf={pdf("history")} title="Supplier history">
         {!hist.length ? <Empty>No POs in this range.</Empty> : (
           <table className="tbl tbl-stack"><thead><tr><th>Supplier</th><th>LPO</th><th>Date</th><th>Project</th><th>Status</th><th className="text-right">AED incl. VAT</th></tr></thead>
             <tbody>{hist.map((p) => <tr key={p.id}><td>{p.supplier}</td><td><Link className="link" href={`/pos/${p.id}`}>{p.number}</Link></td><td>{fmtDate(p.created_at)}</td><td>{p.site}</td><td>{PO_STATUS[p.status]}</td><td className="text-right tabular-nums">{money(p.amount)}</td></tr>)}</tbody></table>
         )}
       </Section>
-      <Section title="Stock running low">
+      <Section pdf={pdf("low")} title="Stock running low">
         {!t.low.length ? <p className="text-sm text-slate-500">Nothing is at or below its reorder level.</p> : (
           <table className="tbl tbl-stack"><thead><tr><th>Item</th><th className="text-right">Balance</th><th className="text-right">Reorder level</th></tr></thead>
             <tbody>{t.low.map((i) => <tr key={i.id}><td>{i.name}</td><td className="text-right">{qtyFmt(i.balance)} {i.unit}</td><td className="text-right">{qtyFmt(i.reorder_level)}</td></tr>)}</tbody></table>
         )}
       </Section>
-      <Section title="Latest activity" sub={`${act.total} ${act.total === 1 ? "entry" : "entries"} · ${rangeText(range)}`}>
+      <Section pdf={`/api/pdf/report/activity?${new URLSearchParams(actKeep)}`} title="Latest activity" sub={`${act.total} ${act.total === 1 ? "entry" : "entries"} · ${rangeText(range)}`}>
         <div className="mb-4"><PeriodFilter path="/reports" keep={reportKeep} range={range} label="Activity period" /></div>
         {!act.rows.length ? <Empty>No activity in this period.</Empty> : <table className="tbl tbl-stack"><thead><tr><th>When</th><th>Who</th><th>Record</th><th>What</th><th>Note</th></tr></thead>
           <tbody>{act.rows.map((h) => (

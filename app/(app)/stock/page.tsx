@@ -9,7 +9,8 @@ import { UNITS, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime, today } from "@/lib/time";
 import { Empty, Flash, PageHead, Tile } from "@/components/ui";
 import { StockTable, type StockRow } from "@/components/tables";
-import { PeriodFilter, Pager, rangeText } from "@/components/PeriodFilter";
+import PdfButton from "@/components/PdfButton";
+import { PeriodFilter, Pager, rangeParams, rangeText } from "@/components/PeriodFilter";
 import { activityRange, movements } from "@/lib/activity";
 import { autoSetting } from "@/lib/automation";
 import { expiringBatches } from "@/lib/expiry";
@@ -88,7 +89,9 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
 
   return (
     <div className="space-y-6">
-      <PageHead title="Stock" sub="Click a store's number to correct it. Each change is saved as a ledger movement with a reason." />
+      <PageHead title="Stock" sub="Click a store's number to correct it. Each change is saved as a ledger movement with a reason.">
+        <PdfButton href={`/api/pdf/stock/balances${tools ? "?tab=tools" : ""}`} name={tools ? "the tools list" : "the materials list"} label="Download stock PDF" className="btn" />
+      </PageHead>
       <Flash sp={sp} />
       <nav className="flex gap-6 border-b border-slate-200" aria-label="Stock type">
         <Link href="/stock" className={tabCls(!tools)} aria-current={!tools ? "page" : undefined}>Materials {count(allItems.length - toolCount, !tools)}</Link>
@@ -113,9 +116,10 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
 
       {!tools && (
         <section className="card-flush" id="expiring">
-          <div className="border-b border-slate-100 px-5 py-4">
-            <h2 className="text-[15px] font-semibold text-slate-900">Expiring within {expiryDays} days</h2>
-            <p className="mt-0.5 text-xs text-slate-500">From the expiry dates typed on GRNs, for stock still in the stores (oldest is assumed issued first). Issue these first.</p>
+          <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+            <div><h2 className="text-[15px] font-semibold text-slate-900">Expiring within {expiryDays} days</h2>
+            <p className="mt-0.5 text-xs text-slate-500">From the expiry dates typed on GRNs, for stock still in the stores (oldest is assumed issued first). Issue these first.</p></div>
+            <PdfButton href="/api/pdf/stock/expiring" name="the expiring stock list" />
           </div>
           {!expiring.length ? <div className="p-5"><Empty title="Nothing expiring soon">Batches with an expiry date within {expiryDays} days show here.</Empty></div> : (
             <div className="overflow-x-auto">
@@ -139,9 +143,10 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
 
       {tools && (
         <section className="card-flush">
-          <div className="border-b border-slate-100 px-5 py-4">
-            <h2 className="text-[15px] font-semibold text-slate-900">Tools out now</h2>
-            <p className="mt-0.5 text-xs text-slate-500">Issued on tool requests and not returned yet. The store logs the return on the request.</p>
+          <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
+            <div><h2 className="text-[15px] font-semibold text-slate-900">Tools out now</h2>
+            <p className="mt-0.5 text-xs text-slate-500">Issued on tool requests and not returned yet. The store logs the return on the request.</p></div>
+            <PdfButton href="/api/pdf/stock/tools-out" name="the tools out list" />
           </div>
           {!out.length ? <div className="p-5"><Empty title="No tools are out">Tools issued on a tool request show here until they come back.</Empty></div> : (
             <div className="overflow-x-auto">
@@ -210,9 +215,10 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
 
       <section className="card-flush">
         <div className="space-y-4 border-b border-slate-100 px-5 py-4">
-          <div className="flex items-baseline justify-between gap-3">
-            <h2 className="text-[15px] font-semibold text-slate-900">Latest {tools ? "tool" : "material"} movements</h2>
-            <span className="text-sm text-slate-500">{moves.total} {moves.total === 1 ? "movement" : "movements"} · {rangeText(range)}</span>
+          <div className="flex items-start justify-between gap-3">
+            <div><h2 className="text-[15px] font-semibold text-slate-900">Latest {tools ? "tool" : "material"} movements</h2>
+            <span className="text-sm text-slate-500">{moves.total} {moves.total === 1 ? "movement" : "movements"} · {rangeText(range)}</span></div>
+            <PdfButton href={`/api/pdf/stock/movements?${new URLSearchParams([...keep, ...rangeParams(range)])}`} name="the movements list" />
           </div>
           <PeriodFilter path="/stock" keep={keep} range={range} label="Movement period" />
         </div>

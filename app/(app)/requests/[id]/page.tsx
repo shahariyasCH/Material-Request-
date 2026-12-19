@@ -7,13 +7,14 @@ import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { zonesFor } from "@/lib/forms";
 import {
-  canApproveRequests, mayApproveRequest, toolLimit, canManage, canSeeRequest, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestProgress, requestRef, requestStatus, setting, balance, sites,
+  canApproveRequests, canSeePos, mayApproveRequest, toolLimit, canManage, canSeeRequest, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestProgress, requestRef, requestStatus, setting, balance, sites,
 } from "@/lib/queries";
 import { REQUEST_TYPE, UNITS, money, qtyFmt } from "@/lib/shared";
 import { daysFromToday, fmtDate, fmtDateTime, today } from "@/lib/time";
 import { issueOrder } from "@/lib/expiry";
 import { ginsForRequest } from "@/lib/gin";
 import { gpsPoint, gpsText, mapLink } from "@/lib/geo";
+import PdfButton from "@/components/PdfButton";
 import Combo from "@/components/Combo";
 import GpsCapture from "@/components/GpsCapture";
 import SignaturePad from "@/components/SignaturePad";
@@ -353,7 +354,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
               <tbody>
                 {deliveries.map((d, i) => (
                   <tr key={i}>
-                    <td className="whitespace-nowrap"><span className="font-medium text-slate-900">{d.number}</span><div className="text-xs text-slate-500">on <Link className="link" href={`/pos/${d.po_id}`}>{d.po_number}</Link>{d.dn_ref ? ` · DN ${d.dn_ref}` : ""}</div></td>
+                    <td className="whitespace-nowrap"><span className="font-medium text-slate-900">{d.number}</span><div className="text-xs text-slate-500">on <Link className="link" href={`/pos/${d.po_id}`}>{d.po_number}</Link>{d.dn_ref ? ` · DN ${d.dn_ref}` : ""}</div>{canSeePos(w) && deliveries[i - 1]?.id !== d.id && <div className="mt-1.5"><PdfButton row href={`/api/pdf/grn/${d.id}`} name={d.number} /></div>}</td>
                     <td>{d.line_no}. {d.description}</td>
                     <td className="num">{qtyFmt(d.qty_received)} {d.unit}{d.qty_rejected ? <div className="text-xs text-rose-700">{qtyFmt(d.qty_rejected)} rejected: {d.reject_reason}</div> : null}</td>
                     <td className="text-xs">{d.batch_date ? <div>Batch {d.batch_date}</div> : null}{d.expiry_date ? <div>Expires {d.expiry_date}</div> : null}{!d.batch_date && !d.expiry_date ? "—" : null}</td>

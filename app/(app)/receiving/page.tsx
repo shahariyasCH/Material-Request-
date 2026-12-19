@@ -3,10 +3,11 @@ import { gpsPoint, gpsText, mapLink } from "@/lib/geo";
 import { redirect } from "next/navigation";
 import { AlertTriangle, PackageCheck } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
-import { canManage, isStoreKeeper, canPage, NO_PAGE } from "@/lib/queries";
+import { canManage, canSeePos, isStoreKeeper, canPage, NO_PAGE } from "@/lib/queries";
 import { grnLog, receivingSites, waitingPos } from "@/lib/receiving";
 import { qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
+import PdfButton from "@/components/PdfButton";
 import { Badge, Empty, Flash, PageHead, Tile } from "@/components/ui";
 
 export default async function ReceivingPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
@@ -58,7 +59,7 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
               <tbody>
                 {waiting.map((p) => (
                   <tr key={p.id}>
-                    <td className="whitespace-nowrap"><Link className="font-semibold text-slate-900 hover:text-indigo-600" href={`/pos/${p.id}`}>{p.number}</Link></td>
+                    <td className="whitespace-nowrap"><Link className="font-semibold text-slate-900 hover:text-indigo-600" href={`/pos/${p.id}`}>{p.number}</Link>{canSeePos(w) && <div className="mt-1.5"><PdfButton row href={`/api/pdf/po/${p.id}`} name={p.number} /></div>}</td>
                     <td>{p.supplier_name}{p.supplier_phone ? <div className="text-xs text-slate-500">{p.supplier_phone}</div> : null}</td>
                     <td>{p.store_name}</td>
                     <td className="whitespace-nowrap">{p.delivery_date ? <span className={p.overdue ? "inline-flex items-center gap-1 font-semibold text-rose-700" : ""}>{p.overdue && <AlertTriangle className="size-3.5" aria-hidden />}{fmtDate(p.delivery_date)}{p.overdue ? " · overdue" : ""}</span> : <span className="text-slate-400">Not set</span>}</td>
@@ -91,7 +92,7 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
               <tbody>
                 {log.map((l, i) => (
                   <tr key={i} className={l.qty_rejected > 0 ? "bg-rose-50/50" : ""}>
-                    <td className="whitespace-nowrap"><span className="font-medium text-slate-900">{l.number}</span><div className="text-xs text-slate-500"><Link className="link" href={`/pos/${l.po_id}`}>{l.po_number}</Link> · {l.supplier_name}{l.dn_ref ? ` · DN ${l.dn_ref}` : ""}</div></td>
+                    <td className="whitespace-nowrap"><span className="font-medium text-slate-900">{l.number}</span><div className="text-xs text-slate-500"><Link className="link" href={`/pos/${l.po_id}`}>{l.po_number}</Link> · {l.supplier_name}{l.dn_ref ? ` · DN ${l.dn_ref}` : ""}</div>{canSeePos(w) && log[i - 1]?.grn_id !== l.grn_id && <div className="mt-1.5"><PdfButton row href={`/api/pdf/grn/${l.grn_id}`} name={l.number} /></div>}</td>
                     <td>{l.description}</td>
                     <td className="num">{qtyFmt(l.qty_received)} {l.unit}</td>
                     <td>{l.qty_rejected > 0 ? <span className="inline-flex items-start gap-1 font-medium text-rose-700"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />{qtyFmt(l.qty_rejected)} {l.unit}: {l.reject_reason}</span> : <span className="text-slate-300">—</span>}</td>

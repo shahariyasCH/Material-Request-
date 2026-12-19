@@ -8,6 +8,7 @@ import { PO_STATUS, REQUEST_STATUS, REQUEST_TYPE, money, qtyFmt } from "@/lib/sh
 import { fmtDate, fmtDateTime } from "@/lib/time";
 import DataTable, { type Facet } from "./DataTable";
 import { Badge, Empty } from "./ui";
+import PdfButton from "./PdfButton";
 import StockCell from "./StockCell";
 
 // ---------------- requests ----------------
@@ -44,12 +45,15 @@ const reqColumns = [
   rq.accessor("ref", {
     header: "Request", sortFn: "alphanumeric",
     cell: (i) => (
-      <div>
+      <div className="flex items-start justify-between gap-3 md:block">
+        <div>
         <div className="flex items-center gap-2">
           {i.row.original.open && <span className="blink inline-block size-2.5 shrink-0 rounded-full bg-rose-500 ring-2 ring-rose-200" title="Not closed yet" aria-label="Not closed yet" />}
           <Link className="whitespace-nowrap font-semibold text-slate-900 hover:text-indigo-600" href={`/requests/${i.row.original.id}`}>{i.getValue()}</Link>
         </div>
         <div className="flex items-center gap-1 text-xs text-slate-500">{i.row.original.type !== "material" && <Wrench className="size-3" aria-label={REQUEST_TYPE[i.row.original.type]} />}{i.row.original.site_name}</div>
+        </div>
+        {i.row.original.status !== "draft" && <div className="md:mt-2"><PdfButton row href={`/api/pdf/request/${i.row.original.id}`} name={i.getValue()} /></div>}
       </div>
     ),
   }),
@@ -89,7 +93,12 @@ export function RequestsTable({ rows, initialStatus }: { rows: ReqRow[]; initial
 export type PoRow = { id: number; number: string; created_at: string; supplier_name: string; site_name: string; created_by_name: string; grand: number; payment_ref: string; status: string; requests?: string };
 const pc = createColumnHelper<Features, PoRow>();
 const poColumns = [
-  pc.accessor("number", { header: "LPO", sortFn: "alphanumeric", cell: (i) => <Link className="whitespace-nowrap font-semibold text-slate-900 hover:text-indigo-600" href={`/pos/${i.row.original.id}`}>{i.getValue()}</Link> }),
+  pc.accessor("number", { header: "LPO", sortFn: "alphanumeric", cell: (i) => (
+    <div className="flex items-start justify-between gap-3 md:block">
+      <Link className="whitespace-nowrap font-semibold text-slate-900 hover:text-indigo-600" href={`/pos/${i.row.original.id}`}>{i.getValue()}</Link>
+      <div className="md:mt-1.5"><PdfButton row href={`/api/pdf/po/${i.row.original.id}`} name={i.getValue()} /></div>
+    </div>
+  ) }),
   pc.accessor("created_at", { header: "Date", sortFn: "alphanumeric", cell: (i) => <span className="whitespace-nowrap">{fmtDate(i.getValue())}</span> }),
   pc.accessor("supplier_name", { header: "Supplier", sortFn: "text", cell: (i) => <span className="font-medium text-slate-900">{i.getValue()}</span> }),
   pc.accessor("site_name", { header: "Deliver to", sortFn: "text" }),

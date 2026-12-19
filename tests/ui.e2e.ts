@@ -599,6 +599,34 @@ async function main() {
       await p.waitForURL(/\/stock/);
       await ctx.close();
     });
+    await step("PDF buttons: rows of Requests, Purchase Orders and Receiving, report sections and stock lists all save a real PDF", async () => {
+      const fs = await import("node:fs");
+      const seen: string[] = [];
+      for (const path of ["/requests", "/pos", "/receiving", "/reports", "/reports?act=today", "/stock", "/stock?tab=tools", new URL(poUrl).pathname, new URL(reqUrl).pathname]) {
+        await test.goto(`${BASE}${path}`);
+        const hrefs = await test.locator('a[href*="/api/pdf/"][href*="dl=1"]').evaluateAll((els) => els.map((e) => e.getAttribute("href")!));
+        assert.ok(hrefs.length, `${path} has PDF buttons`);
+        for (const h of hrefs) {
+          if (seen.includes(h)) continue;
+          seen.push(h);
+          const r = await test.request.get(BASE + h);
+          assert.equal(r.status(), 200, h);
+          assert.match(r.headers()["content-disposition"], /^attachment; filename="[\w.-]+\.pdf"$/, h);
+          const body = await r.body();
+          assert.equal(body.subarray(0, 5).toString(), "%PDF-", h);
+          if (process.env.MR_SHOTS) fs.writeFileSync(`${process.env.MR_SHOTS}/${h.split("?")[0].replace(/\W+/g, "_")}${h.includes("tab=tools") ? "_tools" : ""}.pdf`, body);
+        }
+      }
+      for (const want of ["request/", "po/", "grn/", "report/all", "report/status", "report/activity", "stock/balances", "stock/movements", "stock/tools-out", "stock/expiring"])
+        assert.ok(seen.some((h) => h.includes(`/api/pdf/${want}`)), want);
+      await test.goto(`${BASE}/requests`);
+      const [file] = await Promise.all([test.waitForEvent("download"), test.locator("tbody").getByRole("link", { name: /^Download MRF-.* as PDF$/ }).first().click()]);
+      assert.match(file.suggestedFilename(), /^MRF-JVC-\d{4}-\d{4}\.pdf$/);
+      assert.equal(new URL(test.url()).pathname, "/requests", "the list stays open");
+      // Page access still applies: the engineer has no role and neither page
+      for (const u of ["report/all", "stock/balances", "grn/1", "po/1"]) assert.equal((await eng.request.get(`${BASE}/api/pdf/${u}`)).status(), 404, u);
+      for (const u of ["report/constructor", "stock/nothing"]) assert.equal((await test.request.get(`${BASE}/api/pdf/${u}`)).status(), 404, u);
+    });
     await step("latest movements on Stock filter by period and dates, and stay on the Tools tab", async () => {
       for (const [url, heading] of [["/stock", "Latest material movements"], ["/stock?tab=tools", "Latest tool movements"]]) {
         await test.goto(BASE + url);
