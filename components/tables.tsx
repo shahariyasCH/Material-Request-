@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useMemo, useRef } from "react";
 import { createColumnHelper } from "@tanstack/react-table";
-import { AlertTriangle, Wrench } from "lucide-react";
+import { AlertTriangle, Check, Wrench } from "lucide-react";
 import type { Features } from "@/lib/table";
 import { PO_STATUS, REQUEST_STATUS, REQUEST_TYPE, money, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
@@ -16,7 +16,29 @@ export type ReqRow = {
   required_by: string; submitted: string; value: number; status: string; overdue: boolean;
   /** Shown to Owner/Admin: submitted and not closed, cancelled or rejected yet (blinks). */
   open?: boolean;
+  /** Steps of this request and the one it is at (steps.length = all done); null when rejected or cancelled. */
+  progress: { steps: string[]; at: number; next: string } | null;
 };
+
+/** The request page's Progress in one line: a tick per finished step, a ring on the current one, and what comes next. */
+function MiniProgress({ p }: { p: NonNullable<ReqRow["progress"]> }) {
+  const all = p.at >= p.steps.length;
+  return (
+    <div className="w-36 max-md:w-full" role="img" aria-label={`Progress: ${p.at} of ${p.steps.length} steps done${all ? "" : `. Next: ${p.next}`}`}>
+      <div className="flex items-center" aria-hidden>
+        {p.steps.map((s, i) => (
+          <span key={s} title={`${s}: ${i < p.at ? "done" : i === p.at ? "next" : "to do"}`} className={`flex items-center ${i ? "flex-1" : ""}`}>
+            {i > 0 && <span className={`h-0.5 flex-1 ${i <= p.at ? (all ? "bg-emerald-500" : "bg-indigo-500") : "bg-slate-200"}`} />}
+            <span className={`flex size-4 shrink-0 items-center justify-center rounded-full max-md:size-5 ${i < p.at ? (all ? "bg-emerald-600 text-white" : "bg-indigo-600 text-white") : i === p.at ? "bg-white ring-2 ring-indigo-600 ring-inset" : "bg-white ring-1 ring-slate-300 ring-inset"}`}>
+              {i < p.at ? <Check className="size-2.5 max-md:size-3" strokeWidth={4} /> : i === p.at ? <span className="size-1.5 rounded-full bg-indigo-600" /> : null}
+            </span>
+          </span>
+        ))}
+      </div>
+      <div className="mt-1 text-xs whitespace-nowrap text-slate-500" aria-hidden>{all ? "All steps done" : <>Next: <span className="font-medium text-slate-800">{p.next}</span></>}</div>
+    </div>
+  );
+}
 const rq = createColumnHelper<Features, ReqRow>();
 const reqColumns = [
   rq.accessor("ref", {
@@ -33,7 +55,16 @@ const reqColumns = [
   }),
   rq.accessor("items", {
     header: "Items", enableSorting: false,
-    cell: (i) => <div className="max-w-[22rem] truncate text-slate-600 max-md:line-clamp-2 max-md:whitespace-normal" title={i.getValue()}>{i.getValue()}<span className="ml-1 text-xs text-slate-400">· {i.row.original.lines} line{i.row.original.lines === 1 ? "" : "s"}</span></div>,
+    cell: (i) => <div className="max-w-[11rem] truncate text-slate-600 2xl:max-w-[22rem] max-md:max-w-none max-md:line-clamp-2 max-md:whitespace-normal" title={i.getValue()}>{i.getValue()}<span className="ml-1 text-xs text-slate-400">· {i.row.original.lines} line{i.row.original.lines === 1 ? "" : "s"}</span></div>,
+  }),
+  rq.accessor("status", {
+    header: "Status and progress", filterFn: "equalsString", sortFn: "alphanumeric", meta: { wide: true },
+    cell: (i) => (
+      <div className="space-y-2">
+        <div className={i.row.original.open ? "blink inline-block" : ""}><Badge status={i.getValue()} /></div>
+        {i.row.original.progress && <MiniProgress p={i.row.original.progress} />}
+      </div>
+    ),
   }),
   rq.accessor("requester_name", { header: "Raised by", sortFn: "text" }),
   rq.accessor("required_by", {
@@ -41,7 +72,6 @@ const reqColumns = [
     cell: (i) => <span className={`whitespace-nowrap ${i.row.original.overdue ? "font-medium text-rose-700" : ""}`}>{i.row.original.overdue && <AlertTriangle className="mr-1 inline size-3.5" aria-label="Past due" />}{fmtDateTime(i.getValue())}</span>,
   }),
   rq.accessor("value", { header: "Est. AED", sortFn: "basic", cell: (i) => money(i.getValue()) }),
-  rq.accessor("status", { header: "Status", filterFn: "equalsString", sortFn: "alphanumeric", cell: (i) => <span className={i.row.original.open ? "blink inline-block" : ""}><Badge status={i.getValue()} /></span> }),
 ];
 const REQ_FACET: Facet = {
   column: "status", label: "status",

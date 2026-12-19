@@ -117,7 +117,7 @@ export default function DataTable<T>({ data, columns, searchPlaceholder = "Searc
                   router.push(rowHref(r.original));
                 } : undefined}>
                 {r.getAllCells().map((c: any) => (
-                  <td key={c.id} className={`${numeric.includes(c.column.id) ? "num" : ""} ${["items", "categories", "actions"].includes(c.column.id) ? "wide" : ""}`}><table.FlexRender cell={c} /></td>
+                  <td key={c.id} className={`${numeric.includes(c.column.id) ? "num" : ""} ${["items", "categories", "actions"].includes(c.column.id) || c.column.columnDef.meta?.wide ? "wide" : ""}`}><table.FlexRender cell={c} /></td>
                 ))}
               </tr>
             ))}

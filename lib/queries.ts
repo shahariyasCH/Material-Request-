@@ -110,6 +110,33 @@ export function requestStatus(req: any, lines: { status: string }[]): string {
   return open.reduce((a, b) => ((RANK[b.status] ?? 99) < (RANK[a.status] ?? 99) ? b : a)).status;
 }
 
+export type Step = { key: string; label: string; next: string };
+const STEPS: Step[] = [
+  { key: "submit", label: "Submitted", next: "Send for approval" },
+  { key: "approve", label: "Approved", next: "Approval" },
+  { key: "stock", label: "Stock checked", next: "Stock check" },
+  { key: "buy", label: "Purchased", next: "Purchase" },
+  { key: "receive", label: "Received", next: "Delivery" },
+  { key: "issue", label: "Issued to site", next: "Issue to site" },
+  { key: "close", label: "Closed", next: "Close request" },
+];
+/**
+ * How far a request has come, for the request page and the small progress in the list. It follows the request status,
+ * so a step counts as done only when no line is still waiting for it. `at` is the current step (steps.length = all done).
+ * Buying steps appear only when something has to be bought. Null when the request was rejected or cancelled.
+ */
+export function requestProgress(status: string, o: { bought: boolean; poWaiting: boolean }): { steps: Step[]; at: number; next: string } | null {
+  if (["rejected", "cancelled"].includes(status)) return null;
+  const steps = STEPS.filter((s) => o.bought || !["buy", "receive"].includes(s.key));
+  if (status === "closed") return { steps, at: steps.length, next: "" };
+  const key = ({
+    draft: "submit", pending_approval: "approve", approved_stock_check: "stock", to_buy: "buy", po_raised: o.poWaiting ? "buy" : "receive",
+    partially_delivered: "receive", delivered: "issue", in_stock: "issue", tools_out: "close", ready_to_close: "close",
+  } as Record<string, string>)[status] ?? "submit";
+  const at = steps.findIndex((s) => s.key === key);
+  return { steps, at, next: status === "tools_out" ? "Tool return" : steps[at].next };
+}
+
 export function getRequest(id: number, cid: number) {
   return one<any>(
     `SELECT r.*, s.code site_code, s.name site_name, s.store_name, s.project_ref, u.name requester_name, u.email requester_email

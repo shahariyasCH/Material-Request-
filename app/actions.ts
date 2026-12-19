@@ -339,6 +339,9 @@ export async function setUserPagesAction(fd: FormData) {
 export async function setPasswordAction(fd: FormData) {
   await act(str(fd, "back") || "/users", (ctx) => mr.setPassword(ctx, num(fd, "id"), fd.get("password")));
 }
+export async function deleteUserAction(fd: FormData) {
+  await act("/users", (ctx) => mr.deleteUser(ctx, num(fd, "id")));
+}
 export async function setUserActiveAction(fd: FormData) {
   await act("/users", (ctx) => mr.setUserActive(ctx, num(fd, "id"), str(fd, "active") === "1"));
 }

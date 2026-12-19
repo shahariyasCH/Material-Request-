@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
-import { createUserAction, setPasswordAction, setUserActiveAction, setUserPagesAction } from "@/app/actions";
+import { createUserAction, deleteUserAction, setPasswordAction, setUserActiveAction, setUserPagesAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
+import { userFootprint } from "@/lib/mr";
 import { PAGES, ROLES } from "@/lib/shared";
 import { Flash, PageHead } from "@/components/ui";
 
@@ -9,7 +10,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
   const ctx = await requireCtx();
   if (!ctx.who.isAdmin) redirect("/requests");
   const sp = await searchParams;
-  const users = all<any>("SELECT * FROM users ORDER BY active DESC, name");
+  const users = all<any>("SELECT * FROM users WHERE deleted_at IS NULL ORDER BY active DESC, name");
   const roles = all<any>("SELECT r.user_id, r.role, c.name company FROM mr_roles r JOIN companies c ON c.id=r.company_id");
   const pageRows = all<any>("SELECT user_id, page FROM user_pages");
   const pagesOf = (id: number) => pageRows.filter((p) => p.user_id === id).map((p) => p.page as string);
@@ -58,6 +59,22 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
       <button className="btn" type="submit">{u.active ? "Deactivate" : "Activate"}</button>
     </form>
   );
+  const deleteForm = (u: any) => {
+    if (u.id === ctx.who.id) return null;
+    const f = userFootprint(u.id);
+    const message = [
+      `${u.name} (${u.email}) loses their sign-in, roles and page access. This cannot be undone.`,
+      f.hasRecords ? "Their old requests, orders and history stay, still showing their name." : "They have no saved work, so nothing of them is kept.",
+      f.open ? `${f.open} of their requests ${f.open === 1 ? "is" : "are"} not closed yet. Managers can still finish ${f.open === 1 ? "it" : "them"}.` : "",
+      f.onlyOne.length ? `Nobody else is: ${f.onlyOne.join(", ")}. Give that role to someone else first, or that work may stop.` : "",
+    ].filter(Boolean).join("\n\n");
+    return (
+      <form action={deleteUserAction} data-confirm={message} data-confirm-title={`Delete ${u.name} permanently?`} data-confirm-ok="Delete permanently" data-confirm-tone="danger">
+        <input type="hidden" name="id" value={u.id} />
+        <button className="btn btn-danger-ghost" type="submit" aria-label={`Delete ${u.name} permanently`}>Delete permanently</button>
+      </form>
+    );
+  };
   return (
     <div className="space-y-6">
       <PageHead title="Users" sub="Owner/Admin opens every page. Everyone else sees My Requests plus the pages you tick here. Roles (what they may do on those pages) are given per company in Settings." />
@@ -76,6 +93,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
             <div className="text-xs leading-5 text-slate-600">{rolesOf(u.id)}</div>
             <div><div className="mb-1.5 text-xs font-medium text-slate-700">Page access</div>{pagesForm(u)}</div>
             {pwForm(u)}
+            {deleteForm(u)}
           </li>
         ))}
       </ul>
@@ -92,7 +110,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
                 <td className="min-w-44 max-w-60 text-xs leading-5 text-slate-600">{rolesOf(u.id)}</td>
                 <td className="w-[24rem] min-w-[22rem]">{pagesForm(u)}</td>
                 <td>{pwForm(u)}</td>
-                <td className="text-right">{activeForm(u)}</td>
+                <td><div className="flex flex-col items-end gap-1.5">{activeForm(u)}{deleteForm(u)}</div></td>
               </tr>
             ))}
           </tbody>

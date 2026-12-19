@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
 import { all, one } from "@/lib/db";
 import { filteredRequests, reportFilterFrom } from "@/lib/report";
-import { approvableRequests, canApproveRequests, canPage, canDecidePo, canManage, requestStatus, requestRef } from "@/lib/queries";
+import { approvableRequests, canApproveRequests, canPage, canDecidePo, canManage, requestProgress, requestStatus, requestRef } from "@/lib/queries";
 import { fmtDate, now } from "@/lib/time";
 import { Flash, PageHead, ReportScope, Tile } from "@/components/ui";
 import { RequestsTable, type ReqRow } from "@/components/tables";
@@ -56,16 +56,24 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
   const lines = reqs.length
     ? all<any>(`SELECT request_id, status, qty, est_price, description FROM mr_request_lines WHERE request_id IN (${reqs.map(() => "?").join(",")})`, ...reqs.map((r) => r.id))
     : [];
+  // Which requests have a purchase order, and whether one still waits for purchase approval
+  const orders = new Map<number, boolean>(all<any>(
+    `SELECT l.request_id id, MAX(p.status IN ('draft','pending_approval')) waiting FROM mr_po_lines pl JOIN mr_pos p ON p.id=pl.po_id
+     JOIN mr_request_lines l ON l.id=pl.request_line_id WHERE p.company_id=? GROUP BY l.request_id`, ctx.cid,
+  ).map((o) => [o.id, !!o.waiting]));
   const by = new Map<number, any[]>();
   for (const l of lines) (by.get(l.request_id) || by.set(l.request_id, []).get(l.request_id)!).push(l);
   const t = now().slice(0, 16);
   const rows: ReqRow[] = reqs.map((r) => {
     const ls = by.get(r.id) || [];
     const status = requestStatus(r, ls);
+    const bought = orders.has(r.id) || ls.some((l) => ["to_buy", "po_raised", "partially_delivered", "delivered"].includes(l.status));
+    const p = requestProgress(status, { bought, poWaiting: !!orders.get(r.id) });
     return {
       id: r.id, ref: requestRef(r), site_name: r.site_name, type: r.type, items: ls.map((l) => l.description).join(", "), lines: ls.length,
       requester_name: r.requester_name, required_by: r.required_by, submitted: r.submitted_at || r.created_at,
       value: ls.reduce((s, l) => s + l.qty * l.est_price, 0), status,
+      progress: p && { steps: p.steps.map((s) => s.label), at: p.at, next: p.next },
       overdue: r.required_by < t && !["closed", "cancelled", "rejected", "ready_to_close"].includes(status),
       open: all_ && !["draft", "closed", "cancelled", "rejected"].includes(status),
     };

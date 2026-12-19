@@ -1043,7 +1043,7 @@ export function addRole(ctx: Ctx, userId: unknown, role: unknown, siteId?: unkno
 /** Users page: the pages a (non-admin) user may open. "My Requests" is always there. */
 export function setUserPages(ctx: Ctx, userId: number, pages: string[]): Result {
   if (!ctx.who.isAdmin) fail("Only Owner/Admin can change page access.");
-  const u = one<any>("SELECT * FROM users WHERE id=?", userId) || fail("User not found.");
+  const u = one<any>("SELECT * FROM users WHERE id=? AND deleted_at IS NULL", userId) || fail("User not found.");
   if (u.is_admin) fail(`${u.name} is Owner/Admin and opens every page.`);
   const want = [...new Set(pages.filter((p) => PAGES[p]))];
   const had = all<any>("SELECT page FROM user_pages WHERE user_id=?", userId).map((p) => p.page as string);
@@ -1162,15 +1162,61 @@ export function createUser(ctx: Ctx, input: { name: unknown; email: unknown; pas
 export function setPassword(ctx: Ctx, userId: number, pw: unknown): Result {
   if (!ctx.who.isAdmin && ctx.who.id !== userId) fail("Only Owner/Admin can reset other people's passwords.");
   if (s(pw).length < 6) fail("Password must be at least 6 characters.");
-  run("UPDATE users SET password_hash=? WHERE id=?", hashPassword(s(pw)), userId);
+  if (!run("UPDATE users SET password_hash=? WHERE id=? AND deleted_at IS NULL", hashPassword(s(pw)), userId).changes) fail("User not found.");
   return { notice: "Password changed." };
 }
 export function setUserActive(ctx: Ctx, userId: number, active: boolean): Result {
   if (!ctx.who.isAdmin) fail("Only Owner/Admin can do this.");
   if (userId === ctx.who.id) fail("You cannot deactivate yourself.");
-  run("UPDATE users SET active=? WHERE id=?", active ? 1 : 0, userId);
+  if (!run("UPDATE users SET active=? WHERE id=? AND deleted_at IS NULL", active ? 1 : 0, userId).changes) fail("User not found.");
   if (!active) run("DELETE FROM sessions WHERE user_id=?", userId);
   return { notice: active ? "User activated." : "User deactivated." };
+}
+
+/** Every column that puts a person's name on saved work. */
+const USER_RECORDS: [table: string, columns: string[]][] = [
+  ["mr_requests", ["requested_by", "closed_by"]],
+  ["mr_request_lines", ["approved_by", "stock_checked_by", "issued_by"]],
+  ["mr_pos", ["created_by", "decided_by", "paid_by"]],
+  ["mr_grns", ["received_by"]],
+  ["mr_gins", ["issued_by", "verified_by", "authorised_by"]],
+  ["mr_stock_ledger", ["user_id"]],
+  ["mr_history", ["user_id"]],
+];
+/** What deleting this person touches: shown in the confirm box before it happens. */
+export function userFootprint(userId: number) {
+  const hasRecords = USER_RECORDS.some(([t, cols]) => val(`SELECT 1 FROM ${t} WHERE ${cols.map((c) => `${c}=?`).join(" OR ")} LIMIT 1`, ...cols.map(() => userId)));
+  const open = Number(val("SELECT COUNT(*) FROM mr_requests WHERE requested_by=? AND closed_at IS NULL AND cancelled_at IS NULL", userId));
+  /** Roles nobody else active holds in that company: that work stops until someone else gets the role. */
+  const onlyOne = all<any>(
+    `SELECT DISTINCT r.role, c.name company FROM mr_roles r JOIN companies c ON c.id=r.company_id WHERE r.user_id=?
+     AND NOT EXISTS (SELECT 1 FROM mr_roles o JOIN users u ON u.id=o.user_id WHERE o.company_id=r.company_id AND o.role=r.role AND o.user_id<>r.user_id AND u.active=1)`, userId,
+  ).map((r) => `${ROLES[r.role] ?? r.role} (${r.company})`);
+  return { hasRecords, open, onlyOne };
+}
+/**
+ * Delete a user for good. Sign-in, email, password, roles, page access and email links go.
+ * Someone with saved work keeps only their name, so old MRFs, LPOs, GRNs, GINs and the history still say who did what;
+ * anyone else is removed completely. Either way the email address can be used for a new user.
+ */
+export function deleteUser(ctx: Ctx, userId: number): Result {
+  if (!ctx.who.isAdmin) fail("Only Owner/Admin can delete users.");
+  if (userId === ctx.who.id) fail("You cannot delete yourself.");
+  return tx(() => {
+    const u = one<any>("SELECT * FROM users WHERE id=? AND deleted_at IS NULL", userId) || fail("User not found.");
+    const { hasRecords } = userFootprint(userId);
+    for (const t of ["sessions", "user_pages", "mr_roles", "mr_email_actions"]) run(`DELETE FROM ${t} WHERE user_id=?`, userId);
+    if (hasRecords) {
+      // ".invalid" can never receive mail; an unusable hash can never match a password
+      run("UPDATE users SET active=0, is_admin=0, email=?, password_hash=?, deleted_at=? WHERE id=?", `deleted-${userId}@deleted.invalid`, hashPassword(crypto.randomUUID()), now(), userId);
+    } else {
+      run("UPDATE app_email_settings SET updated_by=NULL WHERE updated_by=?", userId);
+      run("DELETE FROM users WHERE id=?", userId);
+    }
+    log(ctx, "settings", null, "Users", "User deleted", { note: hasRecords ? `${u.name} (name kept on old records)` : u.name });
+    const listed = Number(val("SELECT COUNT(*) FROM mr_settings WHERE key IN ('report_to','new_request_cc') AND instr(lower(value), lower(?)) > 0", u.email)) > 0;
+    return { notice: `${u.name} is deleted for good.${hasRecords ? " Their name stays on old records." : ""}${listed ? ` ${u.email} is still typed in Settings as an address that gets emails; remove it there too.` : ""}` };
+  });
 }
 
 export { requestStatus };

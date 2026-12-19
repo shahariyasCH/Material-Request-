@@ -239,6 +239,8 @@ function migrate(d: DatabaseSync): boolean {
   const hadLineTool = (d.prepare("PRAGMA table_info(mr_request_lines)").all() as Row[]).some((c) => c.name === "is_tool");
   addCols("mr_request_lines", { is_tool: "INTEGER NOT NULL DEFAULT 0" });
   if (!hadLineTool) d.exec("UPDATE mr_request_lines SET is_tool=1 WHERE request_id IN (SELECT id FROM mr_requests WHERE type='tool')");
+  // A deleted user with work in their name stays as a name only (lib/mr.ts deleteUser).
+  addCols("users", { deleted_at: "TEXT" });
   addCols("mr_grn_lines", { expiry_alert_sent: "TEXT" });
   d.exec("CREATE TABLE IF NOT EXISTS mr_jobs (key TEXT PRIMARY KEY, ran_at TEXT NOT NULL)");
   // GPS: each site's map location, and where the phone was when goods were received.

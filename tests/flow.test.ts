@@ -1080,6 +1080,51 @@ async function main() {
     assert.equal(movements(madar, false, { from: "2020-02-03", to: "2020-02-04" }).total, 0);
   });
 
+  await step("progress: each status points at its step; buying steps only when something is bought; stopped requests have none", () => {
+    const at = (status: string, bought = false, poWaiting = false) => { const p = q.requestProgress(status, { bought, poWaiting })!; return [p.at, p.steps.length, p.next]; };
+    assert.deepEqual(at("draft"), [0, 5, "Send for approval"]);
+    assert.deepEqual(at("pending_approval"), [1, 5, "Approval"]);
+    assert.deepEqual(at("approved_stock_check"), [2, 5, "Stock check"]);
+    assert.deepEqual(at("in_stock"), [3, 5, "Issue to site"]);
+    assert.deepEqual(at("to_buy", true), [3, 7, "Purchase"]);
+    assert.deepEqual(at("po_raised", true, true), [3, 7, "Purchase"], "the order still waits for purchase approval");
+    assert.deepEqual(at("po_raised", true), [4, 7, "Delivery"]);
+    assert.deepEqual(at("partially_delivered", true), [4, 7, "Delivery"]);
+    assert.deepEqual(at("delivered", true), [5, 7, "Issue to site"]);
+    assert.deepEqual(at("tools_out"), [4, 5, "Tool return"]);
+    assert.deepEqual(at("ready_to_close", true), [6, 7, "Close request"]);
+    assert.deepEqual(at("closed", true), [7, 7, ""]);
+    assert.equal(q.requestProgress("rejected", { bought: false, poWaiting: false }), null);
+    assert.equal(q.requestProgress("cancelled", { bought: true, poWaiting: false }), null);
+  });
+
+  await step("delete a user for good: no records = gone; with records = only the name stays; email free again; never yourself", async () => {
+    const make = (n: string) => mr.createUser(test(), { name: n, email: "leaver@demo.local", password: "secret12", pages: ["stock"] }).id!;
+    const a = make("Leaver One");
+    refuses(() => mr.deleteUser(store(), a), /Only Owner\/Admin/);
+    refuses(() => mr.deleteUser(test(), uid(T)), /cannot delete yourself/);
+    mr.addRole(test(), a, "accounts");
+    assert.equal(mr.userFootprint(a).hasRecords, false);
+    mr.deleteUser(test(), a);
+    assert.equal(val("SELECT COUNT(*) FROM users WHERE id=?", a), 0);
+    assert.equal(val("SELECT (SELECT COUNT(*) FROM mr_roles WHERE user_id=?)+(SELECT COUNT(*) FROM user_pages WHERE user_id=?)", a, a), 0);
+    const b = make("Leaver Two"); // same email again
+    const r = mr.saveDraft({ cid: madar, who: q.loadWho(b, madar)! }, null, header(), [{ description: "Gypsum board", unit: "pcs", qty: 1, est_price: 5 }]).id!;
+    mr.addRole(test(), b, "reports");
+    const f = mr.userFootprint(b);
+    assert.ok(f.hasRecords && f.open === 1);
+    mr.deleteUser(test(), b);
+    assert.match(val<string>("SELECT email FROM users WHERE id=?", b)!, /@deleted\.invalid$/);
+    assert.equal(q.loadWho(b, madar), null, "cannot sign in or use email links");
+    assert.equal(q.getRequest(r, madar).requester_name, "Leaver Two", "the old request still opens and shows the name");
+    refuses(() => mr.setUserActive(test(), b, true), /not found/);
+    refuses(() => mr.setPassword(test(), b, "secret12"), /not found/);
+    refuses(() => mr.deleteUser(test(), b), /not found/);
+    mr.submitRequest(test(), r); // a manager can still finish their request
+    mr.approve(test(), r, [{ line_id: line(r, 1).id, action: "approve" }]);
+    mr.deleteUser(test(), make("Leaver Three"));
+  });
+
   console.log(`\nAll ${passed} checks passed.\n`);
 }
 

@@ -684,6 +684,44 @@ async function main() {
       await eng.goto(`${BASE}/stock`);
       await eng.waitForURL(/\/requests\?err=/);
     });
+    await step("requests list shows each request's progress, the same as on its own page", async () => {
+      await test.goto(`${BASE}/requests`);
+      const bars = test.getByRole("img", { name: /^Progress: / });
+      assert.ok(await bars.count() > 1);
+      const seen = await bars.first().evaluate((el) => ({ bar: el.getBoundingClientRect().right, box: el.closest(".overflow-x-auto")!.getBoundingClientRect().right }));
+      assert.ok(seen.bar < seen.box, `the progress is on screen on a laptop without scrolling: ${JSON.stringify(seen)}`);
+      assert.equal(await test.locator(".overflow-x-auto").first().evaluate((el) => el.scrollWidth - el.clientWidth), 0, "the whole list fits a laptop");
+      await test.getByRole("img", { name: "Progress: 7 of 7 steps done" }).first().waitFor();
+      if (process.env.MR_SHOTS) await test.screenshot({ path: `${process.env.MR_SHOTS}/list_progress.png`, fullPage: true });
+      for (const i of [0, 1]) {
+        await test.goto(`${BASE}/requests`);
+        const row = test.locator("tbody tr").filter({ has: bars }).nth(i);
+        const [, done, all] = (await row.getByRole("img", { name: /^Progress: / }).getAttribute("aria-label"))!.match(/(\d+) of (\d+)/)!;
+        await row.getByRole("link").first().click();
+        const full = test.getByRole("list", { name: "Progress" });
+        await full.waitFor();
+        assert.equal(await full.getByRole("listitem").count(), Number(all));
+        assert.equal(await full.getByText("(done)").count(), Number(done));
+      }
+    });
+    await step("users: Test adds a user and deletes them for good, after a warning; no Delete on your own row", async () => {
+      await test.goto(`${BASE}/users`);
+      assert.equal(await test.getByRole("button", { name: "Delete Test permanently" }).count(), 0);
+      await test.locator("#u_name").fill("Temp Person"); await test.locator("#u_email").fill("temp@demo.local"); await test.locator("#u_pw").fill("secret12");
+      await test.getByRole("button", { name: "Add user" }).click();
+      await test.getByText("Temp Person added.").waitFor();
+      const del = test.getByRole("button", { name: "Delete Temp Person permanently" });
+      await del.click();
+      const ask = test.getByRole("alertdialog");
+      await ask.getByText(/This cannot be undone/).waitFor();
+      await test.waitForTimeout(300);
+      if (process.env.MR_SHOTS) await test.screenshot({ path: `${process.env.MR_SHOTS}/delete_user.png` });
+      await ask.getByRole("button", { name: "Go back" }).click();
+      await del.click();
+      await ask.getByRole("button", { name: "Delete permanently" }).click();
+      await test.getByText("Temp Person is deleted for good.").waitFor();
+      assert.equal(await del.count(), 0);
+    });
     await step("admin: requests not closed yet blink, with a count that filters the list", async () => {
       await test.goto(`${BASE}/requests`);
       const bar = test.getByRole("link", { name: /not closed yet|Every request is closed/ });

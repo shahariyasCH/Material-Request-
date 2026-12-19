@@ -7,7 +7,7 @@ import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { zonesFor } from "@/lib/forms";
 import {
-  canApproveRequests, mayApproveRequest, toolLimit, canManage, canSeeRequest, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestRef, requestStatus, setting, balance, sites,
+  canApproveRequests, mayApproveRequest, toolLimit, canManage, canSeeRequest, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestProgress, requestRef, requestStatus, setting, balance, sites,
 } from "@/lib/queries";
 import { REQUEST_TYPE, UNITS, money, qtyFmt } from "@/lib/shared";
 import { daysFromToday, fmtDate, fmtDateTime, today } from "@/lib/time";
@@ -67,16 +67,16 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
 
   const bought = poLinks.length > 0 || lines.some((l) => ["to_buy", "po_raised", "partially_delivered", "delivered"].includes(l.status));
   const has = (f: (l: any) => boolean) => lines.some(f);
-  const steps = [
-    { label: "Submitted", done: !req.is_draft, note: req.submitted_at ? fmtDateTime(req.submitted_at) : "Draft — not sent yet" },
-    { label: "Approved", done: has((l) => l.approved_qty != null), note: has((l) => l.status === "pending_approval") ? "Request approver decides each line" : undefined },
-    { label: "Stock checked", done: has((l) => !!l.stock_checked_at), note: `Store keeper · ${req.store_name}` },
-    { label: "Purchased", done: poLinks.some((p) => !["pending_approval", "rejected", "cancelled"].includes(p.status)), skip: !bought, note: poLinks.map((p) => p.number).join(", ") || "Coordinator raises an LPO" },
-    { label: "Received", done: has((l) => l.received_qty > 0), skip: !bought, note: "GRN at the store" },
-    { label: "Issued to site", done: has((l) => !!l.issued_qty) },
-    { label: "Closed", done: !!req.closed_at, note: req.closed_at ? fmtDateTime(req.closed_at) : undefined },
-  ];
-  const ended = req.cancelled_at || status === "rejected";
+  const progress = requestProgress(status, { bought, poWaiting: poLinks.some((p) => ["draft", "pending_approval"].includes(p.status)) });
+  const notes: Record<string, string | undefined> = {
+    submit: req.submitted_at ? fmtDateTime(req.submitted_at) : "Draft — not sent yet",
+    approve: has((l) => l.status === "pending_approval") ? "Request approver decides each line" : undefined,
+    stock: `Store keeper · ${req.store_name}`,
+    buy: poLinks.map((p) => p.number).join(", ") || "Coordinator raises an LPO",
+    receive: "GRN at the store",
+    issue: issued && has((l) => ["pending_approval", "approved_stock_check", "to_buy", "po_raised", "partially_delivered", "delivered", "in_stock"].includes(l.status)) ? "Some lines are already issued" : undefined,
+    close: req.closed_at ? fmtDateTime(req.closed_at) : status === "tools_out" ? "After the tools come back" : undefined,
+  };
 
   return (
     <div className="space-y-6">
@@ -375,7 +375,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
       <aside className="space-y-6">
         <section className="card">
           <h2 className="card-title mb-4">Progress</h2>
-          {ended ? <p className="text-sm text-slate-600">{req.cancelled_at ? "This request was cancelled." : "Every line was rejected."}</p> : <Stepper steps={steps} />}
+          {progress ? <Stepper steps={progress.steps.map((s, i) => ({ label: s.label, done: i < progress.at, note: notes[s.key] }))} /> : <p className="text-sm text-slate-600">{status === "rejected" ? "Every line was rejected." : "This request was cancelled."}</p>}
         </section>
         <section className="card">
           <h2 className="card-title mb-4">Details</h2>
