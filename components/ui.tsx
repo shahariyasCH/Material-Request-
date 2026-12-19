@@ -150,3 +150,14 @@ export function Stepper({ steps }: { steps: { label: string; done: boolean; note
     </ol>
   );
 }
+
+/** Shown above a list opened from a History & Reports bar: what it is limited to, and the ways out. */
+export function ReportScope({ parts, back, all }: { parts: string[]; back?: string; all: string }) {
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-indigo-50 px-4 py-3 text-sm ring-1 ring-indigo-200">
+      <span className="mr-auto text-slate-700">From the report: <b className="font-medium text-slate-900">{parts.filter(Boolean).join(" · ")}</b></span>
+      <Link className="link" href={`/reports${back ? `?${back}` : ""}`}>← Back to report</Link>
+      <Link className="link" href={all}>Clear filter</Link>
+    </div>
+  );
+}

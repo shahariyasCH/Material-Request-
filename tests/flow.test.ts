@@ -538,6 +538,13 @@ async function main() {
     assert.ok(rep.lowStock(madar).some((i: any) => i.name === "Plywood 18mm"), "plywood (0 ≤ reorder 10) is low");
     const sp = rep.spend(madar, rep.defaultFilter());
     assert.equal(Math.round(sp.bySupplier[0].amount * 100) / 100, Math.round((3 * 2500 + 20 * 28) * 1.05 * 100) / 100);
+    for (const [kind, rows] of [["supplier", sp.bySupplier], ["site", sp.byProject]] as const) for (const r of rows) {
+      const f = rep.defaultFilter();
+      const ids = kind === "supplier" ? rep.spendPoIds(madar, f, r.id) : rep.spendPoIds(madar, { ...f, site: r.id });
+      assert.equal(ids.length, r.pos, `${kind} bar opens as many POs as it counts`);
+      const sum = ids.reduce((s: number, id: number) => s + q.poTotals(q.getPoLines(id), q.getPo(id, madar).vat_rate).grand, 0);
+      assert.ok(Math.abs(sum - r.amount) < 0.05, `${kind} bar opens POs that add up to it`);
+    }
     const html = rep.reportHtml(madar);
     assert.match(html, /Awaiting approval/);
     assert.match(html, /Spend by month/);

@@ -427,6 +427,25 @@ async function main() {
       await test.getByText(/all history/).waitFor();
       assert.equal(await test.getByLabel("From date").inputValue(), "");
     });
+    await step("report bars open exactly the records they count", async () => {
+      const card = (title: string) => test.locator("section", { has: test.getByRole("heading", { name: title, exact: true }) });
+      for (const [title, path, all] of [["Requests by status", "/requests", false], ["Requests by project", "/requests", true], ["Spend by supplier", "/pos", true], ["Spend by project", "/pos", true], ["Spend by month", "/pos", true]] as const) {
+        await test.goto(`${BASE}/reports`);
+        const bar = card(title).getByRole("listitem").first();
+        const value = (await bar.locator(".tabular-nums").innerText()).trim();
+        await bar.locator(".bg-indigo-500").click(); // the bar itself, not its label
+        await test.waitForURL((u) => u.pathname === path && u.searchParams.get("report") === "1");
+        await test.getByText("From the report:").waitFor();
+        if (path === "/pos") await test.getByText(`AED ${value}`).waitFor();
+        else {
+          const chip = test.getByRole("group", { name: "Filter by status" }).locator("button[aria-pressed=true]");
+          assert.equal((await chip.innerText()).replace(/\D/g, ""), value, title);
+          assert.equal(/^All/.test(await chip.innerText()), all, title);
+        }
+      }
+      await test.getByRole("link", { name: "Back to report" }).click();
+      await test.getByRole("heading", { name: "History & Reports" }).waitFor();
+    });
     await step("reports load with tiles and the CSV export downloads", async () => {
       await test.goto(`${BASE}/reports`);
       await test.getByText("Awaiting approval").waitFor();

@@ -20,20 +20,25 @@ function Section({ title, sub, children }: { title: string; sub?: React.ReactNod
   );
 }
 
-/** Ranked list: label, a thin single-hue bar for magnitude, and the value as text (values never rely on the bar). */
-function BarList({ rows, fmt = String, label = (k: string) => k }: { rows: { k: string; v: number; note?: string; href?: string }[]; fmt?: (n: number) => string; label?: (k: string) => React.ReactNode }) {
+/** Ranked list (the whole row opens its records): label, a thin single-hue bar for magnitude, and the value as text (values never rely on the bar). */
+function BarList({ rows, fmt = String, label = (k: string) => k }: { rows: { k: string; id?: number; v: number; note?: string; href?: string }[]; fmt?: (n: number) => string; label?: (k: string) => string }) {
   const max = Math.max(...rows.map((r) => r.v), 1);
   return (
     <ul className="space-y-3">
-      {rows.map((r) => (
-        <li key={r.k} title={`${typeof label(r.k) === "string" ? label(r.k) : r.k}: ${fmt(r.v)}`}>
+      {rows.map((r) => {
+        const body = <>
           <div className="mb-1 flex items-baseline justify-between gap-3 text-sm">
-            <span className="min-w-0 truncate text-slate-700">{r.href ? <Link className="hover:text-indigo-700" href={r.href}>{label(r.k)}</Link> : label(r.k)}{r.note && <span className="ml-1.5 text-xs text-slate-400">{r.note}</span>}</span>
+            <span className={`min-w-0 truncate text-slate-700 ${r.href ? "group-hover:text-indigo-700 group-hover:underline" : ""}`}>{label(r.k)}{r.note && <span className="ml-1.5 text-xs text-slate-400">{r.note}</span>}</span>
             <span className="font-medium tabular-nums text-slate-900">{fmt(r.v)}</span>
           </div>
           <div className="h-1.5 rounded-full bg-slate-100"><div className="h-1.5 rounded-full bg-indigo-500" style={{ width: `${Math.max(2, (r.v / max) * 100)}%` }} /></div>
-        </li>
-      ))}
+        </>;
+        return (
+          <li key={r.id ?? r.k} title={`${label(r.k)}: ${fmt(r.v)}`}>
+            {r.href ? <Link href={r.href} className="group -mx-2 -my-1 block rounded-lg px-2 py-1.5 transition-colors hover:bg-indigo-50">{body}</Link> : body}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -55,6 +60,17 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const reportKeep = Object.entries({ from: sp.from, to: sp.to, site: sp.site, status: sp.status }).filter((e): e is [string, string] => !!e[1]);
   const actKeep = Object.entries(range.period === "all" ? {} : range.period === "dates" ? { act: "dates", afrom: range.from, ato: range.to } : { act: range.period }).filter(([, v]) => v);
   const actHref = (o: Record<string, string>) => `/reports?${new URLSearchParams([...reportKeep, ...Object.entries(o)])}`;
+  // Each bar opens the list of exactly the records it counts (same dates, project and status).
+  const back = new URLSearchParams([...reportKeep, ...actKeep]).toString();
+  const drill = (page: string, o: Record<string, string | number | undefined>) =>
+    `${page}?${new URLSearchParams(Object.entries({ report: 1, from: f.from, to: f.to, site: f.site, ...o, back }).filter(([, v]) => v).map(([k, v]) => [k, String(v)]))}`;
+  const siteName = new Map<string, string>(reqs.map((r) => [String(r.site_id), r.site_name]));
+  const poHref = (o: Record<string, string | number | undefined>) => (canPage(ctx.who, "pos") ? drill("/pos", o) : undefined);
+  const monthDates = (m: string) => {
+    const [y, mo] = m.split("-").map(Number);
+    const last = new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10);
+    return { from: f.from > `${m}-01` ? f.from : `${m}-01`, to: f.to < last ? f.to : last };
+  };
   const totalSpend = sp_.bySupplier.reduce((s, r) => s + r.amount, 0);
 
   return (
@@ -85,10 +101,10 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Section title="Requests by status" sub={`${reqs.length} in range`}>
-          {!reqs.length ? <Empty>No requests in this range.</Empty> : <BarList rows={countBy(reqs, (r) => r.status).map(([k, v]) => ({ k, v, href: `/requests?status=${k}` }))} label={(k) => REQUEST_STATUS[k] || k} />}
+          {!reqs.length ? <Empty>No requests in this range.</Empty> : <BarList rows={countBy(reqs, (r) => r.status).map(([k, v]) => ({ k, v, href: drill("/requests", { status: k }) }))} label={(k) => REQUEST_STATUS[k] || k} />}
         </Section>
         <Section title="Requests by project">
-          {!reqs.length ? <Empty>No requests in this range.</Empty> : <BarList rows={countBy(reqs, (r) => r.site_name).map(([k, v]) => ({ k, v }))} />}
+          {!reqs.length ? <Empty>No requests in this range.</Empty> : <BarList rows={countBy(reqs, (r) => String(r.site_id)).map(([k, v]) => ({ k: siteName.get(k)!, id: Number(k), v, href: drill("/requests", { site: k, status: f.status }) }))} />}
         </Section>
       </div>
 
@@ -109,13 +125,13 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <Section title="Spend by supplier" sub={`AED ${money(totalSpend)}`}>
-          {!sp_.bySupplier.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.bySupplier.map((r) => ({ k: r.k, v: r.amount, note: `${r.pos} PO(s)` }))} fmt={money} />}
+          {!sp_.bySupplier.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.bySupplier.map((r) => ({ k: r.k, id: r.id, v: r.amount, note: `${r.pos} PO(s)`, href: poHref({ supplier: r.id }) }))} fmt={money} />}
         </Section>
         <Section title="Spend by project">
-          {!sp_.byProject.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.byProject.map((r) => ({ k: r.k, v: r.amount }))} fmt={money} />}
+          {!sp_.byProject.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.byProject.map((r) => ({ k: r.k, id: r.id, v: r.amount, href: poHref({ site: r.id }) }))} fmt={money} />}
         </Section>
         <Section title="Spend by month">
-          {!sp_.byMonth.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.byMonth.map((r) => ({ k: r.k, v: r.amount }))} fmt={money} />}
+          {!sp_.byMonth.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.byMonth.map((r) => ({ k: r.k, v: r.amount, href: poHref(monthDates(r.k)) }))} fmt={money} />}
         </Section>
       </div>
       <p className="text-xs text-slate-500">Spend counts POs from purchase approval onwards (not waiting, rejected or cancelled), including VAT.</p>

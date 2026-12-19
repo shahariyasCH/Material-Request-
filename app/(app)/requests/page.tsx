@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { Plus } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
-import { all } from "@/lib/db";
-import { approvableRequests, canApproveRequests, canDecidePo, canManage, requestStatus, requestRef } from "@/lib/queries";
-import { now } from "@/lib/time";
-import { Flash, PageHead, Tile } from "@/components/ui";
+import { all, one } from "@/lib/db";
+import { filteredRequests, reportFilterFrom } from "@/lib/report";
+import { approvableRequests, canApproveRequests, canPage, canDecidePo, canManage, requestStatus, requestRef } from "@/lib/queries";
+import { fmtDate, now } from "@/lib/time";
+import { Flash, PageHead, ReportScope, Tile } from "@/components/ui";
 import { RequestsTable, type ReqRow } from "@/components/tables";
 
 export default async function RequestsPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
@@ -29,13 +30,19 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
         ).map((r) => r.id)
       : []),
   ];
-  const tab = !all_ && sp.tab === "tasks" ? "tasks" : sp.mine === "1" || !all_ ? "mine" : "all";
+  // Opened from a History & Reports bar: exactly the requests that bar counts.
+  const scope = sp.report === "1" && canPage(w, "reports") ? reportFilterFrom(sp) : null;
+  const tab = scope ? "report" : !all_ && sp.tab === "tasks" ? "tasks" : sp.mine === "1" || !all_ ? "mine" : "all";
   const mine = tab === "mine";
   const onlyOwn = !all_ && !taskIds.length;
 
   let where = "r.company_id=?";
   const args: any[] = [ctx.cid];
-  if (tab === "mine") {
+  if (scope) {
+    const ids = filteredRequests(ctx.cid, { from: scope.from, to: scope.to, site: scope.site }).map((r) => r.id);
+    where += ` AND r.id IN (${ids.map(() => "?").join(",") || "0"})`;
+    args.push(...ids);
+  } else if (tab === "mine") {
     where += " AND r.requested_by=?";
     args.push(w.id);
   } else if (tab === "tasks") {
@@ -68,11 +75,12 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
 
   return (
     <div>
-      <PageHead title={mine ? "My Requests" : tab === "tasks" ? "Waiting for me" : "Material Requests"} sub={mine ? "Requests you raised, with where each one is now." : tab === "tasks" ? "Other people's requests that need your step now: approval, stock check, issue or tool return." : "Every request of this company, from raised to closed."}>
+      <PageHead title={scope ? "Material Requests" : mine ? "My Requests" : tab === "tasks" ? "Waiting for me" : "Material Requests"} sub={scope ? "The requests counted in the report." : mine ? "Requests you raised, with where each one is now." : tab === "tasks" ? "Other people's requests that need your step now: approval, stock check, issue or tool return." : "Every request of this company, from raised to closed."}>
         <Link href="/requests/new" className="btn btn-primary"><Plus className="size-4" aria-hidden />New request (MRF)</Link>
       </PageHead>
       <Flash sp={sp} />
-      {!onlyOwn && (
+      {scope && <ReportScope back={sp.back} all="/requests" parts={[scope.site ? one<any>("SELECT name FROM mr_sites WHERE id=? AND company_id=?", scope.site, ctx.cid)?.name || "" : "All projects", `${fmtDate(scope.from)} – ${fmtDate(scope.to)}`]} />}
+      {!scope && !onlyOwn && (
         <nav aria-label="Which requests" className="mb-4 inline-flex rounded-lg bg-slate-100 p-1 text-sm font-medium">
           {all_ ? (
             <Link href="/requests" aria-current={tab === "all" ? "page" : undefined} className={`rounded-md px-3 py-1.5 ${tab === "all" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"}`}>All requests</Link>
@@ -85,7 +93,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
           ) : null}
         </nav>
       )}
-      {all_ && (
+      {!scope && all_ && (
         <Link href={sp.open === "1" ? "/requests" : "/requests?open=1"}
           className={`mb-4 flex items-center gap-3 rounded-xl px-4 py-3 ring-1 transition ${notClosed ? "bg-rose-50 ring-rose-200 hover:bg-rose-100" : "bg-emerald-50 ring-emerald-200"}`}>
           <span className={`size-3 shrink-0 rounded-full ${notClosed ? "blink bg-rose-500" : "bg-emerald-500"}`} aria-hidden />
@@ -95,13 +103,13 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
           {notClosed > 0 && <span className="ml-auto text-sm font-medium text-rose-700">{sp.open === "1" ? "Show all requests" : "Show only these"} →</span>}
         </Link>
       )}
-      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      {!scope && <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Tile label="Waiting for approval" value={n("pending_approval")} href="/requests?status=pending_approval" />
         <Tile label="Waiting for stock check" value={n("approved_stock_check")} href="/requests?status=approved_stock_check" />
         <Tile label="To buy or on order" value={n("to_buy", "po_raised", "partially_delivered")} href="/requests?status=to_buy" />
         <Tile label="Ready to issue" value={n("in_stock", "delivered")} href="/requests?status=in_stock" note={n("tools_out") ? `${n("tools_out")} tool request(s) out on site` : undefined} />
-      </div>
-      <RequestsTable key={`${sp.status || "all"}-${tab}-${sp.open || ""}`} rows={rows} initialStatus={sp.status} />
+      </div>}
+      <RequestsTable key={`${sp.status || "all"}-${tab}-${sp.open || ""}-${scope ? `${scope.from}-${scope.to}-${scope.site}` : ""}`} rows={rows} initialStatus={sp.status} />
     </div>
   );
 }

@@ -2,21 +2,27 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Plus, ShoppingCart } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
-import { all } from "@/lib/db";
+import { all, one } from "@/lib/db";
 import { canReports, canSeePos, poCanEdit, canPage, NO_PAGE } from "@/lib/queries";
-import { Flash, PageHead } from "@/components/ui";
+import { spendPoIds, reportFilterFrom } from "@/lib/report";
+import { money } from "@/lib/shared";
+import { fmtDate } from "@/lib/time";
+import { Flash, PageHead, ReportScope } from "@/components/ui";
 import { PosTable, type PoRow } from "@/components/tables";
 
 export default async function PosPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
   if (!canPage(ctx.who, "pos")) redirect(NO_PAGE);
   const sp = await searchParams;
+  // Opened from a spend bar on History & Reports: exactly the POs that bar adds up.
+  const scope = sp.report === "1" && canPage(ctx.who, "reports") ? reportFilterFrom(sp) : null;
+  const ids = scope ? spendPoIds(ctx.cid, scope, scope.supplier) : [];
   const pos = all<any>(
     `SELECT p.*, s.name site_name, sp.name supplier_name, u.name created_by_name,
        (SELECT SUM(qty*unit_price) FROM mr_po_lines WHERE po_id=p.id) total,
        (SELECT GROUP_CONCAT(DISTINCT r.number) FROM mr_po_lines pl JOIN mr_request_lines l ON l.id=pl.request_line_id JOIN mr_requests r ON r.id=l.request_id WHERE pl.po_id=p.id) req_numbers
      FROM mr_pos p JOIN mr_sites s ON s.id=p.site_id JOIN co_suppliers sp ON sp.id=p.supplier_id JOIN users u ON u.id=p.created_by
-     WHERE p.company_id=? ORDER BY p.id DESC`, ctx.cid,
+     WHERE p.company_id=? ${scope ? `AND p.id IN (${ids.map(() => "?").join(",") || "0"})` : ""} ORDER BY p.id DESC`, ctx.cid, ...ids,
   );
   const rows: PoRow[] = pos.map((p) => ({
     id: p.id, number: p.number, created_at: p.created_at, supplier_name: p.supplier_name, site_name: p.site_name, created_by_name: p.created_by_name,
@@ -32,7 +38,11 @@ export default async function PosPage({ searchParams }: { searchParams: Promise<
         {poCanEdit(ctx.who) && <Link href="/pos/new" className="btn btn-primary"><Plus className="size-4" aria-hidden />New PO</Link>}
       </PageHead>
       <Flash sp={sp} />
-      {toBuy.length > 0 && poCanEdit(ctx.who) && (
+      {scope && <ReportScope back={sp.back} all="/pos" parts={[
+        scope.supplier ? one<any>("SELECT name FROM co_suppliers WHERE id=? AND company_id=?", scope.supplier, ctx.cid)?.name || "" : "",
+        scope.site ? one<any>("SELECT name FROM mr_sites WHERE id=? AND company_id=?", scope.site, ctx.cid)?.name || "" : "All projects",
+        `${fmtDate(scope.from)} – ${fmtDate(scope.to)}`, `AED ${money(rows.reduce((s, r) => s + r.grand, 0))}`]} />}
+      {!scope && toBuy.length > 0 && poCanEdit(ctx.who) && (
         <div className="card mb-6 flex flex-wrap items-center gap-3 bg-gradient-to-r from-indigo-50 to-white">
           <span className="flex size-9 items-center justify-center rounded-lg bg-indigo-600 text-white"><ShoppingCart className="size-4" aria-hidden /></span>
           <div className="mr-auto">
@@ -42,7 +52,7 @@ export default async function PosPage({ searchParams }: { searchParams: Promise<
           {toBuy.map((t) => <Link key={t.id} href={`/pos/new?site=${t.id}`} className="btn btn-sm">{t.name}: {t.n} line(s) → raise PO</Link>)}
         </div>
       )}
-      <PosTable rows={rows} />
+      <PosTable key={scope ? JSON.stringify(scope) : "all"} rows={rows} />
     </div>
   );
 }

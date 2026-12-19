@@ -97,10 +97,25 @@ export function spend(cid: number, f: ReportFilter) {
   const args = f.site ? [cid, f.from, f.to, f.site] : [cid, f.from, f.to];
   const amt = "SUM(pl.qty*pl.unit_price*(1+p.vat_rate/100.0))";
   return {
-    bySupplier: all<any>(`SELECT sp.name k, ${amt} amount, COUNT(DISTINCT p.id) pos ${base} GROUP BY sp.id ORDER BY amount DESC`, ...args),
-    byProject: all<any>(`SELECT s.name k, ${amt} amount, COUNT(DISTINCT p.id) pos ${base} GROUP BY s.id ORDER BY amount DESC`, ...args),
+    bySupplier: all<any>(`SELECT sp.id id, sp.name k, ${amt} amount, COUNT(DISTINCT p.id) pos ${base} GROUP BY sp.id ORDER BY amount DESC`, ...args),
+    byProject: all<any>(`SELECT s.id id, s.name k, ${amt} amount, COUNT(DISTINCT p.id) pos ${base} GROUP BY s.id ORDER BY amount DESC`, ...args),
     byMonth: all<any>(`SELECT substr(p.created_at,1,7) k, ${amt} amount, COUNT(DISTINCT p.id) pos ${base} GROUP BY k ORDER BY k`, ...args),
   };
+}
+
+/** The POs behind a spend bar: same rules and dates as spend(), so the list adds up to the bar. */
+export function spendPoIds(cid: number, f: ReportFilter, supplier?: number): number[] {
+  return all<{ id: number }>(
+    `SELECT p.id FROM mr_pos p WHERE p.company_id=? AND ${SPEND_PO} AND substr(p.created_at,1,10) BETWEEN ? AND ?
+     ${f.site ? "AND p.site_id=?" : ""} ${supplier ? "AND p.supplier_id=?" : ""}`,
+    cid, f.from, f.to, ...(f.site ? [f.site] : []), ...(supplier ? [supplier] : []),
+  ).map((r) => r.id);
+}
+
+/** Lists opened from a report bar carry report=1 plus the bar's dates, project and supplier. */
+export function reportFilterFrom(sp: Record<string, string | undefined>): ReportFilter & { supplier?: number } {
+  const d = defaultFilter();
+  return { from: sp.from || d.from, to: sp.to || d.to, site: Number(sp.site) || undefined, supplier: Number(sp.supplier) || undefined };
 }
 
 export function supplierHistory(cid: number, f: ReportFilter) {
