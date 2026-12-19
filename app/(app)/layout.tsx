@@ -4,6 +4,8 @@ import { approvableRequests, canDecidePo, canPage, poCanEdit } from "@/lib/queri
 import { ROLES } from "@/lib/shared";
 import AppShell, { type NavItem } from "@/components/AppShell";
 import { receivingSites, waitingPos } from "@/lib/receiving";
+import { liveVersion } from "@/lib/live";
+import LiveUpdates from "@/components/LiveUpdates";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const ctx = await requireCtx();
@@ -34,6 +36,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   return (
     <AppShell nav={nav} companies={ctx.companies} cid={ctx.cid} user={{ name: w.name, email: w.email, roles, admin: w.isAdmin }}>
       {children}
+      <LiveUpdates version={liveVersion(ctx.cid)} />
     </AppShell>
   );
 }

@@ -183,12 +183,25 @@ async function main() {
       link = /href="([^"]*\/email\/po\?t=[^"&]+)&amp;a=approve"/.exec(html)![1];
     });
     await step("link works without signing in, acts as the purchase approver, and only once", async () => {
+      // Two screens stay open on this PO: one idle, one with a half-filled form.
+      await coord.goto(poUrl);
+      await coord.getByText("Waiting for purchase approval").first().waitFor();
+      await coord.evaluate(() => { (window as any).__notReloaded = true; });
+      const busy = await coord.context().newPage();
+      await busy.goto(`${BASE}/requests/new`);
+      const box = busy.locator("main form input[type=text]:visible, main form input:not([type]):visible, main form textarea:visible").first();
+      await box.fill("half typed");
       const anon = await (await browser.newContext()).newPage();
       await anon.goto(`${link}&a=approve`);
       await anon.getByText("Acting as").waitFor();
       await anon.getByText("Purchase Approver (demo)").waitFor();
       await anon.getByRole("button", { name: "Approve purchase" }).click();
       await anon.getByText(/Purchase approved/).first().waitFor();
+      await coord.getByRole("button", { name: "Mark sent to supplier" }).waitFor({ timeout: 12000 });
+      assert.equal(await coord.evaluate(() => (window as any).__notReloaded), true, "the open PO page updated itself without a reload");
+      await busy.getByText("Something changed while you were typing").waitFor({ timeout: 12000 });
+      assert.equal(await box.inputValue(), "half typed", "a half-filled form is left alone");
+      await busy.close();
       await anon.goto(`${link}&a=approve`);
       await anon.getByText(/already used/).waitFor();
       await anon.context().close();
