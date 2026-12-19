@@ -1030,6 +1030,16 @@ async function main() {
     for (let i = 1; i <= first.pages; i++) for (const h of activity(madar, { from: "", to: "" }, i).rows) ids.add(h.id);
     assert.equal(ids.size, first.total);
     assert.equal(activity(madar, { from: "", to: "" }, 9999).page, first.pages);
+    const { movements } = await import("../lib/activity");
+    const every = { from: "", to: "" };
+    const ledger = (tool: number) => Number(val("SELECT COUNT(*) FROM mr_stock_ledger l JOIN mr_items i ON i.id=l.item_id WHERE l.company_id=? AND i.is_tool=?", madar, tool));
+    assert.ok(ledger(0) > 0 && ledger(1) > 0);
+    assert.equal(movements(madar, false, every).total, ledger(0), "All reaches every material movement");
+    assert.equal(movements(madar, true, every).total, ledger(1), "tools are listed separately");
+    const mat = Number(val("SELECT id FROM mr_items WHERE company_id=? AND is_tool=0 LIMIT 1", madar));
+    run("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, reason, created_at) VALUES (?,?,?,?,?,?,?)", madar, mat, JVC, "adjust", 0, "old one", "2020-02-02 23:59:59");
+    assert.deepEqual(movements(madar, false, { from: "2020-02-02", to: "2020-02-02" }).rows.map((m) => m.reason), ["old one"]);
+    assert.equal(movements(madar, false, { from: "2020-02-03", to: "2020-02-04" }).total, 0);
   });
 
   console.log(`\nAll ${passed} checks passed.\n`);

@@ -427,6 +427,23 @@ async function main() {
       await test.getByText(/all history/).waitFor();
       assert.equal(await test.getByLabel("From date").inputValue(), "");
     });
+    await step("latest movements on Stock filter by period and dates, and stay on the Tools tab", async () => {
+      for (const [url, heading] of [["/stock", "Latest material movements"], ["/stock?tab=tools", "Latest tool movements"]]) {
+        await test.goto(BASE + url);
+        await test.getByRole("heading", { name: heading }).waitFor();
+        const tabs = test.getByRole("navigation", { name: "Movement period" });
+        await tabs.getByRole("link", { name: "This month" }).click();
+        await test.waitForURL(/act=month/);
+        await test.getByLabel("From date").fill("2020-01-01");
+        await test.getByLabel("To date").fill("2020-01-31");
+        await test.getByRole("button", { name: "Show dates" }).click();
+        await test.getByText("No movements in this period.").waitFor();
+        await test.getByRole("heading", { name: heading }).waitFor();
+        await tabs.getByRole("link", { name: "All" }).click();
+        await test.getByText(/movements? · all history/).waitFor();
+        await test.getByRole("heading", { name: heading }).waitFor();
+      }
+    });
     await step("report bars open exactly the records they count", async () => {
       const card = (title: string) => test.locator("section", { has: test.getByRole("heading", { name: title, exact: true }) });
       for (const [title, path, all] of [["Requests by status", "/requests", false], ["Requests by project", "/requests", true], ["Spend by supplier", "/pos", true], ["Spend by project", "/pos", true], ["Spend by month", "/pos", true]] as const) {

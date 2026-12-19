@@ -1,14 +1,14 @@
-import Form from "next/form";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { emailReportAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
-import { ACTIVITY_PAGE, ACTIVITY_PERIODS, activity, activityRange } from "@/lib/activity";
+import { activity, activityRange } from "@/lib/activity";
 import { canReports, sites, canPage, NO_PAGE } from "@/lib/queries";
 import { countBy, defaultFilter, filteredRequests, spend, supplierHistory, tiles } from "@/lib/report";
 import { PO_STATUS, REQUEST_STATUS, money, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
 import { Empty, Flash, PageHead, Tile } from "@/components/ui";
+import { PeriodFilter, Pager, rangeParams, rangeText } from "@/components/PeriodFilter";
 import { Download, Mail } from "lucide-react";
 
 function Section({ title, sub, children }: { title: string; sub?: React.ReactNode; children: React.ReactNode }) {
@@ -58,8 +58,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const range = activityRange(sp);
   const act = activity(ctx.cid, range, Number(sp.apage));
   const reportKeep = Object.entries({ from: sp.from, to: sp.to, site: sp.site, status: sp.status }).filter((e): e is [string, string] => !!e[1]);
-  const actKeep = Object.entries(range.period === "all" ? {} : range.period === "dates" ? { act: "dates", afrom: range.from, ato: range.to } : { act: range.period }).filter(([, v]) => v);
-  const actHref = (o: Record<string, string>) => `/reports?${new URLSearchParams([...reportKeep, ...Object.entries(o)])}`;
+  const actKeep = rangeParams(range);
   // Each bar opens the list of exactly the records it counts (same dates, project and status).
   const back = new URLSearchParams([...reportKeep, ...actKeep]).toString();
   const drill = (page: string, o: Record<string, string | number | undefined>) =>
@@ -148,22 +147,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
             <tbody>{t.low.map((i) => <tr key={i.id}><td>{i.name}</td><td className="text-right">{qtyFmt(i.balance)} {i.unit}</td><td className="text-right">{qtyFmt(i.reorder_level)}</td></tr>)}</tbody></table>
         )}
       </Section>
-      <Section title="Latest activity" sub={`${act.total} ${act.total === 1 ? "entry" : "entries"}${range.period === "all" ? " · all history" : range.from && range.from === range.to ? ` · ${fmtDate(range.from)}` : ` · ${range.from ? fmtDate(range.from) : "start"} – ${range.to ? fmtDate(range.to) : "now"}`}`}>
-        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-          <nav aria-label="Activity period" className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
-            {ACTIVITY_PERIODS.map((p) => (
-              <Link key={p.key} scroll={false} href={actHref(p.key === "all" ? {} : { act: p.key })} aria-current={range.period === p.key ? "true" : undefined}
-                className={`rounded-md px-3 py-1.5 text-sm font-medium ${range.period === p.key ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}>{p.label}</Link>
-            ))}
-          </nav>
-          <Form key={`${range.from}|${range.to}`} action="/reports" scroll={false} className="flex flex-wrap items-end gap-2">
-            {reportKeep.map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
-            <input type="hidden" name="act" value="dates" />
-            <div><label className="label" htmlFor="afrom">From date</label><input id="afrom" name="afrom" type="date" defaultValue={range.from} className="input" /></div>
-            <div><label className="label" htmlFor="ato">To date</label><input id="ato" name="ato" type="date" defaultValue={range.to} className="input" /></div>
-            <button className="btn" type="submit">Show dates</button>
-          </Form>
-        </div>
+      <Section title="Latest activity" sub={`${act.total} ${act.total === 1 ? "entry" : "entries"} · ${rangeText(range)}`}>
+        <div className="mb-4"><PeriodFilter path="/reports" keep={reportKeep} range={range} label="Activity period" /></div>
         {!act.rows.length ? <Empty>No activity in this period.</Empty> : <table className="tbl tbl-stack"><thead><tr><th>When</th><th>Who</th><th>Record</th><th>What</th><th>Note</th></tr></thead>
           <tbody>{act.rows.map((h) => (
             <tr key={h.id}>
@@ -172,15 +157,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
               <td>{h.action}{h.field ? ` (${h.field}: ${h.old_value ?? "—"} → ${h.new_value ?? "—"})` : ""}</td><td className="text-slate-600">{h.note}</td>
             </tr>
           ))}</tbody></table>}
-        {act.pages > 1 && (
-          <div className="mt-4 flex items-center justify-between gap-3 text-sm text-slate-600">
-            <span>{(act.page - 1) * ACTIVITY_PAGE + 1}–{(act.page - 1) * ACTIVITY_PAGE + act.rows.length} of {act.total}</span>
-            <span className="flex gap-2">
-              {act.page > 1 && <Link scroll={false} className="btn btn-sm" href={actHref({ ...Object.fromEntries(actKeep), apage: String(act.page - 1) })}>Newer</Link>}
-              {act.page < act.pages && <Link scroll={false} className="btn btn-sm" href={actHref({ ...Object.fromEntries(actKeep), apage: String(act.page + 1) })}>Older</Link>}
-            </span>
-          </div>
-        )}
+        <div className="mt-4"><Pager path="/reports" keep={reportKeep} range={range} list={act} /></div>
       </Section>
     </div>
   );

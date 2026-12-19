@@ -1,4 +1,4 @@
-// The "Latest activity" list on History & Reports: today, this week (from Monday), this month, all, or chosen dates.
+// The "Latest activity" list (History & Reports) and "Latest movements" list (Stock): today, this week (from Monday), this month, all, or chosen dates.
 import { all, val } from "./db";
 import { today } from "./time";
 
@@ -27,15 +27,27 @@ export function activityRange(sp: Record<string, string | undefined>, t = today(
   return { period: "all", from: "", to: "" };
 }
 
-export function activity(cid: number, r: { from: string; to: string }, pageIn = 1) {
-  const where = ["h.company_id=?"]; const args: (string | number)[] = [cid];
-  if (r.from) { where.push("h.created_at >= ?"); args.push(r.from); }
-  if (r.to) { where.push("h.created_at <= ?"); args.push(`${r.to} 23:59:59`); }
-  const w = where.join(" AND ");
-  const total = Number(val(`SELECT COUNT(*) FROM mr_history h WHERE ${w}`, ...args));
+type Range = { from: string; to: string };
+
+/** One page of `select … ${from}` (newest first), limited to the range. `t` is the alias of the dated table. */
+function pageOf(select: string, from: string, t: string, baseArgs: (string | number)[], r: Range, pageIn: number) {
+  let w = from; const args = [...baseArgs];
+  if (r.from) { w += ` AND ${t}.created_at >= ?`; args.push(r.from); }
+  if (r.to) { w += ` AND ${t}.created_at <= ?`; args.push(`${r.to} 23:59:59`); }
+  const total = Number(val(`SELECT COUNT(*) ${w}`, ...args));
   const pages = Math.max(1, Math.ceil(total / ACTIVITY_PAGE));
   const page = Math.min(pages, Math.max(1, Math.floor(pageIn) || 1));
-  const rows = all<any>(`SELECT h.*, u.name user_name FROM mr_history h LEFT JOIN users u ON u.id=h.user_id WHERE ${w} ORDER BY h.id DESC LIMIT ? OFFSET ?`,
-    ...args, ACTIVITY_PAGE, (page - 1) * ACTIVITY_PAGE);
+  const rows = all<any>(`SELECT ${select} ${w} ORDER BY ${t}.id DESC LIMIT ? OFFSET ?`, ...args, ACTIVITY_PAGE, (page - 1) * ACTIVITY_PAGE);
   return { rows, total, page, pages };
+}
+
+export function activity(cid: number, r: Range, page = 1) {
+  return pageOf("h.*, u.name user_name", "FROM mr_history h LEFT JOIN users u ON u.id=h.user_id WHERE h.company_id=?", "h", [cid], r, page);
+}
+
+/** Stock ledger movements of materials, or of tools & equipment. */
+export function movements(cid: number, tools: boolean, r: Range, page = 1) {
+  return pageOf("l.*, i.name item_name, i.unit, s.store_name, u.name user_name",
+    `FROM mr_stock_ledger l JOIN mr_items i ON i.id=l.item_id JOIN mr_sites s ON s.id=l.site_id LEFT JOIN users u ON u.id=l.user_id
+     WHERE l.company_id=? AND i.is_tool=?`, "l", [cid, tools ? 1 : 0], r, page);
 }

@@ -9,6 +9,8 @@ import { UNITS, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime, today } from "@/lib/time";
 import { Empty, Flash, PageHead, Tile } from "@/components/ui";
 import { StockTable, type StockRow } from "@/components/tables";
+import { PeriodFilter, Pager, rangeText } from "@/components/PeriodFilter";
+import { activityRange, movements } from "@/lib/activity";
 import { autoSetting } from "@/lib/automation";
 import { expiringBatches } from "@/lib/expiry";
 
@@ -76,10 +78,9 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
       );
     }
   }
-  const moves = all<any>(
-    `SELECT l.*, i.name item_name, i.unit, s.store_name, u.name user_name FROM mr_stock_ledger l JOIN mr_items i ON i.id=l.item_id
-     JOIN mr_sites s ON s.id=l.site_id LEFT JOIN users u ON u.id=l.user_id WHERE l.company_id=? AND i.is_tool=? ORDER BY l.id DESC LIMIT 40`, ctx.cid, tools ? 1 : 0,
-  );
+  const range = activityRange(sp);
+  const moves = movements(ctx.cid, tools, range, Number(sp.apage));
+  const keep: [string, string][] = tools ? [["tab", "tools"]] : [];
   const low = rows.filter((r) => r.low).length;
   const overdue = out.filter((o) => o.expected_return && o.expected_return < now);
   const tabCls = (on: boolean) => `-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 pb-3 text-sm font-medium transition ${on ? "border-indigo-600 text-slate-900" : "border-transparent text-slate-500 hover:text-slate-800"}`;
@@ -105,7 +106,7 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
           <Tile label="Materials" value={rows.length} />
           <Tile label="Stores" value={stores.length} />
           <Tile label="Running low" value={low} warn={low > 0} note="At or below the reorder level" />
-          <Tile label="Recent movements" value={moves.length} note="Shown in the ledger below" />
+          <Tile label="Movements" value={moves.total} note={`${rangeText(range)[0].toUpperCase()}${rangeText(range).slice(1)}, listed below`} />
         </div>
       )}
       <StockTable tools={tools} rows={rows} stores={stores.map((s) => ({ id: s.id, store_name: s.store_name }))} actions={canWork ? actions : undefined} editable={myStores.map((s) => s.id)} />
@@ -208,12 +209,18 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
       )}
 
       <section className="card-flush">
-        <div className="border-b border-slate-100 px-5 py-4"><h2 className="text-[15px] font-semibold text-slate-900">Latest {tools ? "tool" : "material"} movements</h2></div>
-        <div className="overflow-x-auto">
+        <div className="space-y-4 border-b border-slate-100 px-5 py-4">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="text-[15px] font-semibold text-slate-900">Latest {tools ? "tool" : "material"} movements</h2>
+            <span className="text-sm text-slate-500">{moves.total} {moves.total === 1 ? "movement" : "movements"} · {rangeText(range)}</span>
+          </div>
+          <PeriodFilter path="/stock" keep={keep} range={range} label="Movement period" />
+        </div>
+        {!moves.rows.length ? <div className="p-5"><Empty>No movements in this period.</Empty></div> : <div className="overflow-x-auto">
           <table className="tbl tbl-stack">
             <thead><tr><th>When</th><th>Store</th><th>Item</th><th>Movement</th><th className="text-right">Qty</th><th>Reason</th><th>By</th></tr></thead>
             <tbody>
-              {moves.map((m) => (
+              {moves.rows.map((m) => (
                 <tr key={m.id}>
                   <td className="whitespace-nowrap text-slate-500">{fmtDateTime(m.created_at)}</td><td className="whitespace-nowrap">{m.store_name}</td><td className="font-medium text-slate-900">{m.item_name}</td>
                   <td><span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">{m.movement}</span></td>
@@ -223,7 +230,8 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
               ))}
             </tbody>
           </table>
-        </div>
+        </div>}
+        {moves.pages > 1 && <div className="border-t border-slate-100 px-5 py-3"><Pager path="/stock" keep={keep} range={range} list={moves} /></div>}
       </section>
     </div>
   );
