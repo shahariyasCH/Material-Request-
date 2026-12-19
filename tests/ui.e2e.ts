@@ -411,6 +411,22 @@ async function main() {
       await eng.getByRole("heading", { name: "My Requests" }).waitFor();
       await eng.getByRole("link", { name: number }).first().waitFor();
     });
+    await step("latest activity filters by period and dates, and keeps the report filter", async () => {
+      await test.goto(`${BASE}/reports?status=closed`);
+      const tabs = test.getByRole("navigation", { name: "Activity period" });
+      await tabs.getByRole("link", { name: "Today" }).click();
+      await test.waitForURL(/status=closed&act=today/);
+      await test.getByRole("heading", { name: "Latest activity" }).waitFor();
+      await test.getByRole("cell", { name: "Goods Issue Note" }).first().waitFor();
+      await test.getByLabel("From date").fill("2020-01-01");
+      await test.getByLabel("To date").fill("2020-01-31");
+      await test.getByRole("button", { name: "Show dates" }).click();
+      await test.getByText("No activity in this period.").waitFor();
+      assert.match(test.url(), /status=closed/);
+      await tabs.getByRole("link", { name: "All" }).click();
+      await test.getByText(/all history/).waitFor();
+      assert.equal(await test.getByLabel("From date").inputValue(), "");
+    });
     await step("reports load with tiles and the CSV export downloads", async () => {
       await test.goto(`${BASE}/reports`);
       await test.getByText("Awaiting approval").waitFor();

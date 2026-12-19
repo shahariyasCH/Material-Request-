@@ -1004,6 +1004,27 @@ async function main() {
     assert.match(geo.gpsText({ gps_check: "approx", gps_accuracy: 2843 }), /±2\.8 km.*not confirmed/);
   });
 
+  await step("latest activity: today, this week (from Monday), this month, all, chosen dates; pages reach everything", async () => {
+    const { activity, activityRange } = await import("../lib/activity");
+    const on = "2026-12-20"; // a Sunday
+    assert.deepEqual(activityRange({ act: "today" }, on), { period: "today", from: on, to: on });
+    assert.equal(activityRange({ act: "week" }, on).from, "2026-12-14");
+    assert.equal(activityRange({ act: "week" }, "2026-12-21").from, "2026-12-21", "a Monday starts its own week");
+    assert.equal(activityRange({ act: "month" }, on).from, "2026-12-01");
+    assert.equal(activityRange({}, on).period, "all");
+    assert.deepEqual(activityRange({ act: "dates", afrom: "2026-12-09", ato: "2026-12-02" }, on), { period: "dates", from: "2026-12-02", to: "2026-12-09" }, "swapped dates are put right");
+    assert.equal(activityRange({ act: "dates", afrom: "rubbish" }, on).period, "all");
+    for (const [at, action] of [["2020-02-01 23:59:59", "d1 late"], ["2020-02-02 00:00:00", "d2 first"], ["2020-02-02 23:59:59", "d2 last"], ["2020-02-03 00:00:00", "d3 first"]])
+      run("INSERT INTO mr_history (company_id, entity, entity_id, ref, action, created_at) VALUES (?,?,?,?,?,?)", madar, "settings", null, "x", action, at);
+    assert.deepEqual(activity(madar, { from: "2020-02-02", to: "2020-02-02" }).rows.map((h) => h.action), ["d2 last", "d2 first"], "a day is midnight to midnight");
+    const first = activity(madar, { from: "", to: "" });
+    assert.ok(first.pages > 1);
+    const ids = new Set<number>();
+    for (let i = 1; i <= first.pages; i++) for (const h of activity(madar, { from: "", to: "" }, i).rows) ids.add(h.id);
+    assert.equal(ids.size, first.total);
+    assert.equal(activity(madar, { from: "", to: "" }, 9999).page, first.pages);
+  });
+
   console.log(`\nAll ${passed} checks passed.\n`);
 }
 

@@ -1,8 +1,9 @@
+import Form from "next/form";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { emailReportAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
-import { all } from "@/lib/db";
+import { ACTIVITY_PAGE, ACTIVITY_PERIODS, activity, activityRange } from "@/lib/activity";
 import { canReports, sites, canPage, NO_PAGE } from "@/lib/queries";
 import { countBy, defaultFilter, filteredRequests, spend, supplierHistory, tiles } from "@/lib/report";
 import { PO_STATUS, REQUEST_STATUS, money, qtyFmt } from "@/lib/shared";
@@ -48,7 +49,12 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const sp_ = spend(ctx.cid, f);
   const hist = supplierHistory(ctx.cid, f);
   const qs = new URLSearchParams(Object.entries({ from: f.from, to: f.to, site: sp.site || "", status: sp.status || "" }).filter(([, v]) => v)).toString();
-  const recent = all<any>("SELECT h.*, u.name user_name FROM mr_history h LEFT JOIN users u ON u.id=h.user_id WHERE h.company_id=? ORDER BY h.id DESC LIMIT 30", ctx.cid);
+  // Latest activity has its own period, separate from the report filter above; each keeps the other's choice.
+  const range = activityRange(sp);
+  const act = activity(ctx.cid, range, Number(sp.apage));
+  const reportKeep = Object.entries({ from: sp.from, to: sp.to, site: sp.site, status: sp.status }).filter((e): e is [string, string] => !!e[1]);
+  const actKeep = Object.entries(range.period === "all" ? {} : range.period === "dates" ? { act: "dates", afrom: range.from, ato: range.to } : { act: range.period }).filter(([, v]) => v);
+  const actHref = (o: Record<string, string>) => `/reports?${new URLSearchParams([...reportKeep, ...Object.entries(o)])}`;
   const totalSpend = sp_.bySupplier.reduce((s, r) => s + r.amount, 0);
 
   return (
@@ -67,6 +73,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         <Tile label="Stock running low" value={t.low.length} href="/stock" warn={t.low.length > 0} />
       </div>
       <form method="get" className="card grid grid-cols-2 gap-3 sm:grid-cols-5">
+        {actKeep.map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
         <div><label className="label" htmlFor="from">From</label><input id="from" name="from" type="date" defaultValue={f.from} className="input" /></div>
         <div><label className="label" htmlFor="to">To</label><input id="to" name="to" type="date" defaultValue={f.to} className="input" /></div>
         <div><label className="label" htmlFor="site">Project</label>
@@ -125,15 +132,39 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
             <tbody>{t.low.map((i) => <tr key={i.id}><td>{i.name}</td><td className="text-right">{qtyFmt(i.balance)} {i.unit}</td><td className="text-right">{qtyFmt(i.reorder_level)}</td></tr>)}</tbody></table>
         )}
       </Section>
-      <Section title="Latest activity (all history)">
-        <table className="tbl tbl-stack"><thead><tr><th>When</th><th>Who</th><th>Record</th><th>What</th><th>Note</th></tr></thead>
-          <tbody>{recent.map((h) => (
+      <Section title="Latest activity" sub={`${act.total} ${act.total === 1 ? "entry" : "entries"}${range.period === "all" ? " · all history" : range.from && range.from === range.to ? ` · ${fmtDate(range.from)}` : ` · ${range.from ? fmtDate(range.from) : "start"} – ${range.to ? fmtDate(range.to) : "now"}`}`}>
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+          <nav aria-label="Activity period" className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
+            {ACTIVITY_PERIODS.map((p) => (
+              <Link key={p.key} scroll={false} href={actHref(p.key === "all" ? {} : { act: p.key })} aria-current={range.period === p.key ? "true" : undefined}
+                className={`rounded-md px-3 py-1.5 text-sm font-medium ${range.period === p.key ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}>{p.label}</Link>
+            ))}
+          </nav>
+          <Form key={`${range.from}|${range.to}`} action="/reports" scroll={false} className="flex flex-wrap items-end gap-2">
+            {reportKeep.map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
+            <input type="hidden" name="act" value="dates" />
+            <div><label className="label" htmlFor="afrom">From date</label><input id="afrom" name="afrom" type="date" defaultValue={range.from} className="input" /></div>
+            <div><label className="label" htmlFor="ato">To date</label><input id="ato" name="ato" type="date" defaultValue={range.to} className="input" /></div>
+            <button className="btn" type="submit">Show dates</button>
+          </Form>
+        </div>
+        {!act.rows.length ? <Empty>No activity in this period.</Empty> : <table className="tbl tbl-stack"><thead><tr><th>When</th><th>Who</th><th>Record</th><th>What</th><th>Note</th></tr></thead>
+          <tbody>{act.rows.map((h) => (
             <tr key={h.id}>
               <td className="whitespace-nowrap text-slate-500">{fmtDateTime(h.created_at)}</td><td>{h.user_name || "System"}</td>
               <td>{h.entity === "request" && h.entity_id ? <Link className="link" href={`/requests/${h.entity_id}`}>{h.ref}</Link> : h.entity === "po" ? <Link className="link" href={`/pos/${h.entity_id}`}>{h.ref}</Link> : h.ref}</td>
               <td>{h.action}{h.field ? ` (${h.field}: ${h.old_value ?? "—"} → ${h.new_value ?? "—"})` : ""}</td><td className="text-slate-600">{h.note}</td>
             </tr>
-          ))}</tbody></table>
+          ))}</tbody></table>}
+        {act.pages > 1 && (
+          <div className="mt-4 flex items-center justify-between gap-3 text-sm text-slate-600">
+            <span>{(act.page - 1) * ACTIVITY_PAGE + 1}–{(act.page - 1) * ACTIVITY_PAGE + act.rows.length} of {act.total}</span>
+            <span className="flex gap-2">
+              {act.page > 1 && <Link scroll={false} className="btn btn-sm" href={actHref({ ...Object.fromEntries(actKeep), apage: String(act.page - 1) })}>Newer</Link>}
+              {act.page < act.pages && <Link scroll={false} className="btn btn-sm" href={actHref({ ...Object.fromEntries(actKeep), apage: String(act.page + 1) })}>Older</Link>}
+            </span>
+          </div>
+        )}
       </Section>
     </div>
   );
