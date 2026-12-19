@@ -14,6 +14,8 @@ import StockCell from "./StockCell";
 export type ReqRow = {
   id: number; ref: string; site_name: string; type: string; items: string; lines: number; requester_name: string;
   required_by: string; submitted: string; value: number; status: string; overdue: boolean;
+  /** Shown to Owner/Admin: submitted and not closed, cancelled or rejected yet (blinks). */
+  open?: boolean;
 };
 const rq = createColumnHelper<Features, ReqRow>();
 const reqColumns = [
@@ -21,7 +23,10 @@ const reqColumns = [
     header: "Request", sortFn: "alphanumeric",
     cell: (i) => (
       <div>
-        <Link className="whitespace-nowrap font-semibold text-slate-900 hover:text-indigo-600" href={`/requests/${i.row.original.id}`}>{i.getValue()}</Link>
+        <div className="flex items-center gap-2">
+          {i.row.original.open && <span className="blink inline-block size-2.5 shrink-0 rounded-full bg-rose-500 ring-2 ring-rose-200" title="Not closed yet" aria-label="Not closed yet" />}
+          <Link className="whitespace-nowrap font-semibold text-slate-900 hover:text-indigo-600" href={`/requests/${i.row.original.id}`}>{i.getValue()}</Link>
+        </div>
         <div className="flex items-center gap-1 text-xs text-slate-500">{i.row.original.type === "tool" && <Wrench className="size-3" aria-label="Tool/Equipment" />}{i.row.original.site_name}</div>
       </div>
     ),
@@ -36,7 +41,7 @@ const reqColumns = [
     cell: (i) => <span className={`whitespace-nowrap ${i.row.original.overdue ? "font-medium text-rose-700" : ""}`}>{i.row.original.overdue && <AlertTriangle className="mr-1 inline size-3.5" aria-label="Past due" />}{fmtDateTime(i.getValue())}</span>,
   }),
   rq.accessor("value", { header: "Est. AED", sortFn: "basic", cell: (i) => money(i.getValue()) }),
-  rq.accessor("status", { header: "Status", filterFn: "equalsString", sortFn: "alphanumeric", cell: (i) => <Badge status={i.getValue()} /> }),
+  rq.accessor("status", { header: "Status", filterFn: "equalsString", sortFn: "alphanumeric", cell: (i) => <span className={i.row.original.open ? "blink inline-block" : ""}><Badge status={i.getValue()} /></span> }),
 ];
 const REQ_FACET: Facet = {
   column: "status", label: "status",

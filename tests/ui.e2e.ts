@@ -392,6 +392,22 @@ async function main() {
       await eng.goto(`${BASE}/stock`);
       await eng.waitForURL(/\/requests\?err=/);
     });
+    await step("admin: requests not closed yet blink, with a count that filters the list", async () => {
+      await test.goto(`${BASE}/requests`);
+      const bar = test.getByRole("link", { name: /not closed yet|Every request is closed/ });
+      await bar.waitFor();
+      const open = await test.locator('[aria-label="Not closed yet"]').count();
+      const text = await bar.innerText();
+      if (open) {
+        assert.match(text, new RegExp(`${open} requests? (is|are) not closed yet`));
+        assert.ok(await test.locator(".blink").count() >= open, "dots and status badges blink");
+        await bar.click();
+        await test.waitForURL(/open=1/);
+        assert.equal(await test.locator("tbody tr").count(), open, "filtered to the requests not closed");
+      } else assert.match(text, /Every request is closed/);
+      await eng.goto(`${BASE}/requests`);
+      assert.equal(await eng.getByText(/not closed yet|Every request is closed/).count(), 0, "only the admin sees it");
+    });
     await step("non-admins see only their own requests; the coordinator's other work is under Waiting for me", async () => {
       await coord.goto(`${BASE}/requests`);
       await coord.getByRole("heading", { name: "My Requests" }).waitFor();

@@ -60,9 +60,11 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
       requester_name: r.requester_name, required_by: r.required_by, submitted: r.submitted_at || r.created_at,
       value: ls.reduce((s, l) => s + l.qty * l.est_price, 0), status,
       overdue: r.required_by < t && !["closed", "cancelled", "rejected", "ready_to_close"].includes(status),
+      open: all_ && !["draft", "closed", "cancelled", "rejected"].includes(status),
     };
-  });
+  }).filter((r) => !(all_ && sp.open === "1") || r.open);
   const n = (...st: string[]) => rows.filter((r) => st.includes(r.status)).length;
+  const notClosed = rows.filter((r) => r.open).length;
 
   return (
     <div>
@@ -83,13 +85,23 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
           ) : null}
         </nav>
       )}
+      {all_ && (
+        <Link href={sp.open === "1" ? "/requests" : "/requests?open=1"}
+          className={`mb-4 flex items-center gap-3 rounded-xl px-4 py-3 ring-1 transition ${notClosed ? "bg-rose-50 ring-rose-200 hover:bg-rose-100" : "bg-emerald-50 ring-emerald-200"}`}>
+          <span className={`size-3 shrink-0 rounded-full ${notClosed ? "blink bg-rose-500" : "bg-emerald-500"}`} aria-hidden />
+          <span className="text-sm font-medium text-slate-900">
+            {notClosed ? <><b>{notClosed}</b> request{notClosed === 1 ? " is" : "s are"} not closed yet</> : "Every request is closed"}
+          </span>
+          {notClosed > 0 && <span className="ml-auto text-sm font-medium text-rose-700">{sp.open === "1" ? "Show all requests" : "Show only these"} →</span>}
+        </Link>
+      )}
       <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Tile label="Waiting for approval" value={n("pending_approval")} href="/requests?status=pending_approval" />
         <Tile label="Waiting for stock check" value={n("approved_stock_check")} href="/requests?status=approved_stock_check" />
         <Tile label="To buy or on order" value={n("to_buy", "po_raised", "partially_delivered")} href="/requests?status=to_buy" />
         <Tile label="Ready to issue" value={n("in_stock", "delivered")} href="/requests?status=in_stock" note={n("tools_out") ? `${n("tools_out")} tool request(s) out on site` : undefined} />
       </div>
-      <RequestsTable key={`${sp.status || "all"}-${tab}`} rows={rows} initialStatus={sp.status} />
+      <RequestsTable key={`${sp.status || "all"}-${tab}-${sp.open || ""}`} rows={rows} initialStatus={sp.status} />
     </div>
   );
 }
