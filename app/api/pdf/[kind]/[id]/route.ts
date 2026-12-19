@@ -1,5 +1,6 @@
 import { currentCtx } from "@/lib/auth";
 import { one } from "@/lib/db";
+import { getGin, ginHtml } from "@/lib/gin";
 import { lpoHtml } from "@/lib/lpo";
 import { mrfFooter, mrfHtml } from "@/lib/mrf";
 import type { PdfOptions } from "@/lib/pdf";
@@ -26,6 +27,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ kind: st
     html = mrfHtml(r.id, ctx.cid, { reference: true });
     name = safe(requestRef(r));
     o = { landscape: true, footer: mrfFooter(r) };
+  } else if (kind === "gin") {
+    const g = getGin(n, ctx.cid);
+    const r = g ? getRequest(g.request_id, ctx.cid) : null;
+    if (!g || !r || !canSeeRequest(ctx.who, r)) return new Response("Not found", { status: 404 });
+    html = ginHtml(g.id, ctx.cid);
+    name = safe(g.number);
   } else if (kind === "po") {
     const po = getPo(n, ctx.cid);
     if (!po || !canSeePos(ctx.who)) return new Response("Not found", { status: 404 });

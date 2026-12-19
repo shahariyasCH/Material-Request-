@@ -11,6 +11,7 @@ import { ROLES } from "@/lib/shared";
 import { Flash, PageHead } from "@/components/ui";
 import Tabs from "@/components/Tabs";
 import Toggle from "@/components/Toggle";
+import SitePin from "@/components/SitePin";
 import { CheckCircle2, CircleAlert, Mail, Send, X } from "lucide-react";
 
 function RoleCard({ role, help, rows, users, stores }: { role: string; help: string; rows: any[]; users: any[]; stores?: any[] }) {
@@ -143,6 +144,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                     <input name="project_ref" defaultValue={s?.project_ref || ""} placeholder="optional" className="input" aria-label="Project reference" />
                     <label className="flex items-center gap-1 text-sm"><input type="checkbox" name="active" value="1" defaultChecked={s ? !!s.active : true} /> Active</label>
                     <button className="btn btn-sm" type="submit">{s ? "Save" : "Add"}</button>
+                    <div className="col-span-2 lg:col-span-7"><SitePin lat={s?.lat ?? null} lng={s?.lng ?? null} radius={s?.radius_m ?? 300} label={s?.name || "the new site"} /></div>
                   </form>
                 </td>
               </tr>

@@ -141,6 +141,25 @@ export async function stockCheckAction(fd: FormData) {
   );
 }
 
+const gpsFrom = (fd: FormData) => ({ lat: fd.get("gps_lat"), lng: fd.get("gps_lng"), accuracy: fd.get("gps_acc"), at: fd.get("gps_at"), reason: fd.get("gps_reason") });
+
+/** The GIN form: ticked lines go out together on one Goods Issue Note. */
+export async function issueGinAction(fd: FormData) {
+  const id = num(fd, "request_id");
+  const sig = str(fd, "signature");
+  const ids = fd.getAll("line_ids").map(String);
+  await act(`/requests/${id}`, (ctx) => mr.issueGin(ctx, {
+    request_id: id, location: fd.get("location"), cost_code: fd.get("cost_code"), department: fd.get("department"), received_by: fd.get("received_by"),
+    signature: /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(sig) && sig.length < 400_000 ? sig : null,
+    source_site_id: fd.get("source_site_id"), transfer_note: fd.get("transfer_note"), notes: fd.get("notes"), gps: gpsFrom(fd),
+    lines: ids.map((lid) => ({ line_id: lid, expected_return: fd.get(`ret_${lid}`), spec: fd.get(`spec_${lid}`), remarks: fd.get(`rem_${lid}`) })),
+  }));
+}
+export async function signGinAction(fd: FormData) {
+  const id = num(fd, "request_id");
+  await act(`/requests/${id}`, (ctx) => mr.signGin(ctx, num(fd, "gin_id"), str(fd, "step") === "authorise" ? "authorise" : "verify"));
+}
+
 export async function issueAction(fd: FormData) {
   const id = num(fd, "request_id");
   await act(`/requests/${id}`, (ctx) => mr.issueLine(ctx, num(fd, "line_id"), { location: fd.get("location"), expected_return: fd.get("expected_return") }));
@@ -234,7 +253,7 @@ export async function receiveAction(fd: FormData) {
   }
   const ids = String(fd.get("po_line_ids") || "").split(",").filter(Boolean).map(Number);
   await act(`/pos/${id}/receive`, (ctx) =>
-    mr.receive(ctx, id, { location: fd.get("location"), dn_ref: fd.get("dn_ref"), photo }, ids.map((lid) => ({
+    mr.receive(ctx, id, { location: fd.get("location"), dn_ref: fd.get("dn_ref"), photo, gps: gpsFrom(fd) }, ids.map((lid) => ({
       po_line_id: lid, qty: fd.get(`qty_${lid}`), rejected: fd.get(`rej_${lid}`), reject_reason: fd.get(`rr_${lid}`),
       batch_date: fd.get(`batch_${lid}`), expiry_date: fd.get(`exp_${lid}`),
     }))), () => `/pos/${id}`);
@@ -286,7 +305,7 @@ export async function saveSettingsAction(fd: FormData) {
   await act("/settings", (ctx) => mr.saveSettings(ctx, values));
 }
 export async function saveSiteAction(fd: FormData) {
-  await act("/settings", (ctx) => mr.saveSite(ctx, num(fd, "id") || null, { code: fd.get("code"), name: fd.get("name"), kind: fd.get("kind"), store_name: fd.get("store_name"), project_ref: fd.get("project_ref"), active: fd.get("active") ?? "0" }));
+  await act("/settings", (ctx) => mr.saveSite(ctx, num(fd, "id") || null, { code: fd.get("code"), name: fd.get("name"), kind: fd.get("kind"), store_name: fd.get("store_name"), project_ref: fd.get("project_ref"), active: fd.get("active") ?? "0", lat: fd.get("lat"), lng: fd.get("lng"), radius_m: fd.get("radius_m") }));
 }
 export async function addZoneAction(fd: FormData) {
   await act("/settings", (ctx) => mr.addZone(ctx, fd.get("site_id"), fd.get("name")));

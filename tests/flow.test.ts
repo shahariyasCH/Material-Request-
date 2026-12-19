@@ -917,6 +917,86 @@ async function main() {
     assert.doesNotMatch(rep.reportHtml(madar, uid("store@demo.local")), /Waiting for your approval/, "only approvers get the personal line");
   });
 
+  console.log("\nGoods Issue Note (GIN) and GPS check");
+  const gin = await import("../lib/gin");
+  const OTHER = q.sites(madar).find((x) => x.id !== JVC)!.id;
+  await step("GIN: ticked lines go out on one note; partial then full; transfer from another store; balance and sign-off", () => {
+    const spacers = mr.createItem(coord(), { name: "Tile spacers", unit: "pcs" }).id!;
+    const grout = mr.createItem(coord(), { name: "Grout white", unit: "bag" }).id!;
+    mr.stockMove(store(), { item_id: spacers, site_id: JVC, kind: "adjust", qty: 100, reason: "Opening" });
+    mr.stockMove(store(), { item_id: grout, site_id: JVC, kind: "adjust", qty: 20, reason: "Opening" });
+    mr.stockMove(coord(), { item_id: grout, site_id: OTHER, kind: "adjust", qty: 30, reason: "Opening" });
+    const r = mr.saveDraft(eng(), null, header(), [
+      { description: "Tile spacers", unit: "pcs", qty: 10, est_price: 1 },
+      { description: "Grout white", unit: "bag", qty: 5, est_price: 12 },
+    ]).id!;
+    mr.submitRequest(eng(), r);
+    mr.approve(test(), r, [{ line_id: line(r, 1).id, action: "approve" }, { line_id: line(r, 2).id, action: "approve" }]);
+    mr.stockCheck(store(), line(r, 1).id, { result: "auto" });
+    mr.stockCheck(store(), line(r, 2).id, { result: "auto" });
+    refuses(() => mr.issueGin(store(), { request_id: r, lines: [], location: "L2" }), /Tick at least one/);
+    refuses(() => mr.issueGin(store(), { request_id: r, lines: [{ line_id: line(r, 1).id }], location: "" }), /exact unit/);
+    const one1 = mr.issueGin(store(), { request_id: r, location: "Level 2 bathrooms", department: "Finishing", received_by: "Ravi (foreman)",
+      lines: [{ line_id: line(r, 1).id, spec: "3 mm", remarks: "for wall tiles" }] });
+    assert.match(one1.notice!, /Issued 10 pcs to Level 2 bathrooms\. GIN-JVC-\d{4}-\d{4} created/);
+    const g1 = gin.ginsForRequest(r)[0];
+    assert.equal(g1.issue_status, "partial", "line 2 is still open against the MRF");
+    assert.equal(g1.received_by_name, "Ravi (foreman)");
+    refuses(() => mr.issueGin(store(), { request_id: r, location: "X", lines: [{ line_id: line(r, 1).id }] }), /In Stock or Delivered/);
+    const jvcGrout = q.balance(grout, JVC);
+    mr.issueGin(coord(), { request_id: r, location: "Level 2 bathrooms", source_site_id: OTHER, transfer_note: "TN-7", lines: [{ line_id: line(r, 2).id }] });
+    const g2 = gin.ginsForRequest(r)[1];
+    assert.equal(g2.issue_status, "full");
+    assert.equal(g2.source_site_id, OTHER);
+    assert.equal(q.balance(grout, OTHER), 25, "came out of the other store");
+    assert.equal(q.balance(grout, JVC), jvcGrout, "this site's store untouched");
+    assert.equal(status(r), "ready_to_close");
+    const html = gin.ginHtml(g1.id, madar);
+    for (const t of ["GOODS ISSUE NOTE (GIN)", g1.number, "Tile spacers", "3 mm", "for wall tiles", "Partial Issue (balance open against MRF)", "Ravi (foreman)", "Finishing"]) assert.ok(html.includes(t), t);
+    assert.ok(gin.ginHtml(g2.id, madar).includes("TN-7"));
+    refuses(() => mr.signGin(store(), g1.id, "verify"), /coordinator/);
+    mr.signGin(coord(), g1.id, "verify");
+    refuses(() => mr.signGin(coord(), g1.id, "verify"), /Already verified/);
+    refuses(() => mr.signGin(coord(), g1.id, "authorise"), /Owner\/Admin/);
+    mr.signGin(test(), g1.id, "authorise");
+    assert.ok(gin.ginHtml(g1.id, madar).includes("Authorised in the app"));
+    assert.ok(Number(val("SELECT COUNT(*) FROM mr_gins WHERE company_id=?", madar)) > 2, "the one-line issue path makes GINs too");
+  });
+  await step("GPS: a site gets a map pin; receiving on site passes, far away needs a reason, no GPS is allowed and marked", () => {
+    const st = one<any>("SELECT * FROM mr_sites WHERE id=?", JVC)!;
+    const base = { code: st.code, name: st.name, kind: st.kind, store_name: st.store_name, project_ref: st.project_ref, active: "1" };
+    refuses(() => mr.saveSite(test(), JVC, { ...base, lat: "abc", lng: "55.2" }), /Map location/);
+    refuses(() => mr.saveSite(test(), JVC, { ...base, lat: "25.06", lng: "55.2", radius_m: "5" }), /between 30 and 5000/);
+    mr.saveSite(test(), JVC, { ...base, lat: "25.0600, 55.2000", lng: "", radius_m: "250" });
+    const pin = one<any>("SELECT lat, lng, radius_m FROM mr_sites WHERE id=?", JVC)!;
+    assert.deepEqual([pin.lat, pin.lng, pin.radius_m], [25.06, 55.2, 250], "pasted “lat, lng” is split");
+    const hdr = { site_id: JVC, supplier_id: alnoor(), payment_terms: "Cash", vat_rate: 5 };
+    const po = mr.createPo(coord(), hdr, [{ description: "Silicone sealant", unit: "pcs", qty: 30, unit_price: 9 }]).id!;
+    mr.decidePo(buyer(), po, true, "");
+    const pl = q.getPoLines(po)[0].id;
+    const grn = () => one<any>("SELECT * FROM mr_grns WHERE po_id=? ORDER BY id DESC", po)!;
+    mr.receive(store(), po, { location: "Store A", gps: { lat: "25.0605", lng: "55.2003", accuracy: "15" } }, [{ po_line_id: pl, qty: 10 }]);
+    assert.equal(grn().gps_check, "on_site");
+    assert.ok(grn().gps_distance_m < 100);
+    refuses(() => mr.receive(store(), po, { location: "Store A", gps: { lat: "25.2000", lng: "55.3000", accuracy: "10" } }, [{ po_line_id: pl, qty: 10 }]), /km from .* \(allowed 250 m\)/);
+    mr.receive(store(), po, { location: "Main yard", gps: { lat: "25.2000", lng: "55.3000", accuracy: "10", reason: "Unloaded at the main yard" } }, [{ po_line_id: pl, qty: 10 }]);
+    assert.equal(grn().gps_check, "away");
+    assert.equal(grn().gps_reason, "Unloaded at the main yard");
+    assert.ok(q.history("po", po).some((h: any) => h.action === "Received away from the site"));
+    mr.receive(store(), po, { location: "Store A" }, [{ po_line_id: pl, qty: 10 }]);
+    assert.equal(grn().gps_check, "none");
+    // accuracy is allowed for: 320 m away with ±100 m could be inside 250 m
+    const near = { lat: String(25.06 + 320 / 111320), lng: "55.2", accuracy: "100" };
+    const sil = item("Silicone sealant");
+    const r = mr.saveDraft(eng(), null, header(), [{ description: "Silicone sealant", unit: "pcs", qty: 2, est_price: 9 }]).id!;
+    mr.submitRequest(eng(), r);
+    mr.approve(test(), r, [{ line_id: line(r, 1).id, action: "approve" }]);
+    mr.stockCheck(store(), line(r, 1).id, { result: "auto" });
+    assert.ok(sil);
+    mr.issueGin(store(), { request_id: r, location: "Kitchen", gps: near, lines: [{ line_id: line(r, 1).id }] });
+    assert.equal(gin.ginsForRequest(r)[0].gps_check, "on_site");
+  });
+
   console.log(`\nAll ${passed} checks passed.\n`);
 }
 

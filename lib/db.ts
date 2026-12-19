@@ -237,6 +237,23 @@ function migrate(d: DatabaseSync): boolean {
   if (!hadStage) d.exec("UPDATE mr_request_lines SET overdue_stage=2 WHERE overdue_alert_sent IS NOT NULL");
   addCols("mr_grn_lines", { expiry_alert_sent: "TEXT" });
   d.exec("CREATE TABLE IF NOT EXISTS mr_jobs (key TEXT PRIMARY KEY, ran_at TEXT NOT NULL)");
+  // GPS: each site's map location, and where the phone was when goods were received.
+  addCols("mr_sites", { lat: "REAL", lng: "REAL", radius_m: "INTEGER NOT NULL DEFAULT 300" });
+  addCols("mr_grns", { gps_lat: "REAL", gps_lng: "REAL", gps_accuracy: "REAL", gps_at: "TEXT", gps_distance_m: "REAL", gps_check: "TEXT", gps_reason: "TEXT" });
+  // Goods Issue Note: one per issue, for one request.
+  d.exec(`CREATE TABLE IF NOT EXISTS mr_gins (
+    id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, number TEXT NOT NULL UNIQUE, request_id INTEGER NOT NULL REFERENCES mr_requests(id),
+    site_id INTEGER NOT NULL, source_site_id INTEGER, transfer_note TEXT, location TEXT NOT NULL, cost_code TEXT, department TEXT,
+    issue_status TEXT NOT NULL, received_by_name TEXT, signature TEXT, notes TEXT,
+    issued_by INTEGER NOT NULL, created_at TEXT NOT NULL,
+    verified_by INTEGER, verified_at TEXT, authorised_by INTEGER, authorised_at TEXT,
+    gps_lat REAL, gps_lng REAL, gps_accuracy REAL, gps_at TEXT, gps_distance_m REAL, gps_check TEXT, gps_reason TEXT
+  );
+  CREATE TABLE IF NOT EXISTS mr_gin_lines (
+    id INTEGER PRIMARY KEY, gin_id INTEGER NOT NULL REFERENCES mr_gins(id) ON DELETE CASCADE, request_line_id INTEGER NOT NULL REFERENCES mr_request_lines(id),
+    item_id INTEGER, description TEXT NOT NULL, spec TEXT, unit TEXT NOT NULL, qty_requested REAL NOT NULL, qty_issued REAL NOT NULL, balance REAL NOT NULL DEFAULT 0,
+    expected_return TEXT, remarks TEXT
+  );`);
   return !hadPages;
 }
 

@@ -9,6 +9,8 @@ import { Flash, PageHead } from "@/components/ui";
 import { REJECT_REASONS } from "@/lib/receiving";
 import Link from "next/link";
 import DeliveryNoteReader from "@/components/DeliveryNoteReader";
+import GpsCapture from "@/components/GpsCapture";
+import { one } from "@/lib/db";
 import { dnReaderReady } from "@/lib/dnreader";
 
 export default async function ReceivePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
@@ -21,6 +23,7 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
   if (!["approved", "sent", "confirmed", "partially_delivered"].includes(po.status)) redirect(`/pos/${po.id}?err=Goods can be received only on a PO that is approved, sent, confirmed or partly delivered.`);
   const lines = getPoLines(po.id).filter((l: any) => Number(l.received_qty) < Number(l.qty));
   const zones = zonesFor(po.site_id);
+  const site = one<any>("SELECT lat, lng, radius_m FROM mr_sites WHERE id=?", po.site_id);
   return (
     <div>
       <PageHead eyebrow={<Link href="/receiving" className="hover:text-slate-700">Receiving</Link>} title={`Receive goods — ${po.number}`}
@@ -36,6 +39,7 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
           <div><label className="label" htmlFor="dn_ref">Delivery note reference</label><input id="dn_ref" name="dn_ref" className="input" /></div>
           <div className="hidden sm:block" aria-hidden />
           <DeliveryNoteReader poId={po.id} ready={dnReaderReady()} />
+          <GpsCapture site={{ name: po.site_name, lat: site?.lat ?? null, lng: site?.lng ?? null, radius: site?.radius_m ?? 300 }} secureUrl={process.env.APP_HTTPS_URL || ""} />
         </section>
         <section className="card overflow-x-auto">
           <table className="tbl tbl-stack">

@@ -239,15 +239,33 @@ async function main() {
     });
 
     console.log("\nIssue and close");
-    await step("store keeper issues both lines to exact locations", async () => {
+    await step("store keeper issues both lines on one GIN, with the receiver's signature; the GIN prints in the form layout", async () => {
       await store.goto(reqUrl);
-      for (let i = 0; i < 2; i++) {
-        const form = store.locator("form", { has: store.getByRole("button", { name: "Issue", exact: true }) }).first();
-        await form.getByLabel(/Exact unit, area or location it goes to/).fill(`Level 1, grid A${i + 1}`);
-        await form.getByRole("button", { name: "Issue", exact: true }).click();
-        await store.waitForURL(/ok=Issued/);
-      }
+      await store.getByLabel(/Exact unit, area or location it goes to/).fill("Level 1, grid A1");
+      await store.getByLabel("Department / trade").fill("Civil");
+      await store.getByLabel("Specification / brand").first().fill("OPC 42.5N");
+      const pad = store.getByRole("img", { name: "Received by — signature" }).or(store.getByLabel("Received by — signature"));
+      await pad.first().scrollIntoViewIfNeeded();
+      const box = (await pad.first().boundingBox())!;
+      await store.mouse.move(box.x + 20, box.y + 40); await store.mouse.down();
+      await store.mouse.move(box.x + 120, box.y + 70, { steps: 5 }); await store.mouse.move(box.x + 200, box.y + 30, { steps: 5 }); await store.mouse.up();
+      await store.getByText("Signed.").waitFor();
+      await store.getByTestId("gps").getByText(/secure address|Location is blocked|Could not get|Position recorded|On site|from/).first().waitFor();
+      await store.getByRole("button", { name: "Issue and create GIN" }).click();
+      await store.waitForURL(/ok=Issued/);
+      assert.match(await flash(store), /GIN-JVC-\d{4}-0001 created/);
       await store.getByText("Issued – ready to close").first().waitFor();
+      await store.getByRole("cell", { name: /GIN-JVC-\d{4}-0001/ }).waitFor();
+      await store.getByRole("cell", { name: "Full issue" }).waitFor();
+      const gin = await store.context().newPage();
+      await gin.goto(`${BASE}${await store.getByRole("row", { name: /GIN-JVC-/ }).getByRole("link", { name: "Print" }).getAttribute("href")}`);
+      await gin.getByText("GOODS ISSUE NOTE (GIN)").waitFor();
+      await gin.getByText("OPC 42.5N").waitFor();
+      await gin.getByText("Level 1, grid A1", { exact: false }).first().waitFor();
+      assert.equal(await gin.locator('img[alt^="Signature of"]').count(), 1, "receiver's signature is on the GIN");
+      const pdf = await gin.request.get(`${BASE}/api/pdf/gin/${(await gin.url()).split("/").pop()}`);
+      assert.equal(pdf.headers()["content-type"], "application/pdf");
+      await gin.close();
     });
     await step("close request through the in-app confirm dialog → Closed", async () => {
       await store.getByRole("button", { name: "Close request" }).click();

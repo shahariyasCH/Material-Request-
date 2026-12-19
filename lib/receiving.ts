@@ -38,7 +38,7 @@ export function grnLog(cid: number, siteIds: number[], o: { days?: number; rejec
   if (!siteIds.length) return [];
   const since = new Date(Date.now() - (o.days ?? 60) * 86400000).toISOString().slice(0, 10);
   return all<any>(
-    `SELECT g.id grn_id, g.number, g.created_at, g.location, g.photo, g.dn_ref, p.id po_id, p.number po_number, sp.name supplier_name,
+    `SELECT g.id grn_id, g.number, g.created_at, g.location, g.photo, g.dn_ref, g.gps_check, g.gps_distance_m, g.gps_accuracy, g.gps_reason, g.gps_lat, g.gps_lng, p.id po_id, p.number po_number, sp.name supplier_name,
        s.store_name, u.name received_by_name, pl.description, pl.unit, gl.qty_received, gl.qty_rejected, gl.reject_reason, gl.batch_date, gl.expiry_date
      FROM mr_grn_lines gl JOIN mr_grns g ON g.id=gl.grn_id JOIN mr_po_lines pl ON pl.id=gl.po_line_id JOIN mr_pos p ON p.id=g.po_id
      JOIN co_suppliers sp ON sp.id=p.supplier_id JOIN mr_sites s ON s.id=g.site_id JOIN users u ON u.id=g.received_by

@@ -1,17 +1,21 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
-  amendAction, cancelRequestAction, closeRequestAction, deleteRequestAction, issueAction, returnToolAction, stockCheckAction, submitRequestAction,
+  amendAction, cancelRequestAction, closeRequestAction, deleteRequestAction, issueGinAction, signGinAction, returnToolAction, stockCheckAction, submitRequestAction,
 } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { zonesFor } from "@/lib/forms";
 import {
-  canApproveRequests, mayApproveRequest, toolLimit, canManage, canSeeRequest, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestRef, requestStatus, setting, balance,
+  canApproveRequests, mayApproveRequest, toolLimit, canManage, canSeeRequest, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestRef, requestStatus, setting, balance, sites,
 } from "@/lib/queries";
 import { UNITS, money, qtyFmt } from "@/lib/shared";
 import { daysFromToday, fmtDate, fmtDateTime, today } from "@/lib/time";
 import { issueOrder } from "@/lib/expiry";
+import { ginsForRequest } from "@/lib/gin";
+import { gpsText } from "@/lib/geo";
+import GpsCapture from "@/components/GpsCapture";
+import SignaturePad from "@/components/SignaturePad";
 import { Badge, Dl, Flash, HistoryTable, PageHead, Stepper } from "@/components/ui";
 import { Printer, Pencil, Send, Trash2, XCircle, CheckCheck, FileDown } from "lucide-react";
 import ApproveForm from "@/components/ApproveForm";
@@ -32,6 +36,9 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
   const limit = toolLimit(ctx.cid, req, lines);
   const canApprove = mayApproveRequest(ctx.cid, w, req, lines) && (!mine || selfOk);
   const zones = zonesFor(req.site_id);
+  const gins = ginsForRequest(req.id);
+  const siteRow = all<any>("SELECT lat, lng, radius_m FROM mr_sites WHERE id=?", req.site_id)[0];
+  const secureUrl = process.env.APP_HTTPS_URL || "";
   // Deliveries (GRNs) for this request's lines, with the batch/expiry dates captured at receiving
   const deliveries = all<any>(
     `SELECT g.id, g.number, g.created_at, g.location, g.photo, g.dn_ref, p.id po_id, p.number po_number, u.name received_by_name,
@@ -197,45 +204,69 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
 
       {toIssue.length > 0 && keeper && (
         <section className="card">
-          <h2 className="card-title mb-4">Issue to site</h2>
-          <datalist id="zones">{zones.map((z) => <option key={z} value={z} />)}</datalist>
-          <div className="space-y-3">
-            {toIssue.map((l) => {
-              const qty = l.status === "in_stock" ? l.stock_qty : l.received_qty;
-              const bal = l.item_id ? balance(l.item_id, req.site_id) : 0;
-              const batches = l.item_id ? issueOrder(ctx.cid, l.item_id, req.site_id) : [];
-              return (
-                <form key={l.id} action={issueAction} className="grid grid-cols-1 gap-3 rounded-lg bg-slate-50/70 p-4 ring-1 ring-slate-900/5 lg:grid-cols-12">
-                  <input type="hidden" name="request_id" value={req.id} /><input type="hidden" name="line_id" value={l.id} />
-                  <div className="lg:col-span-4">
-                    <div className="font-medium">Line {l.line_no}: {l.description}</div>
-                    <div className="text-sm text-slate-600">Issue <b>{qtyFmt(qty)} {l.unit}</b> · store holds {qtyFmt(bal)}</div>
-                    {batches.length > 0 && (
-                      <div className="mt-2 rounded-md bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 ring-1 ring-amber-200">
-                        <b>Use oldest first:</b>
-                        <ol className="mt-0.5 list-decimal pl-4">
-                          {batches.map((b) => (
-                            <li key={b.grn_line_id}>{qtyFmt(b.qty_left)} {b.unit} expiring <b className={b.expiry_date! < today() ? "text-red-700" : ""}>{fmtDate(b.expiry_date)}</b>{b.expiry_date! < today() ? " (expired — do not issue)" : ""} · {b.grn_number}</li>
-                          ))}
-                        </ol>
+          <h2 className="card-title">Issue to site</h2>
+          <p className="mb-4 text-sm text-slate-600">Tick what goes out now. The ticked lines go out together on one Goods Issue Note (GIN), and the store ledger is updated straight away.</p>
+          <form action={issueGinAction} className="space-y-4">
+            <input type="hidden" name="request_id" value={req.id} />
+            <datalist id="zones">{zones.map((z) => <option key={z} value={z} />)}</datalist>
+            <div className="space-y-3">
+              {toIssue.map((l) => {
+                const qty = l.status === "in_stock" ? l.stock_qty : l.received_qty;
+                const bal = l.item_id ? balance(l.item_id, req.site_id) : 0;
+                const batches = l.item_id ? issueOrder(ctx.cid, l.item_id, req.site_id) : [];
+                return (
+                  <div key={l.id} className="grid grid-cols-1 gap-3 rounded-lg bg-slate-50/70 p-4 ring-1 ring-slate-900/5 lg:grid-cols-12">
+                    <label className="flex gap-3 lg:col-span-4">
+                      <input type="checkbox" name="line_ids" value={l.id} defaultChecked className="mt-1 size-4" aria-label={`Issue line ${l.line_no}: ${l.description}`} />
+                      <span>
+                        <span className="block font-medium">Line {l.line_no}: {l.description}</span>
+                        <span className="block text-sm text-slate-600">Issue <b>{qtyFmt(qty)} {l.unit}</b> of {qtyFmt(l.qty)} requested · {req.store_name} holds {qtyFmt(bal)}</span>
+                        {batches.length > 0 && (
+                          <span className="mt-2 block rounded-md bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 ring-1 ring-amber-200">
+                            <b>Use oldest first:</b>
+                            <ol className="mt-0.5 list-decimal pl-4">
+                              {batches.map((b) => (
+                                <li key={b.grn_line_id}>{qtyFmt(b.qty_left)} {b.unit} expiring <b className={b.expiry_date! < today() ? "text-red-700" : ""}>{fmtDate(b.expiry_date)}</b>{b.expiry_date! < today() ? " (expired — do not issue)" : ""} · {b.grn_number}</li>
+                              ))}
+                            </ol>
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                    <div className={req.type === "tool" ? "lg:col-span-3" : "lg:col-span-4"}>
+                      <label className="label" htmlFor={`spec${l.id}`}>Specification / brand</label>
+                      <input id={`spec${l.id}`} name={`spec_${l.id}`} className="input" placeholder="e.g. OPC 42.5N, National Cement" />
+                    </div>
+                    <div className={req.type === "tool" ? "lg:col-span-3" : "lg:col-span-4"}>
+                      <label className="label" htmlFor={`rem${l.id}`}>Remarks</label>
+                      <input id={`rem${l.id}`} name={`rem_${l.id}`} className="input" />
+                    </div>
+                    {req.type === "tool" && (
+                      <div className="lg:col-span-2">
+                        <label className="label" htmlFor={`ret${l.id}`}>Expected return *</label>
+                        <input id={`ret${l.id}`} name={`ret_${l.id}`} type="date" min={today()} defaultValue={daysFromToday(7)} className="input" />
                       </div>
                     )}
                   </div>
-                  <div className={req.type === "tool" ? "lg:col-span-4" : "lg:col-span-6"}>
-                    <label className="label" htmlFor={`loc${l.id}`}>Exact unit, area or location it goes to *</label>
-                    <input id={`loc${l.id}`} name="location" list="zones" className="input" required />
-                  </div>
-                  {req.type === "tool" && (
-                    <div className="lg:col-span-2">
-                      <label className="label" htmlFor={`ret${l.id}`}>Expected return *</label>
-                      <input id={`ret${l.id}`} name="expected_return" type="date" min={today()} defaultValue={daysFromToday(7)} className="input" required />
-                    </div>
-                  )}
-                  <div className="flex items-end lg:col-span-2"><button className="btn btn-primary w-full" type="submit">Issue</button></div>
-                </form>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div><label className="label" htmlFor="gin_location">Exact unit, area or location it goes to *</label><input id="gin_location" name="location" list="zones" className="input" required /></div>
+              <div><label className="label" htmlFor="gin_dept">Department / trade</label><input id="gin_dept" name="department" className="input" placeholder="e.g. Civil, MEP, Finishing" /></div>
+              <div><label className="label" htmlFor="gin_cost">Cost code</label><input id="gin_cost" name="cost_code" className="input" defaultValue={req.project_ref || ""} /></div>
+              <div><label className="label" htmlFor="gin_recv">Received by (requester / site rep)</label><input id="gin_recv" name="received_by" className="input" defaultValue={req.requester_name} /></div>
+              <div><label className="label" htmlFor="gin_src">Issue from store</label>
+                <select id="gin_src" name="source_site_id" className="input" defaultValue={req.site_id}>
+                  {sites(ctx.cid).map((st) => <option key={st.id} value={st.id}>{st.id === req.site_id ? `${st.store_name} (this site)` : `${st.store_name} — transfer`}</option>)}
+                </select></div>
+              <div><label className="label" htmlFor="gin_tn">Transfer note no. (if from another store)</label><input id="gin_tn" name="transfer_note" className="input" /></div>
+              <div className="sm:col-span-3"><label className="label" htmlFor="gin_notes">Notes / remarks</label><input id="gin_notes" name="notes" className="input" /></div>
+              <GpsCapture site={{ name: req.site_name, lat: siteRow?.lat ?? null, lng: siteRow?.lng ?? null, radius: siteRow?.radius_m ?? 300 }} secureUrl={secureUrl} what="issuing" />
+              <div className="sm:col-span-2"><SignaturePad name="signature" label="Received by — signature" /></div>
+            </div>
+            <div className="flex justify-end"><button className="btn btn-primary" type="submit">Issue and create GIN</button></div>
+          </form>
         </section>
       )}
 
@@ -252,6 +283,38 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
                 <div className="flex items-end lg:col-span-2"><button className="btn btn-primary w-full" type="submit">Log return</button></div>
               </form>
             ))}
+          </div>
+        </section>
+      )}
+
+      {gins.length > 0 && (
+        <section className="card-flush">
+          <div className="border-b border-slate-100 px-5 py-4"><h2 className="text-[15px] font-semibold text-slate-900">Goods Issue Notes</h2></div>
+          <div className="overflow-x-auto">
+            <table className="tbl tbl-stack">
+              <thead><tr><th>GIN</th><th>Date</th><th>Lines</th><th>Status</th><th>To</th><th>Location check</th><th>Sign-off</th><th></th></tr></thead>
+              <tbody>
+                {gins.map((g) => (
+                  <tr key={g.id}>
+                    <td className="whitespace-nowrap font-semibold">{g.number}</td>
+                    <td className="whitespace-nowrap">{fmtDateTime(g.created_at)}<div className="text-xs text-slate-500">{g.issued_by_name}</div></td>
+                    <td>{g.n_lines}</td>
+                    <td>{g.issue_status === "full" ? "Full issue" : "Partial issue"}{g.source_store ? <div className="text-xs text-slate-500">from {g.source_store}{g.transfer_note ? ` · TN ${g.transfer_note}` : ""}</div> : null}</td>
+                    <td>{g.location}{g.received_by_name ? <div className="text-xs text-slate-500">received by {g.received_by_name}{g.signature ? " (signed)" : ""}</div> : null}</td>
+                    <td className={g.gps_check === "away" ? "text-amber-800" : g.gps_check === "on_site" ? "text-emerald-700" : "text-slate-500"}>{gpsText(g)}</td>
+                    <td className="text-xs">{g.verified_at ? "Verified" : "Not verified"} · {g.authorised_at ? "Authorised" : "Not authorised"}</td>
+                    <td>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Link className="btn btn-sm" href={`/print/gin/${g.id}`} target="_blank">Print</Link>
+                        <a className="btn btn-sm" href={`/api/pdf/gin/${g.id}`} target="_blank">PDF</a>
+                        {manager && !g.verified_at && <form action={signGinAction}><input type="hidden" name="request_id" value={req.id} /><input type="hidden" name="gin_id" value={g.id} /><input type="hidden" name="step" value="verify" /><button className="btn btn-sm" type="submit">Verify</button></form>}
+                        {w.isAdmin && !g.authorised_at && <form action={signGinAction}><input type="hidden" name="request_id" value={req.id} /><input type="hidden" name="gin_id" value={g.id} /><input type="hidden" name="step" value="authorise" /><button className="btn btn-sm" type="submit">Authorise</button></form>}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
       )}

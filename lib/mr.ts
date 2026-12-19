@@ -1,5 +1,6 @@
 // Every rule of the Material Requests module lives here, so the pages cannot get around it.
 // Functions take a Ctx (current company + person) and either succeed or throw MrError with a plain message.
+import { checkGps, gpsText, validLatLng, type GpsIn } from "./geo";
 import { AUTO_SETTINGS } from "./automation";
 import { all, one, run, tx, val, hashPassword } from "./db";
 import {
@@ -625,13 +626,14 @@ export function logPayment(ctx: Ctx, poId: number, refIn: unknown): Result {
 // =====================================================================================
 export type ReceiveLineIn = { po_line_id: unknown; qty: unknown; rejected?: unknown; reject_reason?: unknown; batch_date?: unknown; expiry_date?: unknown };
 
-export function receive(ctx: Ctx, poId: number, head: { location: unknown; dn_ref?: unknown; photo?: string | null }, linesIn: ReceiveLineIn[]): Result {
+export function receive(ctx: Ctx, poId: number, head: { location: unknown; dn_ref?: unknown; photo?: string | null; gps?: GpsIn }, linesIn: ReceiveLineIn[]): Result {
   return stockTx(ctx, () => {
     const po = getPo(poId, ctx.cid) || fail("PO not found.");
     if (!keepsSite(ctx.who, po.site_id)) fail("Only the store keeper of the PO's site, or a manager, can receive.");
     if (!["approved", "sent", "confirmed", "partially_delivered"].includes(po.status)) fail("Goods can be received only on a PO that is approved, sent, confirmed or partly delivered.");
     const location = s(head.location);
     if (!location) fail("Say the exact unit, area or location where the goods were placed.");
+    const gps = checkGps(one<any>("SELECT * FROM mr_sites WHERE id=?", po.site_id), head.gps || {}, fail);
     const poLines = new Map(getPoLines(poId).map((l: any) => [l.id, l]));
     const work = linesIn
       .map((li) => ({ li, qty: s(li.qty) === "" ? 0 : n(li.qty), rej: s(li.rejected) === "" ? 0 : n(li.rejected) }))
@@ -639,9 +641,12 @@ export function receive(ctx: Ctx, poId: number, head: { location: unknown; dn_re
     if (!work.length) fail("Enter a quantity received (or rejected) for at least one line.");
     const number = nextNumber(`GRN-${year()}`);
     const grnId = run(
-      "INSERT INTO mr_grns (company_id, number, po_id, site_id, location, dn_ref, photo, received_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+      `INSERT INTO mr_grns (company_id, number, po_id, site_id, location, dn_ref, photo, received_by, created_at,
+         gps_lat, gps_lng, gps_accuracy, gps_at, gps_distance_m, gps_check, gps_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       ctx.cid, number, poId, po.site_id, location, s(head.dn_ref), head.photo || null, ctx.who.id, now(),
+      gps.lat, gps.lng, gps.accuracy, gps.at, gps.distance, gps.check, gps.reason,
     ).id;
+    if (gps.check === "away") log(ctx, "po", poId, po.number, "Received away from the site", { note: `${number}: ${gpsText({ gps_check: gps.check, gps_distance_m: gps.distance, gps_reason: gps.reason })}` });
     const notes: string[] = [];
     for (const { li, qty, rej } of work) {
       const pl = poLines.get(n(li.po_line_id)) || fail("A line is not on this PO.");
@@ -690,32 +695,96 @@ export function receive(ctx: Ctx, poId: number, head: { location: unknown; dn_re
   });
 }
 
-export function issueLine(ctx: Ctx, lineId: number, input: { location: unknown; expected_return?: unknown }): Result {
+export type GinLineIn = { line_id: unknown; expected_return?: unknown; spec?: unknown; remarks?: unknown };
+export type GinIn = {
+  request_id: unknown; lines: GinLineIn[]; location: unknown; cost_code?: unknown; department?: unknown;
+  received_by?: unknown; signature?: string | null; source_site_id?: unknown; transfer_note?: unknown; notes?: unknown; gps?: GpsIn;
+};
+
+/** Issue one or more lines of a request to site, as one Goods Issue Note (GIN). Stock leaves the site's store, or another store (transfer). */
+export function issueGin(ctx: Ctx, input: GinIn): Result {
   return stockTx(ctx, () => {
-    const l = getLine(lineId, ctx.cid) || fail("Line not found.");
-    if (!keepsSite(ctx.who, l.site_id)) fail("Only the store keeper of this site, or a manager, can issue.");
-    if (!["in_stock", "delivered"].includes(l.status)) fail("Only lines that are In Stock or Delivered can be issued.");
+    const req = getRequest(n(input.request_id), ctx.cid) || fail("Request not found.");
+    if (!keepsSite(ctx.who, req.site_id)) fail("Only the store keeper of this site, or a manager, can issue.");
+    if (req.closed_at) fail("This request is closed.");
     const location = s(input.location);
     if (!location) fail("Say the exact unit, area or location it goes to.");
-    if (!l.item_id) fail("Link the line to a stock item first.");
-    const qty = l.status === "in_stock" ? Number(l.stock_qty) : Number(l.received_qty);
-    if (!(qty > 0)) fail("Nothing to issue on this line.");
-    const bal = balance(l.item_id, l.site_id);
-    if (bal < qty - 1e-9) fail(`The store holds only ${qtyFmt(bal)} ${l.unit}; this line needs ${qtyFmt(qty)}.`);
-    const isTool = l.req_type === "tool";
-    const due = s(input.expected_return);
-    if (isTool) {
-      if (!due) fail("A tool needs an expected return date.");
-      if (due < today()) fail("The expected return date cannot be in the past.");
+    const picked = (input.lines || []).filter((li) => s(li.line_id));
+    if (!picked.length) fail("Tick at least one line to issue.");
+    const site = siteOf(ctx, req.site_id);
+    const srcId = s(input.source_site_id) ? n(input.source_site_id) : req.site_id;
+    const from = srcId === req.site_id ? site : siteOf(ctx, srcId);
+    if (from.id !== site.id && !keepsSite(ctx.who, from.id)) fail(`Only the store keeper of ${from.store_name}, or a manager, can issue from it.`);
+    const gps = checkGps(site, input.gps || {}, fail);
+    const number = nextNumber(`GIN-${site.code}-${year()}`);
+    const ginId = run(
+      `INSERT INTO mr_gins (company_id, number, request_id, site_id, source_site_id, transfer_note, location, cost_code, department, issue_status,
+         received_by_name, signature, notes, issued_by, created_at, gps_lat, gps_lng, gps_accuracy, gps_at, gps_distance_m, gps_check, gps_reason)
+       VALUES (?,?,?,?,?,?,?,?,?,'full',?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ctx.cid, number, req.id, site.id, from.id === site.id ? null : from.id, from.id === site.id ? null : s(input.transfer_note) || null, location,
+      s(input.cost_code) || req.project_ref || null, s(input.department) || null, s(input.received_by) || req.requester_name, input.signature || null, s(input.notes) || null,
+      ctx.who.id, now(), gps.lat, gps.lng, gps.accuracy, gps.at, gps.distance, gps.check, gps.reason,
+    ).id;
+    const done: string[] = [];
+    const seen = new Set<number>();
+    for (const li of picked) {
+      const l = getLine(n(li.line_id), ctx.cid) || fail("Line not found.");
+      if (l.request_id !== req.id || seen.has(l.id)) fail("A line can be issued once, on its own request.");
+      seen.add(l.id);
+      if (!["in_stock", "delivered"].includes(l.status)) fail("Only lines that are In Stock or Delivered can be issued.");
+      if (!l.item_id) fail("Link the line to a stock item first.");
+      const qty = l.status === "in_stock" ? Number(l.stock_qty) : Number(l.received_qty);
+      if (!(qty > 0)) fail("Nothing to issue on this line.");
+      const bal = balance(l.item_id, from.id);
+      if (bal < qty - 1e-9) fail(`${from.store_name} holds only ${qtyFmt(bal)} ${l.unit} of ${l.description}; line ${l.line_no} needs ${qtyFmt(qty)}.`);
+      const isTool = l.req_type === "tool";
+      const due = s(li.expected_return);
+      if (isTool) {
+        if (!due) fail("A tool needs an expected return date.");
+        if (due < today()) fail("The expected return date cannot be in the past.");
+      }
+      const fromNote = from.id === site.id ? "" : ` from ${from.store_name}`;
+      ledger(ctx, l.item_id, from.id, "out", -qty, `Issued on ${l.req_number} (${number}) to ${location}${fromNote}`, { type: "request", id: l.request_id, lineId: l.id });
+      run(
+        "UPDATE mr_request_lines SET status=?, issued_qty=?, issue_location=?, issued_at=?, issued_by=?, expected_return=? WHERE id=?",
+        isTool ? "tools_out" : "issued", qty, location, now(), ctx.who.id, isTool ? due : null, l.id,
+      );
+      const approved = Number(l.approved_qty ?? l.qty);
+      const remarks = [s(li.remarks), approved < Number(l.qty) ? `approved ${qtyFmt(approved)} of ${qtyFmt(l.qty)}` : ""].filter(Boolean).join("; ");
+      run("INSERT INTO mr_gin_lines (gin_id, request_line_id, item_id, description, spec, unit, qty_requested, qty_issued, balance, expected_return, remarks) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        ginId, l.id, l.item_id, l.description, s(li.spec) || null, l.unit, Number(l.qty), qty, Math.max(0, approved - qty), isTool ? due : null, remarks || null);
+      log(ctx, "request", l.request_id, l.req_number, `Line ${l.line_no} ${isTool ? "tool issued" : "issued"}`, { note: `${qtyFmt(qty)} ${l.unit} ${l.description} to ${location}${fromNote} on ${number}${isTool ? `, due back ${due}` : ""}` });
+      done.push(`${qtyFmt(qty)} ${l.unit}${picked.length > 1 ? ` ${l.description}` : ""}`);
     }
-    ledger(ctx, l.item_id, l.site_id, "out", -qty, `Issued on ${l.req_number} to ${location}`, { type: "request", id: l.request_id, lineId });
-    run(
-      "UPDATE mr_request_lines SET status=?, issued_qty=?, issue_location=?, issued_at=?, issued_by=?, expected_return=? WHERE id=?",
-      isTool ? "tools_out" : "issued", qty, location, now(), ctx.who.id, isTool ? due : null, lineId,
-    );
-    log(ctx, "request", l.request_id, l.req_number, `Line ${l.line_no} ${isTool ? "tool issued" : "issued"}`, { note: `${qtyFmt(qty)} ${l.unit} ${l.description} to ${location}${isTool ? `, due back ${due}` : ""}` });
-    return { id: l.request_id, notice: `Issued ${qtyFmt(qty)} ${l.unit} to ${location}.` };
+    // Partial: other lines of the request are still waiting to be issued (balance open against the MRF).
+    const open = getLines(req.id).filter((x) => !FINAL_LINE.includes(x.status) && x.status !== "tools_out" && !["rejected", "cancelled"].includes(x.status));
+    run("UPDATE mr_gins SET issue_status=? WHERE id=?", open.length ? "partial" : "full", ginId);
+    log(ctx, "request", req.id, req.number, "Goods Issue Note", { note: `${number}: ${picked.length} line(s) to ${location}${from.id === site.id ? "" : ` from ${from.store_name}`}${open.length ? `, ${open.length} line(s) still open` : ", full issue"}${gps.check === "away" ? ` · ${gpsText({ gps_check: gps.check, gps_distance_m: gps.distance, gps_reason: gps.reason })}` : ""}` });
+    return { id: req.id, notice: `Issued ${done.join(", ")} to ${location}. ${number} created.`, ginId } as Result;
   });
+}
+
+/** One line on its own (kept for the email links and older callers): still makes a GIN. */
+export function issueLine(ctx: Ctx, lineId: number, input: { location: unknown; expected_return?: unknown }): Result {
+  const l = getLine(lineId, ctx.cid) || fail("Line not found.");
+  if (!keepsSite(ctx.who, l.site_id)) fail("Only the store keeper of this site, or a manager, can issue.");
+  return issueGin(ctx, { request_id: l.request_id, lines: [{ line_id: lineId, expected_return: input.expected_return }], location: input.location });
+}
+
+/** GIN sign-off in the app: verified by the coordinator (site supervisor), authorised by the store admin / manager. */
+export function signGin(ctx: Ctx, ginId: number, step: "verify" | "authorise"): Result {
+  const g = one<any>("SELECT g.*, r.number req_number FROM mr_gins g JOIN mr_requests r ON r.id=g.request_id WHERE g.id=? AND g.company_id=?", ginId, ctx.cid) || fail("GIN not found.");
+  if (step === "verify") {
+    if (!canManage(ctx.who)) fail("Only a coordinator (site supervisor) or the admin verifies a GIN.");
+    if (g.verified_at) fail("Already verified.");
+    run("UPDATE mr_gins SET verified_by=?, verified_at=? WHERE id=?", ctx.who.id, now(), ginId);
+  } else {
+    if (!ctx.who.isAdmin) fail("Only the store admin / manager (Owner/Admin) authorises a GIN.");
+    if (g.authorised_at) fail("Already authorised.");
+    run("UPDATE mr_gins SET authorised_by=?, authorised_at=? WHERE id=?", ctx.who.id, now(), ginId);
+  }
+  log(ctx, "request", g.request_id, g.req_number, step === "verify" ? "GIN verified" : "GIN authorised", { note: g.number });
+  return { id: g.request_id, notice: `${g.number} ${step === "verify" ? "verified" : "authorised"}.` };
 }
 
 export function returnTool(ctx: Ctx, lineId: number, input: { condition: unknown; restock?: unknown }): Result {
@@ -1012,7 +1081,7 @@ export function saveSettings(ctx: Ctx, values: Record<string, unknown>): Result 
   return { notice: "Settings saved." };
 }
 
-export function saveSite(ctx: Ctx, id: number | null, input: { code: unknown; name: unknown; kind: unknown; store_name: unknown; project_ref?: unknown; active?: unknown }): Result {
+export function saveSite(ctx: Ctx, id: number | null, input: { code: unknown; name: unknown; kind: unknown; store_name: unknown; project_ref?: unknown; active?: unknown; lat?: unknown; lng?: unknown; radius_m?: unknown }): Result {
   needSettings(ctx);
   const code = s(input.code).toUpperCase();
   const name = s(input.name);
@@ -1023,12 +1092,24 @@ export function saveSite(ctx: Ctx, id: number | null, input: { code: unknown; na
   const active = s(input.active) === "0" ? 0 : 1;
   const dup = val("SELECT id FROM mr_sites WHERE company_id=? AND code=? AND id<>?", ctx.cid, code, id || 0);
   if (dup) fail(`Code ${code} is already used in this company.`);
+  // Map pin: blank = none. Accepts "25.0612, 55.2081" pasted from Google Maps in the latitude box.
+  let latS = s(input.lat), lngS = s(input.lng);
+  if (latS.includes(",") && !lngS) [latS, lngS] = latS.split(",").map((x) => x.trim());
+  let lat: number | null = null, lng: number | null = null;
+  if (latS || lngS) {
+    lat = Number(latS); lng = Number(lngS);
+    if (!validLatLng(lat, lng)) fail("Map location: give latitude and longitude, e.g. 25.0612 and 55.2081 (or paste “25.0612, 55.2081” from Google Maps).");
+  }
+  const radius = s(input.radius_m) === "" ? 300 : Math.round(n(input.radius_m));
+  if (!(radius >= 30 && radius <= 5000)) fail("Allowed distance must be between 30 and 5000 metres.");
   if (id) {
-    siteOf(ctx, id);
-    run("UPDATE mr_sites SET code=?, name=?, kind=?, store_name=?, project_ref=?, active=? WHERE id=?", code, name, kind, store, s(input.project_ref), active, id);
+    const old = siteOf(ctx, id);
+    run("UPDATE mr_sites SET code=?, name=?, kind=?, store_name=?, project_ref=?, active=?, lat=?, lng=?, radius_m=? WHERE id=?", code, name, kind, store, s(input.project_ref), active, lat, lng, radius, id);
+    if (old.lat !== lat || old.lng !== lng || Number(old.radius_m) !== radius)
+      log(ctx, "settings", id, name, "Site map location changed", { old: old.lat != null ? `${old.lat}, ${old.lng} (${old.radius_m} m)` : "none", new: lat != null ? `${lat}, ${lng} (${radius} m)` : "none" });
     return { id, notice: `${name} saved.` };
   }
-  const newId = run("INSERT INTO mr_sites (company_id, code, name, kind, store_name, project_ref, active) VALUES (?,?,?,?,?,?,?)", ctx.cid, code, name, kind, store, s(input.project_ref), active).id;
+  const newId = run("INSERT INTO mr_sites (company_id, code, name, kind, store_name, project_ref, active, lat, lng, radius_m) VALUES (?,?,?,?,?,?,?,?,?,?)", ctx.cid, code, name, kind, store, s(input.project_ref), active, lat, lng, radius).id;
   return { id: newId, notice: `${name} added.` };
 }
 
