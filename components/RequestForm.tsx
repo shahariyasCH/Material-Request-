@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { saveRequestAction } from "@/app/actions";
+import Combo from "@/components/Combo";
 import { UNITS, money, qtyFmt } from "@/lib/shared";
 
 type Line = {
@@ -21,6 +22,7 @@ export default function RequestForm(props: {
   const set = (i: number, k: keyof Line, v: any) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
   const [type, setType] = useState<Kind>(h.type || "material");
   const isTool = (l: Line) => (type === "mixed" ? l.is_tool : type === "tool");
+  const names = (tool: boolean) => props.items.filter((x) => x.tool === tool).map((x) => x.name);
   /** The kind of a name on the Stock list; undefined when it is not there (or is there as both). */
   const known = (name: string) => {
     const hits = props.items.filter((x) => x.name.trim().toLowerCase() === name.trim().toLowerCase());
@@ -72,9 +74,6 @@ export default function RequestForm(props: {
     <form action={saveRequestAction} className="space-y-4">
       {props.id && <input type="hidden" name="id" value={props.id} />}
       <input type="hidden" name="lines_json" value={JSON.stringify(lines)} />
-      <datalist id="zones">{zones.map((z) => <option key={z} value={z} />)}</datalist>
-      <datalist id="items-material">{props.items.filter((z) => !z.tool).map((z) => <option key={z.name} value={z.name} />)}</datalist>
-      <datalist id="items-tool">{props.items.filter((z) => z.tool).map((z) => <option key={z.name} value={z.name} />)}</datalist>
 
       <section className="card">
         <h2 className="card-title">Request</h2>
@@ -101,7 +100,7 @@ export default function RequestForm(props: {
           </div>
           <div className="sm:col-span-2">
             <label className="label" htmlFor="delivery_location">Delivery location</label>
-            <input id="delivery_location" name="delivery_location" list="zones" className="input" placeholder="Gate, floor or zone" defaultValue={h.delivery_location || ""} />
+            <Combo id="delivery_location" name="delivery_location" options={zones} placeholder="Gate, floor or zone" defaultValue={h.delivery_location || ""} />
           </div>
           <div className="sm:col-span-2">
             <label className="label" htmlFor="notes">Notes</label>
@@ -120,7 +119,7 @@ export default function RequestForm(props: {
             <select id="access_checked" name="access_checked" className="input" defaultValue={h.access_checked || ""}>
               <option value="">—</option><option value="yes">Yes</option><option value="no">No</option>
             </select></div>
-          <div><label className="label" htmlFor="storage_location">Storage location on site</label><input id="storage_location" name="storage_location" list="zones" className="input" defaultValue={h.storage_location || ""} /></div>
+          <div><label className="label" htmlFor="storage_location">Storage location on site</label><Combo id="storage_location" name="storage_location" options={zones} defaultValue={h.storage_location || ""} /></div>
         </div>
       </section>
 
@@ -146,7 +145,7 @@ export default function RequestForm(props: {
                       </span>
                     )}
                   </div>
-                  <input id={`d${i}`} list={isTool(l) ? "items-tool" : "items-material"} autoComplete="off" className="input" value={l.description} onChange={(e) => describe(i, e.target.value)} />
+                  <Combo id={`d${i}`} options={names(isTool(l))} placeholder="Type or pick from the list" value={l.description} onChange={(v) => describe(i, v)} />
                   {kindNote(l)}
                   {stockNote(l)}
                 </div>
@@ -169,7 +168,7 @@ export default function RequestForm(props: {
                 </div>
                 <div className="col-span-2 lg:col-span-4">
                   <label className="label" htmlFor={`lu${i}`}>Location of use</label>
-                  <input id={`lu${i}`} list="zones" className="input" value={l.location_of_use} onChange={(e) => set(i, "location_of_use", e.target.value)} />
+                  <Combo id={`lu${i}`} options={zones} value={l.location_of_use} onChange={(v) => set(i, "location_of_use", v)} />
                 </div>
                 <div className="col-span-2 lg:col-span-5">
                   <label className="label" htmlFor={`pu${i}`}>Purpose</label>

@@ -14,6 +14,7 @@ import { daysFromToday, fmtDate, fmtDateTime, today } from "@/lib/time";
 import { issueOrder } from "@/lib/expiry";
 import { ginsForRequest } from "@/lib/gin";
 import { gpsPoint, gpsText, mapLink } from "@/lib/geo";
+import Combo from "@/components/Combo";
 import GpsCapture from "@/components/GpsCapture";
 import SignaturePad from "@/components/SignaturePad";
 import { Badge, Dl, Flash, HistoryTable, PageHead, Stepper } from "@/components/ui";
@@ -208,7 +209,6 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
           <p className="mb-4 text-sm text-slate-600">Tick what goes out now. The ticked lines go out together on one Goods Issue Note (GIN), and the store ledger is updated straight away.</p>
           <form action={issueGinAction} className="space-y-4">
             <input type="hidden" name="request_id" value={req.id} />
-            <datalist id="zones">{zones.map((z) => <option key={z} value={z} />)}</datalist>
             <div className="space-y-3">
               {toIssue.map((l) => {
                 const qty = l.status === "in_stock" ? l.stock_qty : l.received_qty;
@@ -252,7 +252,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
               })}
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div><label className="label" htmlFor="gin_location">Exact unit, area or location it goes to *</label><input id="gin_location" name="location" list="zones" className="input" required /></div>
+              <div><label className="label" htmlFor="gin_location">Exact unit, area or location it goes to *</label><Combo id="gin_location" name="location" options={zones} required /></div>
               <div><label className="label" htmlFor="gin_dept">Department / trade</label><input id="gin_dept" name="department" className="input" placeholder="e.g. Civil, MEP, Finishing" /></div>
               <div><label className="label" htmlFor="gin_cost">Cost code</label><input id="gin_cost" name="cost_code" className="input" defaultValue={req.project_ref || ""} /></div>
               <div><label className="label" htmlFor="gin_recv">Received by (requester / site rep)</label><input id="gin_recv" name="received_by" className="input" defaultValue={req.requester_name} /></div>

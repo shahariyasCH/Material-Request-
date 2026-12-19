@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { savePoAction } from "@/app/actions";
 import { Plus, Trash2 } from "lucide-react";
 import { UNITS, money, qtyFmt } from "@/lib/shared";
+import Combo from "./Combo";
 import SupplierPicker, { type Sup } from "./SupplierPicker";
 
 type Cand = { id: number; req_id: number; req_number: string; line_no: number; description: string; unit: string; approved_qty: number; est_price: number };
@@ -90,13 +91,12 @@ export default function PoForm(props: {
       <section className="card">
         <h2 className="card-title">Items bought directly (no request)</h2>
         <p className="card-sub">For stock, spares or urgent buys. When received they go into {props.store}.</p>
-        <datalist id="stock-items">{props.items.map((it) => <option key={it.id} value={it.name}>{it.unit}</option>)}</datalist>
         <div className="space-y-3">
           {direct.map((d, i) => (
             <div key={i} className="grid grid-cols-2 items-end gap-3 rounded-lg bg-slate-50 p-3 ring-1 ring-slate-200 sm:grid-cols-[minmax(0,1fr)_7rem_6rem_7rem_6rem_auto]">
               <div className="col-span-2 sm:col-span-1">
                 <label className="label" htmlFor={`d_desc_${i}`}>Item *</label>
-                <input id={`d_desc_${i}`} list="stock-items" className="input" placeholder="Type or pick a stock item" value={d.description} onChange={(e) => pickItem(i, e.target.value)} />
+                <Combo id={`d_desc_${i}`} options={props.items.map((it) => ({ value: it.name, note: it.unit }))} placeholder="Type or pick a stock item" value={d.description} onChange={(v) => pickItem(i, v)} />
                 {d.item_id ? <p className="hint">Stock item</p> : d.description.trim() ? <p className="hint">New item: added to stock when received</p> : null}
               </div>
               <div>

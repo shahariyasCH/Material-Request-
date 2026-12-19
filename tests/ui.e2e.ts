@@ -429,7 +429,13 @@ async function main() {
     });
     await step("request form offers materials or tools by type, and both on Material + Tools", async () => {
       await eng.goto(`${BASE}/requests/new`);
-      const offered = async (i: number) => eng.locator(`#d${i}`).evaluate((el) => [...(el as HTMLInputElement).list!.options].map((o) => o.value));
+      const offered = async (i: number) => {
+        const box = eng.locator(`#d${i}`).locator("xpath=../..");
+        await box.getByRole("button", { name: "Show the list" }).click();
+        const names = await box.getByRole("option").allInnerTexts();
+        await box.getByRole("button", { name: "Hide the list" }).click();
+        return names;
+      };
       const mat = await offered(0);
       assert.ok(mat.includes("Cement OPC 50kg") && !mat.includes("Concrete vibrator"), "material: no tools");
       await eng.getByLabel("Type *").selectOption("tool");
@@ -492,6 +498,31 @@ async function main() {
           if (process.env.MR_SHOTS) await p.screenshot({ path: `${process.env.MR_SHOTS}/m_settings_${(await tab.innerText()).replace(/\W+/g, "")}.png`, fullPage: true });
         }
       }
+      // Picking items by tap (the browser's own suggestion box does not work on many phones)
+      await p.goto(`${BASE}/requests/new`);
+      const item = p.locator("#d0").locator("xpath=../..");
+      await p.locator("#d0").tap();
+      await item.getByRole("option", { name: "Cement OPC 50kg" }).waitFor();
+      await p.waitForTimeout(800); // the box moves to the top
+      const at = await item.evaluate((el) => ({ top: el.getBoundingClientRect().top, list: el.querySelector("[role=listbox]")!.getBoundingClientRect().bottom, row: el.querySelector("[role=option]")!.getBoundingClientRect().height }));
+      assert.ok(at.top > 40 && at.list < 440 && at.row >= 44, `the list is in view above the keyboard, with finger-size rows: ${JSON.stringify(at)}`);
+      problems.push(...await measure("item list open"));
+      if (process.env.MR_SHOTS) await p.screenshot({ path: `${process.env.MR_SHOTS}/item_list.png` });
+      await p.locator("#d0").pressSequentially("cem");
+      await item.getByRole("option", { name: "Cement OPC 50kg" }).tap();
+      assert.equal(await p.locator("#d0").inputValue(), "Cement OPC 50kg");
+      assert.equal(await item.getByRole("listbox").count(), 0, "picking closes the list");
+      await item.getByRole("button", { name: "Show the list" }).tap();
+      assert.ok(await item.getByRole("option").count() > 1, "the arrow shows the whole list again, not only the picked item");
+      await p.getByRole("button", { name: "+ Add line" }).tap(); // the first tap outside must count, though the list closes
+      await p.locator("#d1").waitFor();
+      assert.equal(await item.getByRole("listbox").count(), 0);
+      await p.goto(`${BASE}/pos/new`);
+      await p.getByRole("button", { name: "Add item" }).tap();
+      const buy = p.locator("#d_desc_0").locator("xpath=../..");
+      await buy.getByRole("button", { name: "Show the list" }).tap();
+      await buy.getByRole("option", { name: "Cement OPC 50kg" }).tap();
+      await p.getByText("Stock item", { exact: true }).waitFor();
       // A whole job on the phone: the engineer's Material + Tools draft, from submit to closed, then a delivery
       const look = async (where: string) => {
         await p.waitForTimeout(200);
@@ -537,6 +568,16 @@ async function main() {
       await buyer.context().close();
       await p.goto(`${BASE}${poLink}/receive`);
       await look("receive");
+      const why = p.getByLabel("Reject reason").first().locator("xpath=../..");
+      await why.getByRole("button", { name: "Show the list" }).tap();
+      const reason = await why.getByRole("option").first().innerText();
+      await p.waitForTimeout(800);
+      const whyTop = await why.evaluate((el) => el.getBoundingClientRect().top);
+      assert.ok(whyTop > 62 && whyTop < 400, `the reason box is in view below the top bar: ${whyTop}`);
+      if (process.env.MR_SHOTS) await p.screenshot({ path: `${process.env.MR_SHOTS}/reasons_view.png` });
+      await look("reject reasons open");
+      await why.getByRole("option").first().tap();
+      assert.equal(await p.getByLabel("Reject reason").first().inputValue(), reason);
       await p.getByLabel(/Exact unit, area or location/).fill("Store room A");
       await p.getByRole("button", { name: "Save GRN" }).tap();
       await p.getByText(/GRN-\d{4}-\d{4} saved/).waitFor({ timeout: 45000 });
