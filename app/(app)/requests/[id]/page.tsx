@@ -13,7 +13,7 @@ import { UNITS, money, qtyFmt } from "@/lib/shared";
 import { daysFromToday, fmtDate, fmtDateTime, today } from "@/lib/time";
 import { issueOrder } from "@/lib/expiry";
 import { ginsForRequest } from "@/lib/gin";
-import { gpsText } from "@/lib/geo";
+import { gpsPoint, gpsText, mapLink } from "@/lib/geo";
 import GpsCapture from "@/components/GpsCapture";
 import SignaturePad from "@/components/SignaturePad";
 import { Badge, Dl, Flash, HistoryTable, PageHead, Stepper } from "@/components/ui";
@@ -301,7 +301,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
                     <td>{g.n_lines}</td>
                     <td>{g.issue_status === "full" ? "Full issue" : "Partial issue"}{g.source_store ? <div className="text-xs text-slate-500">from {g.source_store}{g.transfer_note ? ` · TN ${g.transfer_note}` : ""}</div> : null}</td>
                     <td>{g.location}{g.received_by_name ? <div className="text-xs text-slate-500">received by {g.received_by_name}{g.signature ? " (signed)" : ""}</div> : null}</td>
-                    <td className={g.gps_check === "away" ? "text-amber-800" : g.gps_check === "on_site" ? "text-emerald-700" : "text-slate-500"}>{gpsText(g)}</td>
+                    <td className={g.gps_check === "away" ? "text-amber-800" : g.gps_check === "on_site" ? "text-emerald-700" : "text-slate-500"}>{gpsText(g)}{g.gps_lat != null && <a className="block text-xs text-slate-500 underline" href={mapLink(g.gps_lat, g.gps_lng)} target="_blank" rel="noreferrer">{gpsPoint(g)}</a>}</td>
                     <td className="text-xs">{g.verified_at ? "Verified" : "Not verified"} · {g.authorised_at ? "Authorised" : "Not authorised"}</td>
                     <td>
                       <div className="flex flex-wrap gap-1.5">

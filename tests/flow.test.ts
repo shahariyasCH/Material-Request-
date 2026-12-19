@@ -962,7 +962,7 @@ async function main() {
     assert.ok(gin.ginHtml(g1.id, madar).includes("Authorised in the app"));
     assert.ok(Number(val("SELECT COUNT(*) FROM mr_gins WHERE company_id=?", madar)) > 2, "the one-line issue path makes GINs too");
   });
-  await step("GPS: a site gets a map pin; receiving on site passes, far away needs a reason, no GPS is allowed and marked", () => {
+  await step("GPS: a site gets a map pin; receiving on site passes, far away needs a reason, no GPS is allowed and marked; rough readings are not confirmed", async () => {
     const st = one<any>("SELECT * FROM mr_sites WHERE id=?", JVC)!;
     const base = { code: st.code, name: st.name, kind: st.kind, store_name: st.store_name, project_ref: st.project_ref, active: "1" };
     refuses(() => mr.saveSite(test(), JVC, { ...base, lat: "abc", lng: "55.2" }), /Map location/);
@@ -995,6 +995,13 @@ async function main() {
     assert.ok(sil);
     mr.issueGin(store(), { request_id: r, location: "Kitchen", gps: near, lines: [{ line_id: line(r, 1).id }] });
     assert.equal(gin.ginsForRequest(r)[0].gps_check, "on_site");
+    // a rough (Wi-Fi/computer) reading never counts as confirmed, and the reading time is kept in Dubai time
+    const geo = await import("../lib/geo");
+    const stop = (m: string): never => { throw new Error(m); };
+    const rough = geo.checkGps(pin as any, { lat: "25.06", lng: "55.2", accuracy: "2843", at: "2026-12-19T08:03:55.301Z" }, stop);
+    assert.equal(rough.check, "approx");
+    assert.equal(rough.at, "2026-12-19 12:03:55");
+    assert.match(geo.gpsText({ gps_check: "approx", gps_accuracy: 2843 }), /±2\.8 km.*not confirmed/);
   });
 
   console.log(`\nAll ${passed} checks passed.\n`);

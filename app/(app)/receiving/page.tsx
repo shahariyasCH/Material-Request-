@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { gpsText, mapLink } from "@/lib/geo";
+import { gpsPoint, gpsText, mapLink } from "@/lib/geo";
 import { redirect } from "next/navigation";
 import { AlertTriangle, PackageCheck } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
@@ -98,7 +98,7 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
                     <td className="text-xs">{l.batch_date ? <div>Batch {l.batch_date}</div> : null}{l.expiry_date ? <div>Expires {l.expiry_date}</div> : null}{!l.batch_date && !l.expiry_date ? <span className="text-slate-300">—</span> : null}</td>
                     <td>{l.location}<div className="text-xs text-slate-500">{l.store_name}{l.photo ? <> · <a className="link" href={`/api/file/${l.photo}`} target="_blank">Photo</a></> : null}</div>
                       {l.gps_check && <div className={`text-xs ${l.gps_check === "away" ? "font-medium text-amber-800" : l.gps_check === "on_site" ? "text-emerald-700" : "text-slate-500"}`}>
-                        {l.gps_lat != null ? <a className="hover:underline" href={mapLink(l.gps_lat, l.gps_lng)} target="_blank" rel="noreferrer">{gpsText(l)}</a> : gpsText(l)}</div>}</td>
+                        {l.gps_lat != null ? <a className="hover:underline" href={mapLink(l.gps_lat, l.gps_lng)} target="_blank" rel="noreferrer">{gpsText(l)}<span className="block text-slate-500 underline">{gpsPoint(l)}</span></a> : gpsText(l)}</div>}</td>
                     <td className="whitespace-nowrap">{l.received_by_name}<div className="text-xs text-slate-500">{fmtDateTime(l.created_at)}</div></td>
                   </tr>
                 ))}

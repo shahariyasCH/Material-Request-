@@ -263,13 +263,19 @@ async function main() {
       await store.mouse.move(box.x + 20, box.y + 40); await store.mouse.down();
       await store.mouse.move(box.x + 120, box.y + 70, { steps: 5 }); await store.mouse.move(box.x + 200, box.y + 30, { steps: 5 }); await store.mouse.up();
       await store.getByText("Signed.").waitFor();
-      await store.getByTestId("gps").getByText(/secure address|Location is blocked|Could not get|Position recorded|On site|from/).first().waitFor();
+      // Opened at one place, saved at another: the GIN must carry where the phone is when Save is pressed.
+      await store.context().grantPermissions(["geolocation"]);
+      await store.context().setGeolocation({ latitude: 25.01, longitude: 55.01, accuracy: 9 });
+      await store.getByTestId("gps").getByRole("button", { name: /Get my location|Check again/ }).click();
+      await store.getByTestId("gps").getByText("25.010000, 55.010000").waitFor();
+      await store.context().setGeolocation({ latitude: 25.061234, longitude: 55.201234, accuracy: 8 });
       await store.getByRole("button", { name: "Issue and create GIN" }).click();
       await store.waitForURL(/ok=Issued/);
       assert.match(await flash(store), /GIN-JVC-\d{4}-0001 created/);
       await store.getByText("Issued – ready to close").first().waitFor();
       await store.getByRole("cell", { name: /GIN-JVC-\d{4}-0001/ }).waitFor();
       await store.getByRole("cell", { name: "Full issue" }).waitFor();
+      await store.getByRole("link", { name: /^25\.061234, 55\.201234 at / }).waitFor();
       const gin = await store.context().newPage();
       await gin.goto(`${BASE}${await store.getByRole("row", { name: /GIN-JVC-/ }).getByRole("link", { name: "Print" }).getAttribute("href")}`);
       await gin.getByText("GOODS ISSUE NOTE (GIN)").waitFor();
