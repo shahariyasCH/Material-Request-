@@ -39,20 +39,23 @@ export function notifyRequestForApproval(cid: number, requestId: number, amended
   // Tool/equipment over the AED limit goes to the purchase approver instead
   const overLimit = toolLimit(cid, req, lines).needs;
   const approvers = overLimit && companyHasPurchaseApprover(cid) ? usersWithRole(cid, "purchase_approver") : usersWithRole(cid, "request_approver");
-  const others = approvers.filter((a) => a.id !== req.requested_by && a.email);
+  // The person who raised it is left out, unless Settings allows approving your own requests (then they get the buttons too).
+  const selfOk = setting(cid, "allow_self_approve") === "1";
+  const others = approvers.filter((a) => (selfOk || a.id !== req.requested_by) && a.email);
   const ref = requestRef(req);
   const subject = `${amended ? "Amended — approval needed" : "Approval needed"}: ${ref} (${req.site_name})`;
   const nobody = !approvers.some((a) => a.email)
     ? "no request approver with an email is set in Settings"
-    : !others.length ? "the only request approver is the person who raised it, so nobody else can approve it. Add another request approver in Settings → Access & roles" : undefined;
+    : !others.length ? "the only request approver is the person who raised it, so nobody else can approve it. Add another request approver in Settings → Access & roles, or switch on “Allow approving your own requests”" : undefined;
   const one = sendToMany(cid, approvers, subject, (p) => {
     const t = createLink("request", requestId, p.id!);
     const link = `${APP_URL}/email/request?t=${t}`;
-    return layout(subject, `<p>Dear ${esc(p.name)},</p><p>${amended ? "A line was amended and needs your decision again." : "A material request needs your approval."}</p>
+    const own = p.id === req.requested_by ? " You raised this request yourself; Settings allows you to approve it." : "";
+    return layout(subject, `<p>Dear ${esc(p.name)},</p><p>${amended ? "A line was amended and needs your decision again." : "A material request needs your approval."}${own}</p>
       ${button(`${link}&a=approve`, "Approve all", "#047857")}${button(`${link}&a=reject`, "Reject", "#b91c1c")}${button(`${APP_URL}/requests/${requestId}`, "Open in app", "#374151")}
       <div style="margin-top:14px">${mrfHtml(requestId, cid, { onlyStatuses: ["pending_approval"] })}</div>
       <p style="color:#6b7280;font-size:12px">These buttons are yours alone, work once and expire in 7 days. To approve less than asked, use the app.</p>`);
-  }, { skip: [req.requested_by], by, nobody, what: "approval", files: mrfPdf(cid, req) });
+  }, { skip: selfOk ? [] : [req.requested_by], by, nobody, what: "approval", files: mrfPdf(cid, req) });
 
   // 2. Information copy to the "New requests also go to" box: no buttons.
   const cc = addressBox(cid, "new_request_cc");

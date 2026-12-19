@@ -6,8 +6,8 @@ import { emailEnabled, outbox } from "@/lib/mail";
 import { canSettings } from "@/lib/queries";
 import { fmtDateTime } from "@/lib/time";
 import { Empty, Flash, PageHead } from "@/components/ui";
-import { Send } from "lucide-react";
-import { testEmailAction } from "@/app/actions";
+import { RotateCw, Send } from "lucide-react";
+import { resendMailAction, testEmailAction } from "@/app/actions";
 
 export default async function OutboxPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
@@ -45,6 +45,12 @@ export default async function OutboxPage({ searchParams }: { searchParams: Promi
               <div className="mb-3 border-b border-slate-200 pb-2 text-sm">
                 <div className="font-semibold">{open.subject}</div>
                 <div className="text-slate-500">{open.from_name ? `From ${open.from_name}${open.reply_to ? ` (replies to ${open.reply_to})` : ""} · ` : ""}To {open.intended_to} · {fmtDateTime(open.created_at)} · status: {open.status}{open.error ? ` (${open.error})` : ""}</div>
+                {open.status === "failed" && (
+                  <form action={resendMailAction} className="mt-2">
+                    <input type="hidden" name="id" value={open.id} />
+                    <button className="btn btn-sm" type="submit"><RotateCw className="size-4" aria-hidden />Send again</button>
+                  </form>
+                )}
                 {open.attachments && (
                   <div className="mt-1 flex flex-wrap gap-2">
                     {(JSON.parse(open.attachments) as { filename: string }[]).map((f, i) => (

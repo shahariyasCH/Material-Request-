@@ -5,7 +5,7 @@ import path from "node:path";
 import { redirect } from "next/navigation";
 import { login, logout, requireCtx, setCompany, type AppCtx } from "@/lib/auth";
 import { UPLOAD_DIR, one } from "@/lib/db";
-import { checkLink, markLinkUsed, saveEmailSettings, sendTestMail } from "@/lib/mail";
+import { checkLink, markLinkUsed, resendMail, saveEmailSettings, sendTestMail } from "@/lib/mail";
 import * as mr from "@/lib/mr";
 import { MrError, canReports, canSettings, getLines, loadWho, type Ctx } from "@/lib/queries";
 import { emailReport } from "@/lib/report";
@@ -358,6 +358,14 @@ export async function emailPoDecisionAction(fd: FormData) {
 }
 
 // ---------- email check ----------
+export async function resendMailAction(fd: FormData) {
+  const ctx = await requireCtx();
+  const id = num(fd, "id");
+  if (!ctx.who.isAdmin && !canSettings(ctx.who)) redirect(withMsg(`/outbox?id=${id}`, "err", "Only someone with Settings access can send emails again."));
+  const r = resendMail(id, ctx.cid);
+  redirect(withMsg(`/outbox?id=${id}`, r.ok ? "ok" : "err", r.message));
+}
+
 export async function testEmailAction(fd: FormData) {
   const ctx = await requireCtx();
   if (!ctx.who.isAdmin && !canSettings(ctx.who)) redirect("/requests");

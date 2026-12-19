@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import localFont from "next/font/local";
 import { Tooltip } from "radix-ui";
 import "./globals.css";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { EMAIL_CSS } from "@/lib/emailcss";
 
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
+// Inter (Latin, variable weight) is kept in the project, so building never depends on reaching Google Fonts.
+const inter = localFont({ src: "./fonts/inter-latin.woff2", weight: "100 900", variable: "--font-inter", display: "swap" });
 
 export const metadata: Metadata = {
   title: "Material Requests",

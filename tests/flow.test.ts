@@ -127,6 +127,21 @@ async function main() {
     const to = all<any>("SELECT intended_to FROM mr_mail_log WHERE id>?", before).map((m) => m.intended_to).sort();
     assert.deepEqual(to, ["coordinator@demo.local", "engineer@demo.local", "store@demo.local"]);
   });
+  await step("approval email: the requester is left out, unless approving your own requests is allowed", () => {
+    const mails = (ref: string) => all<any>("SELECT intended_to FROM mr_mail_log WHERE subject LIKE ?", `Approval needed: ${ref}%`).map((m) => m.intended_to);
+    const a = mr.saveDraft(test(), null, header(), [{ description: "Sand", unit: "bag", qty: 1, est_price: 3 }]).id!;
+    mr.submitRequest(test(), a);
+    assert.ok(!mails(q.getRequest(a, madar).number).includes(T), "switch off: Test (who raised it) gets no approval email");
+    mr.saveSettings(test(), { allow_self_approve: "1" });
+    const b = mr.saveDraft(test(), null, header(), [{ description: "Sand", unit: "bag", qty: 1, est_price: 3 }]).id!;
+    const notice = mr.submitRequest(test(), b).notice!;
+    const ref = q.getRequest(b, madar).number;
+    assert.ok(mails(ref).includes(T), "switch on: Test gets the approval email with buttons");
+    assert.match(notice, /Test/);
+    assert.match(String(val("SELECT html FROM mr_mail_log WHERE subject LIKE ? AND intended_to=?", `Approval needed: ${ref}%`, T)), /You raised this request yourself/);
+    mr.saveSettings(test(), { allow_self_approve: "0" });
+    for (const id of [a, b]) mr.cancelRequest(test(), id, "test");
+  });
   await step("nobody approves their own request unless the testing switch is on", () => {
     const own = mr.saveDraft(test(), null, header(), [{ description: "Sand", unit: "bag", qty: 2, est_price: 3 }]).id!;
     mr.submitRequest(test(), own);

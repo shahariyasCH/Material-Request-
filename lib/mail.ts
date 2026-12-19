@@ -121,25 +121,71 @@ export function sendMail(cid: number | null, to: Recipient, subject: string, htm
   if (skip) return "skipped";
   if (!enabled) return "off";
   // Fire and forget: the outcome is written to the log.
-  (async () => {
+  void deliver(logId);
+  return "sent";
+}
+
+/** Network trouble worth another try (not a wrong password or an address the server refused). */
+function transient(e: any): boolean {
+  const code = String(e?.code || "");
+  if (["EAUTH", "EENVELOPE", "EMESSAGE"].includes(code)) return false;
+  if (Number(e?.responseCode) >= 500) return false;
+  return true;
+}
+const RETRY_WAIT = [10_000, 30_000, 120_000];
+
+/** Sends a logged email (PDFs are made from the stored HTML), retrying when the connection drops. */
+async function deliver(logId: number): Promise<void> {
+  const m = one<any>("SELECT * FROM mr_mail_log WHERE id=?", logId);
+  if (!m) return;
+  const files: PdfFile[] = m.attachments ? JSON.parse(m.attachments) : [];
+  const attachments: any[] = [];
+  const missing: string[] = [];
+  try {
+    for (const file of files) {
+      const pdf = await htmlToPdf(file.html, file.filename, { landscape: file.landscape, footer: file.footer });
+      if (pdf) attachments.push({ filename: file.filename, content: pdf, contentType: "application/pdf" });
+      else missing.push(file.filename);
+    }
+  } catch (e: any) {
+    missing.push(`PDF (${String(e?.message || e)})`);
+  }
+  // The sender line as it was when the email was made: "<person> via <company>" from the company mailbox.
+  const box = process.env.SMTP_FROM || process.env.SMTP_USER || "";
+  const fromName = String(m.from_name || emailSettings().from_name).replace(/["\\\r\n]/g, "");
+  for (let attempt = 0; ; attempt++) {
     try {
-      const attachments: any[] = [];
-      const missing: string[] = [];
-      for (const file of files) {
-        const pdf = await htmlToPdf(file.html, file.filename, { landscape: file.landscape, footer: file.footer });
-        if (pdf) attachments.push({ filename: file.filename, content: pdf, contentType: "application/pdf" });
-        else missing.push(file.filename);
-      }
       const t = await getTransport();
-      await t.sendMail({ from: f.from, replyTo: f.replyTo, to: addr, subject: subj, html: body, text: htmlToText(body), headers: AUTO_HEADERS, attachDataUrls: true, attachments });
-      run("UPDATE mr_mail_log SET status='sent', error=? WHERE id=?", missing.length ? `Sent without ${missing.join(", ")} (no Chrome/Edge found to make the PDF)` : null, logId);
+      await t.sendMail({ from: `"${fromName}" <${box}>`, replyTo: m.reply_to || undefined, to: m.to_addr, subject: m.subject, html: m.html, text: htmlToText(m.html), headers: AUTO_HEADERS, attachDataUrls: true, attachments });
+      const notes = [missing.length ? `Sent without ${missing.join(", ")} (no Chrome/Edge found to make the PDF)` : "", attempt ? `sent on try ${attempt + 1}` : ""].filter(Boolean);
+      run("UPDATE mr_mail_log SET status='sent', error=? WHERE id=?", notes.join(" · ") || null, logId);
+      return;
     } catch (e: any) {
       const err = String(e?.message || e);
-      console.error(`[mail] failed to send "${subj}" to ${addr}: ${err}`);
-      run("UPDATE mr_mail_log SET status='failed', error=? WHERE id=?", err, logId);
+      if (attempt < RETRY_WAIT.length && transient(e)) {
+        console.error(`[mail] try ${attempt + 1} failed for "${m.subject}" to ${m.to_addr}: ${err}; trying again`);
+        run("UPDATE mr_mail_log SET status='queued', error=? WHERE id=?", `Try ${attempt + 1} failed (${err}); trying again`, logId);
+        transport = null; // a dropped connection can leave the pool broken
+        await new Promise((r) => setTimeout(r, RETRY_WAIT[attempt]));
+        continue;
+      }
+      console.error(`[mail] failed to send "${m.subject}" to ${m.to_addr}: ${err}`);
+      run("UPDATE mr_mail_log SET status='failed', error=? WHERE id=?", attempt ? `${err} (after ${attempt + 1} tries)` : err, logId);
+      return;
     }
-  })();
-  return "sent";
+  }
+}
+
+/** Outbox "Send again" for an email that failed. */
+export function resendMail(logId: number, cid: number): { ok: boolean; message: string } {
+  const m = one<any>("SELECT * FROM mr_mail_log WHERE id=? AND (company_id=? OR company_id IS NULL)", logId, cid);
+  if (!m) return { ok: false, message: "Email not found." };
+  if (m.status !== "failed") return { ok: false, message: "Only a failed email can be sent again." };
+  const off = emailOffReason();
+  if (off) return { ok: false, message: `Email is off: ${off}.` };
+  run("UPDATE mr_mail_log SET status='queued', error=NULL WHERE id=?", logId);
+  void deliver(logId);
+  return { ok: true, message: `Sending “${m.subject}” to ${m.to_addr} again. Check the status in a minute.` };
 }
 
 export type SendOpts = {
