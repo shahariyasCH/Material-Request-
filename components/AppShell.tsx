@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { Select } from "@base-ui/react/select";
 import {
-  BarChart3, Boxes, Building2, PackageCheck, Truck, Check, ChevronsUpDown, ClipboardCheck, FileText, Inbox, LogOut, Menu, Settings, ShoppingCart, Users, X,
+  BarChart3, Boxes, Ellipsis, Plus, Building2, PackageCheck, Truck, Check, ChevronsUpDown, ClipboardCheck, FileText, Inbox, LogOut, Menu, Settings, ShoppingCart, Users, X,
 } from "lucide-react";
 import { logoutAction, switchCompanyAction } from "@/app/actions";
 import StackLabels from "./StackLabels";
@@ -68,7 +68,7 @@ function NavLinks({ nav, onNavigate }: { nav: NavItem[]; onNavigate?: () => void
     const active = path === t.href || path.startsWith(`${t.href}/`);
     return (
       <Link key={t.href} href={t.href} onClick={onNavigate} aria-current={active ? "page" : undefined}
-        className={`group flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors ${active ? "bg-white text-slate-900 shadow-xs ring-1 ring-slate-900/[0.06]" : "text-slate-600 hover:bg-slate-900/[0.04] hover:text-slate-900"}`}>
+        className={`group flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors max-lg:min-h-12 max-lg:text-[15px] ${active ? "bg-white text-slate-900 shadow-xs ring-1 ring-slate-900/[0.06]" : "text-slate-600 hover:bg-slate-900/[0.04] hover:text-slate-900"}`}>
         <Icon className={`size-[18px] ${active ? "text-indigo-600" : "text-slate-400 group-hover:text-slate-500"}`} aria-hidden />
         <span className="flex-1">{t.label}</span>
         {t.count ? <span className={`rounded-full px-1.5 py-px text-[11px] font-semibold tabular-nums ${active ? "bg-indigo-50 text-indigo-700" : "bg-slate-200/70 text-slate-600"}`}>{t.count}</span> : null}
@@ -144,6 +144,43 @@ function SidebarBody({ props, onNavigate }: { props: Props; onNavigate?: () => v
   );
 }
 
+const SHORT: Record<string, string> = { "/requests": "Requests", "/approvals": "Approvals", "/pos": "Orders", "/receiving": "Receiving", "/suppliers": "Suppliers", "/stock": "Stock", "/reports": "Reports" };
+
+/** Phones and tablets: the person's first three pages, New request and the full menu, in thumb reach. */
+function TabBar({ nav }: { nav: NavItem[] }) {
+  const path = usePathname();
+  const shown = nav.filter((n) => !n.group).slice(0, 3);
+  const rest = nav.some((n) => !shown.includes(n) && n.count);
+  const cls = (on: boolean) => `relative flex h-[60px] min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-medium ${on ? "text-indigo-700" : "text-slate-600"}`;
+  const tabs = shown.map((t) => {
+    const Icon = ICONS[t.icon];
+    const on = path !== "/requests/new" && (path === t.href || path.startsWith(`${t.href}/`));
+    return (
+      <Link key={t.href} href={t.href} aria-current={on ? "page" : undefined} className={cls(on)}>
+        <span className="relative"><Icon className="size-[22px]" aria-hidden />
+          {t.count ? <span className="absolute -top-1.5 left-3.5 min-w-[18px] rounded-full bg-rose-600 px-1 text-center text-[10px] leading-[18px] font-semibold text-white tabular-nums">{t.count > 99 ? "99+" : t.count}</span> : null}</span>
+        <span className="max-w-full truncate">{SHORT[t.href] || t.label}</span>
+      </Link>
+    );
+  });
+  const make = (
+    <Link key="new" href="/requests/new" aria-current={path === "/requests/new" ? "page" : undefined} className={cls(path === "/requests/new")} aria-label="New request">
+      <span className="flex size-9 items-center justify-center rounded-full bg-indigo-600 text-white"><Plus className="size-5" aria-hidden /></span>
+      <span className="-mt-0.5">New</span>
+    </Link>
+  );
+  tabs.splice(Math.min(2, tabs.length), 0, make); // in the middle
+  return (
+    <nav aria-label="Quick menu" className="tabbar no-print fixed inset-x-0 bottom-0 z-30 flex border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">
+      {tabs}
+      <Dialog.Trigger className={cls(false)} aria-label="More pages">
+        <span className="relative"><Ellipsis className="size-[22px]" aria-hidden />{rest && <span className="absolute -top-0.5 -right-1 size-2 rounded-full bg-rose-600" />}</span>
+        <span>More</span>
+      </Dialog.Trigger>
+    </nav>
+  );
+}
+
 export default function AppShell(props: Props) {
   const [open, setOpen] = useState(false);
   return (
@@ -156,16 +193,17 @@ export default function AppShell(props: Props) {
           <Dialog.Trigger className="btn btn-ghost btn-sm" aria-label="Open menu"><Menu className="size-5" aria-hidden /></Dialog.Trigger>
           <Brand />
         </header>
+        <TabBar nav={props.nav} />
         <Dialog.Portal>
           <Dialog.Overlay className="anim-overlay fixed inset-0 z-40 bg-slate-900/40 lg:hidden" />
-          <Dialog.Content className="anim-drawer fixed inset-y-0 left-0 z-50 w-72 bg-slate-50 shadow-pop focus:outline-none lg:hidden">
+          <Dialog.Content className="anim-drawer fixed inset-y-0 left-0 z-50 w-[min(20rem,86vw)] bg-slate-50 pb-[env(safe-area-inset-bottom)] shadow-pop focus:outline-none lg:hidden">
             <Dialog.Title className="sr-only">Menu</Dialog.Title>
             <Dialog.Close className="btn btn-ghost btn-sm absolute top-4 right-3" aria-label="Close menu"><X className="size-4" aria-hidden /></Dialog.Close>
             <SidebarBody props={props} onNavigate={() => setOpen(false)} />
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-      <main className="mx-auto min-w-0 max-w-[1280px] px-4 py-6 sm:px-6 lg:px-10 lg:py-8">{props.children}<StackLabels /></main>
+      <main className="mx-auto min-w-0 max-w-[1280px] px-4 py-4 sm:px-6 sm:py-6 lg:px-10 lg:py-8">{props.children}<StackLabels /></main>
     </div>
   );
 }

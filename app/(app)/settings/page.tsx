@@ -135,15 +135,15 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
             {[...siteList, null].map((s) => (
               <tr key={s?.id ?? "new"}>
                 <td colSpan={7} className="p-0">
-                  <form action={saveSiteAction} className="grid grid-cols-2 items-center gap-2 px-2.5 py-2 lg:grid-cols-[90px_1fr_120px_1fr_1fr_70px_90px]">
+                  <form action={saveSiteAction} className="grid grid-cols-2 items-end gap-x-3 gap-y-3 py-3 lg:items-center lg:gap-2 lg:px-2.5 lg:py-2 lg:grid-cols-[90px_1fr_120px_1fr_1fr_70px_90px]">
                     {s && <input type="hidden" name="id" value={s.id} />}
-                    <input name="code" defaultValue={s?.code || ""} placeholder="Code" className="input uppercase" required aria-label="Code" />
-                    <input name="name" defaultValue={s?.name || ""} placeholder={s ? "" : "New project, building or yard"} className="input" required aria-label="Name" />
-                    <select name="kind" defaultValue={s?.kind || "project"} className="input" aria-label="Kind"><option value="project">Project</option><option value="building">Building</option><option value="yard">Yard</option></select>
-                    <input name="store_name" defaultValue={s?.store_name || ""} placeholder="Store name" className="input" aria-label="Store name" />
-                    <input name="project_ref" defaultValue={s?.project_ref || ""} placeholder="optional" className="input" aria-label="Project reference" />
+                    <label><span className="label lg:hidden">Code</span><input name="code" defaultValue={s?.code || ""} placeholder="Code" className="input uppercase" required aria-label="Code" /></label>
+                    <label className="max-lg:col-span-2"><span className="label lg:hidden">Name</span><input name="name" defaultValue={s?.name || ""} placeholder={s ? "" : "New project, building or yard"} className="input" required aria-label="Name" /></label>
+                    <label><span className="label lg:hidden">Kind</span><select name="kind" defaultValue={s?.kind || "project"} className="input" aria-label="Kind"><option value="project">Project</option><option value="building">Building</option><option value="yard">Yard</option></select></label>
+                    <label><span className="label lg:hidden">Store name</span><input name="store_name" defaultValue={s?.store_name || ""} placeholder="Store name" className="input" aria-label="Store name" /></label>
+                    <label><span className="label lg:hidden">Construction project ref</span><input name="project_ref" defaultValue={s?.project_ref || ""} placeholder="optional" className="input" aria-label="Project reference" /></label>
                     <label className="flex items-center gap-1 text-sm"><input type="checkbox" name="active" value="1" defaultChecked={s ? !!s.active : true} /> Active</label>
-                    <button className="btn btn-sm" type="submit">{s ? "Save" : "Add"}</button>
+                    <button className="btn btn-sm max-lg:order-last max-lg:col-span-2" type="submit">{s ? "Save" : "Add"}</button>
                     <div className="col-span-2 lg:col-span-7"><SitePin lat={s?.lat ?? null} lng={s?.lng ?? null} radius={s?.radius_m ?? 300} label={s?.name || "the new site"} /></div>
                   </form>
                 </td>

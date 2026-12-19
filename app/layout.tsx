@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import { Tooltip } from "radix-ui";
 import "./globals.css";
@@ -11,7 +11,10 @@ const inter = localFont({ src: "./fonts/inter-latin.woff2", weight: "100 900", v
 export const metadata: Metadata = {
   title: "Material Requests",
   description: "Material Requests: MRF, approvals, stock, LPO, receiving and issuing",
+  appleWebApp: { capable: true, title: "Requests", statusBarStyle: "default" },
 };
+
+export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover", themeColor: "#0f172a" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

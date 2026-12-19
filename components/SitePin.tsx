@@ -17,10 +17,10 @@ export default function SitePin({ lat, lng, radius, label }: { lat: number | nul
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <span className="text-xs font-medium text-slate-500">Map pin</span>
-      <input name="lat" value={la} onChange={(e) => setLa(e.target.value)} placeholder="Latitude, or paste “25.06, 55.20”" className="input w-56" aria-label={`Latitude for ${label}`} />
-      <input name="lng" value={ln} onChange={(e) => setLn(e.target.value)} placeholder="Longitude" className="input w-32" aria-label={`Longitude for ${label}`} />
+      <input name="lat" value={la} onChange={(e) => setLa(e.target.value)} placeholder="Latitude, or paste “25.06, 55.20”" className="input w-full sm:w-56" aria-label={`Latitude for ${label}`} />
+      <input name="lng" value={ln} onChange={(e) => setLn(e.target.value)} placeholder="Longitude" className="input w-32 max-sm:flex-1" aria-label={`Longitude for ${label}`} />
       <label className="flex items-center gap-1 text-xs text-slate-600">within<input name="radius_m" type="number" min="30" max="5000" defaultValue={radius} className="input w-20" aria-label={`Allowed distance in metres for ${label}`} />m</label>
-      <button type="button" className="btn btn-sm" onClick={here}><LocateFixed className="size-4" aria-hidden />Use my location</button>
+      <button type="button" className="btn btn-sm max-sm:w-full" onClick={here}><LocateFixed className="size-4" aria-hidden />Use my location</button>
       {la && ln && <a className="link text-xs" href={`https://maps.google.com/?q=${la},${ln}`} target="_blank" rel="noreferrer">Open in Maps</a>}
       {msg && <span className="text-xs text-slate-500">{msg}</span>}
     </div>

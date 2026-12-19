@@ -4,7 +4,7 @@ import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { redirect } from "next/navigation";
 import { approvableRequests, canApproveRequests, canDecidePo, canPage, NO_PAGE, getLines, getPoLines, poTotals, requestRef, setting, toolLimit } from "@/lib/queries";
-import { money } from "@/lib/shared";
+import { REQUEST_TYPE, money } from "@/lib/shared";
 import { fmtDateTime } from "@/lib/time";
 import { Empty, Flash, PageHead } from "@/components/ui";
 import ApproveForm from "@/components/ApproveForm";
@@ -38,7 +38,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
                     <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
                       <div>
                         <Link href={`/requests/${r.id}`} className="link font-semibold">{requestRef(r)}</Link>
-                        <span className="ml-2 text-sm text-slate-600">{r.site_name} · {r.type === "tool" ? "Tool/Equipment" : "Material"} · by {r.requester_name} · needed {fmtDateTime(r.required_by)}</span>
+                        <span className="ml-2 text-sm text-slate-600">{r.site_name} · {REQUEST_TYPE[r.type]} · by {r.requester_name} · needed {fmtDateTime(r.required_by)}</span>
                       </div>
                       <span className="text-xs text-slate-500">submitted {fmtDateTime(r.submitted_at)}</span>
                     </div>

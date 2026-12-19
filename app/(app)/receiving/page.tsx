@@ -79,10 +79,10 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
             <h2 className="text-[15px] font-semibold text-slate-900">{rejectedOnly ? "Rejected and damaged goods" : "Goods received"}</h2>
             <p className="text-sm text-slate-500">Last 60 days, newest first. Rejected quantities are flagged in red.</p>
           </div>
-          <div className="inline-flex rounded-lg bg-slate-100 p-1 text-sm font-medium">
+          <nav aria-label="Goods received" className="inline-flex rounded-lg bg-slate-100 p-1 text-sm font-medium">
             <Link href={q({ show: "" })} aria-current={!rejectedOnly ? "page" : undefined} className={`rounded-md px-3 py-1 ${!rejectedOnly ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}`}>All</Link>
             <Link href={q({ show: "rejected" })} aria-current={rejectedOnly ? "page" : undefined} className={`rounded-md px-3 py-1 ${rejectedOnly ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}`}>Rejected only</Link>
-          </div>
+          </nav>
         </div>
         {!log.length ? <div className="p-5"><Empty title={rejectedOnly ? "Nothing rejected" : "Nothing received yet"} /></div> : (
           <div className="overflow-x-auto">

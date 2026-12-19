@@ -5,19 +5,44 @@ import { UNITS, money, qtyFmt } from "@/lib/shared";
 
 type Line = {
   description: string; unit: string; qty: string; est_price: string; location_of_use: string; purpose: string;
-  has_expiry: boolean; shelf_life: string; storage_condition: string; expiry_risk: string;
+  has_expiry: boolean; is_tool: boolean; shelf_life: string; storage_condition: string; expiry_risk: string;
 };
-const blank = (): Line => ({ description: "", unit: "pcs", qty: "", est_price: "", location_of_use: "", purpose: "", has_expiry: false, shelf_life: "", storage_condition: "", expiry_risk: "" });
+const blank = (): Line => ({ description: "", unit: "pcs", qty: "", est_price: "", location_of_use: "", purpose: "", has_expiry: false, is_tool: false, shelf_life: "", storage_condition: "", expiry_risk: "" });
+type Kind = "material" | "tool" | "mixed";
 
 export default function RequestForm(props: {
-  id?: number; sites: { id: number; name: string; code: string; store: string }[]; zones: Record<number, string[]>; items: string[];
+  id?: number; sites: { id: number; name: string; code: string; store: string }[]; zones: Record<number, string[]>; items: { name: string; tool: boolean }[];
   stock: { name: string; unit: string; free: Record<number, number> }[];
   header?: Record<string, any>; lines?: Partial<Line>[];
 }) {
   const h = props.header || {};
   const [site, setSite] = useState<number>(h.site_id || props.sites[0]?.id);
-  const [lines, setLines] = useState<Line[]>(props.lines?.length ? props.lines.map((l) => ({ ...blank(), ...l, qty: String(l.qty ?? ""), est_price: String(l.est_price ?? ""), has_expiry: !!l.has_expiry })) : [blank()]);
+  const [lines, setLines] = useState<Line[]>(props.lines?.length ? props.lines.map((l) => ({ ...blank(), ...l, qty: String(l.qty ?? ""), est_price: String(l.est_price ?? ""), has_expiry: !!l.has_expiry, is_tool: !!l.is_tool })) : [blank()]);
   const set = (i: number, k: keyof Line, v: any) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
+  const [type, setType] = useState<Kind>(h.type || "material");
+  const isTool = (l: Line) => (type === "mixed" ? l.is_tool : type === "tool");
+  /** The kind of a name on the Stock list; undefined when it is not there (or is there as both). */
+  const known = (name: string) => {
+    const hits = props.items.filter((x) => x.name.trim().toLowerCase() === name.trim().toLowerCase());
+    return hits.length === 1 ? hits[0].tool : undefined;
+  };
+  /** Going to Material + Tools keeps what each line was; a name on the Stock list knows its own kind. */
+  const changeType = (next: Kind) => {
+    if (next === "mixed") setLines((ls) => ls.map((l) => ({ ...l, is_tool: known(l.description) ?? isTool(l) })));
+    setType(next);
+  };
+  const describe = (i: number, v: string) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, description: v, is_tool: known(v) ?? l.is_tool } : l)));
+  /** A tool typed on a material request (or the other way round): offer the request type that holds both. */
+  const kindNote = (l: Line) => {
+    const k = known(l.description);
+    if (type === "mixed" || k === undefined || k === isTool(l)) return null;
+    return (
+      <p role="status" className="mt-1 rounded-md bg-sky-50 px-2 py-1 text-xs text-sky-900 ring-1 ring-sky-600/20">
+        {l.description.trim()} is a {k ? "tool" : "material"}, not a {k ? "material" : "tool"}.{" "}
+        <button type="button" className="font-semibold underline" onClick={() => changeType("mixed")}>Change this request to Material + Tools</button>
+      </p>
+    );
+  };
   const total = lines.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.est_price) || 0), 0);
   const zones = props.zones[site] || [];
   const storeOf = (id: number) => props.sites.find((x) => x.id === id)?.store || "store";
@@ -48,7 +73,8 @@ export default function RequestForm(props: {
       {props.id && <input type="hidden" name="id" value={props.id} />}
       <input type="hidden" name="lines_json" value={JSON.stringify(lines)} />
       <datalist id="zones">{zones.map((z) => <option key={z} value={z} />)}</datalist>
-      <datalist id="items">{props.items.map((z) => <option key={z} value={z} />)}</datalist>
+      <datalist id="items-material">{props.items.filter((z) => !z.tool).map((z) => <option key={z.name} value={z.name} />)}</datalist>
+      <datalist id="items-tool">{props.items.filter((z) => z.tool).map((z) => <option key={z.name} value={z.name} />)}</datalist>
 
       <section className="card">
         <h2 className="card-title">Request</h2>
@@ -61,8 +87,8 @@ export default function RequestForm(props: {
           </div>
           <div>
             <label className="label" htmlFor="type">Type *</label>
-            <select id="type" name="type" className="input" defaultValue={h.type || "material"}>
-              <option value="material">Material</option><option value="tool">Tool / Equipment</option>
+            <select id="type" name="type" className="input" value={type} onChange={(e) => changeType(e.target.value as Kind)}>
+              <option value="material">Material</option><option value="tool">Tool / Equipment</option><option value="mixed">Material + Tools</option>
             </select>
           </div>
           <div>
@@ -109,8 +135,19 @@ export default function RequestForm(props: {
               <legend className="px-1 text-xs font-semibold text-slate-500">Line {i + 1}</legend>
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-12">
                 <div className="col-span-2 lg:col-span-4">
-                  <label className="label" htmlFor={`d${i}`}>Item description *</label>
-                  <input id={`d${i}`} list="items" className="input" value={l.description} onChange={(e) => set(i, "description", e.target.value)} />
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+                    <label className="label" htmlFor={`d${i}`}>Item description *</label>
+                    {type === "mixed" && (
+                      <span role="radiogroup" aria-label={`Line ${i + 1} is a`} className="mb-1 inline-flex rounded-md bg-slate-200/70 p-0.5 text-xs font-medium">
+                        {[false, true].map((t) => (
+                          <button key={String(t)} type="button" role="radio" aria-checked={l.is_tool === t} disabled={known(l.description) === !t} onClick={() => set(i, "is_tool", t)}
+                            className={`rounded px-2 py-1 disabled:opacity-40 max-md:min-h-10 max-md:px-4 max-md:text-sm ${l.is_tool === t ? "bg-white text-slate-900 shadow-xs" : "text-slate-600"}`}>{t ? "Tool" : "Material"}</button>
+                        ))}
+                      </span>
+                    )}
+                  </div>
+                  <input id={`d${i}`} list={isTool(l) ? "items-tool" : "items-material"} autoComplete="off" className="input" value={l.description} onChange={(e) => describe(i, e.target.value)} />
+                  {kindNote(l)}
                   {stockNote(l)}
                 </div>
                 <div className="lg:col-span-2">
@@ -158,9 +195,10 @@ export default function RequestForm(props: {
           ))}
         </div>
         <button type="button" className="btn mt-3" onClick={() => setLines((ls) => [...ls, blank()])}>+ Add line</button>
+        {type !== "material" && <p className="mt-2 text-xs text-slate-500">Tools go out on loan: the store sets a return date when issuing and logs them back in. Materials are used up.</p>}
       </section>
 
-      <div className="flex flex-wrap justify-end gap-2">
+      <div className="form-actions flex flex-wrap justify-end gap-2">
         <button className="btn" type="submit" name="intent" value="draft">Save draft</button>
         <button className="btn btn-primary" type="submit" name="intent" value="submit">Save &amp; submit for approval</button>
       </div>

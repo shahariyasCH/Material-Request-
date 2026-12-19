@@ -235,6 +235,10 @@ function migrate(d: DatabaseSync): boolean {
   addCols("mr_request_lines", { to_buy_at: "TEXT", to_buy_reminded_at: "TEXT", overdue_stage: "INTEGER NOT NULL DEFAULT 0" });
   // Tools already alerted under the old one-off alert went to coordinators and approvers: that is stage 2.
   if (!hadStage) d.exec("UPDATE mr_request_lines SET overdue_stage=2 WHERE overdue_alert_sent IS NOT NULL");
+  // Material or tool is decided per line, so one request can hold both. Older lines take the type of their request.
+  const hadLineTool = (d.prepare("PRAGMA table_info(mr_request_lines)").all() as Row[]).some((c) => c.name === "is_tool");
+  addCols("mr_request_lines", { is_tool: "INTEGER NOT NULL DEFAULT 0" });
+  if (!hadLineTool) d.exec("UPDATE mr_request_lines SET is_tool=1 WHERE request_id IN (SELECT id FROM mr_requests WHERE type='tool')");
   addCols("mr_grn_lines", { expiry_alert_sent: "TEXT" });
   d.exec("CREATE TABLE IF NOT EXISTS mr_jobs (key TEXT PRIMARY KEY, ran_at TEXT NOT NULL)");
   // GPS: each site's map location, and where the phone was when goods were received.

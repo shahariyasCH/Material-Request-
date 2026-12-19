@@ -57,15 +57,15 @@ export function canDecidePo(cid: number, w: Who): boolean {
   return !companyHasPurchaseApprover(cid) && has(w, "request_approver");
 }
 
-/** Spec §7: tool/equipment above an AED limit (Settings → Rules) always needs the purchase approver (Mr. Amran),
+/** Spec §7 (only tool lines count on a Material + Tools request): tool/equipment above an AED limit (Settings → Rules) always needs the purchase approver (Mr. Amran),
  *  same as a not-in-stock purchase. 0 = off. */
-export function toolLimit(cid: number, req: { type: string }, lines: { qty: number; est_price: number; status?: string }[]) {
+export function toolLimit(cid: number, req: { type: string }, lines: { qty: number; est_price: number; status?: string; is_tool?: number }[]) {
   const threshold = Number(setting(cid, "tool_approval_threshold", "0")) || 0;
-  const value = lines.filter((l) => l.status !== "rejected").reduce((s, l) => s + Number(l.qty) * Number(l.est_price), 0);
-  return { needs: req.type === "tool" && threshold > 0 && value >= threshold, threshold, value };
+  const value = lines.filter((l) => l.status !== "rejected" && (req.type === "tool" || !!l.is_tool)).reduce((s, l) => s + Number(l.qty) * Number(l.est_price), 0);
+  return { needs: req.type !== "material" && threshold > 0 && value >= threshold, threshold, value };
 }
 /** Who may decide this request's lines: the request approver, or for tool/equipment over the limit the purchase approver. */
-export function mayApproveRequest(cid: number, w: Who, req: { type: string }, lines: { qty: number; est_price: number; status?: string }[]): boolean {
+export function mayApproveRequest(cid: number, w: Who, req: { type: string }, lines: { qty: number; est_price: number; status?: string; is_tool?: number }[]): boolean {
   return toolLimit(cid, req, lines).needs ? canDecidePo(cid, w) : canApproveRequests(w);
 }
 /** Submitted requests with lines waiting for approval that this person may decide, oldest first. */

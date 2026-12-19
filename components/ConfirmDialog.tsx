@@ -59,7 +59,7 @@ export default function ConfirmDialog() {
     <AlertDialog.Root open={!!p} onOpenChange={(o) => !o && setP(null)}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="anim-overlay fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px]" />
-        <AlertDialog.Content className="anim-content fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white p-6 shadow-pop ring-1 ring-slate-900/10 focus:outline-none">
+        <AlertDialog.Content className="anim-content fixed top-1/2 left-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:p-6 shadow-pop ring-1 ring-slate-900/10 focus:outline-none">
           <div className="flex gap-4">
             <div className={`flex size-10 shrink-0 items-center justify-center rounded-full ${danger ? "bg-rose-50 text-rose-600" : "bg-indigo-50 text-indigo-600"}`}>
               {danger ? <AlertTriangle className="size-5" aria-hidden /> : <HelpCircle className="size-5" aria-hidden />}
@@ -75,7 +75,7 @@ export default function ConfirmDialog() {
               )}
             </div>
           </div>
-          <div className="mt-6 flex justify-end gap-2">
+          <div className="mt-6 flex justify-end gap-2 max-sm:[&_.btn]:flex-1">
             <AlertDialog.Cancel asChild><button type="button" className="btn">Go back</button></AlertDialog.Cancel>
             <button type="button" className={`btn ${danger ? "btn-danger" : "btn-primary"}`} onClick={confirm} disabled={p?.reason === "required" && !reason.trim()}>{p?.ok}</button>
           </div>

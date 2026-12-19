@@ -6,7 +6,8 @@ export function requestFormData(cid: number) {
   const siteList = sites(cid);
   const zones: Record<number, string[]> = {};
   for (const z of all<any>("SELECT z.site_id, z.name FROM mr_zones z JOIN mr_sites s ON s.id=z.site_id WHERE s.company_id=? ORDER BY z.name", cid)) (zones[z.site_id] ||= []).push(z.name);
-  const items = all<any>("SELECT DISTINCT name FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", cid).map((r) => r.name);
+  // Name and kind, so the form offers materials on a material line and tools on a tool line
+  const items = all<any>("SELECT DISTINCT name, is_tool FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", cid).map((r) => ({ name: r.name as string, tool: !!r.is_tool }));
   // Live stock check while typing: free stock (balance minus what other open lines are holding) per item per store
   const stock: { name: string; unit: string; free: Record<number, number> }[] = [];
   const held = all<any>(

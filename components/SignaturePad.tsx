@@ -24,8 +24,8 @@ export default function SignaturePad({ name, label }: { name: string; label: str
   return (
     <div>
       <div className="flex items-center justify-between"><span className="label mb-0">{label}</span>
-        <button type="button" className="text-xs font-medium text-slate-500 hover:text-slate-800" onClick={clear}>Clear</button></div>
-      <canvas ref={canvas} aria-label={label} className="mt-1 h-28 w-full touch-none rounded-lg bg-white ring-1 ring-slate-300"
+        <button type="button" className="tap text-sm font-medium text-slate-600 hover:text-slate-800" onClick={clear}>Clear</button></div>
+      <canvas ref={canvas} aria-label={label} className="mt-1 h-44 w-full sm:h-28 touch-none rounded-lg bg-white ring-1 ring-slate-300"
         onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={up} />
       <input type="hidden" name={name} value={data} />
       <p className="hint">{data ? "Signed." : "Sign with a finger on the phone, or the mouse. Optional."}</p>

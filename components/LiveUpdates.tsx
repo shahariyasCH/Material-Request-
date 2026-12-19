@@ -65,10 +65,10 @@ export default function LiveUpdates({ version }: { version: string }) {
 
   if (!waiting) return null;
   return (
-    <div role="status" className="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-md items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-xl print:hidden">
+    <div role="status" className="fixed inset-x-4 bottom-[calc(var(--tabbar)+1rem)] z-50 mx-auto flex max-w-md items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-xl print:hidden">
       <span className="flex-1">Something changed while you were typing. Save your form first, or update now.</span>
-      <button type="button" className="flex items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 font-medium text-slate-900" onClick={refresh}><RefreshCw className="size-4" aria-hidden />Update</button>
-      <button type="button" aria-label="Dismiss" onClick={() => { dismissed.current = latest.current; setWaiting(false); }}><X className="size-4" aria-hidden /></button>
+      <button type="button" className="flex items-center gap-1.5 rounded-lg bg-white px-3 py-2.5 font-medium text-slate-900" onClick={refresh}><RefreshCw className="size-4" aria-hidden />Update</button>
+      <button type="button" className="tap" aria-label="Dismiss" onClick={() => { dismissed.current = latest.current; setWaiting(false); }}><X className="size-4" aria-hidden /></button>
     </div>
   );
 }

@@ -44,15 +44,22 @@ function siteOf(ctx: Ctx, siteId: number) {
 }
 
 /** When a line is saved, try to match it to an existing stock item by description and unit. */
-function matchItem(cid: number, description: string, unit: string): number | null {
-  return val<number>("SELECT id FROM mr_items WHERE company_id=? AND hidden=0 AND lower(trim(name))=lower(trim(?)) AND unit=? ORDER BY id LIMIT 1", cid, description, unit) ?? null;
+function matchItem(cid: number, description: string, unit: string, tool = 0): number | null {
+  return val<number>("SELECT id FROM mr_items WHERE company_id=? AND hidden=0 AND lower(trim(name))=lower(trim(?)) AND unit=? ORDER BY is_tool=? DESC, id LIMIT 1", cid, description, unit, tool) ?? null;
 }
+
+/** Is this a tool? A name on the Stock list decides for itself (cement is never a loan); anything else is what the requester chose. */
+function toolKind(cid: number, description: string, chosen: number): number {
+  const kinds = all<any>("SELECT DISTINCT is_tool FROM mr_items WHERE company_id=? AND hidden=0 AND lower(trim(name))=lower(trim(?))", cid, description);
+  return kinds.length === 1 ? Number(kinds[0].is_tool) : chosen;
+}
+const typeOf = (kinds: number[]) => (kinds.every((k) => k) ? "tool" : kinds.some((k) => k) ? "mixed" : "material");
 
 function ensureItem(ctx: Ctx, line: any): number {
   if (line.item_id) return line.item_id;
-  let id = matchItem(ctx.cid, line.description, line.unit);
+  let id = matchItem(ctx.cid, line.description, line.unit, line.is_tool);
   if (!id) {
-    const tool = line.req_type === "tool" || one<any>("SELECT 1 x FROM mr_requests WHERE id=? AND type='tool'", line.request_id ?? 0) ? 1 : 0;
+    const tool = line.is_tool ? 1 : 0;
     id = run("INSERT INTO mr_items (company_id, name, unit, created_at, is_tool) VALUES (?,?,?,?,?)", ctx.cid, line.description, line.unit, now(), tool).id;
     log(ctx, "stock", id, line.description, "Stock item created", { note: `From ${line.req_number || "request"} line${tool ? " · tool/equipment" : ""}` });
   }
@@ -112,12 +119,14 @@ export type HeaderIn = {
 export type LineIn = {
   description: unknown; unit: unknown; qty: unknown; est_price: unknown; location_of_use?: unknown; purpose?: unknown;
   has_expiry?: unknown; shelf_life?: unknown; storage_condition?: unknown; expiry_risk?: unknown;
+  /** Only read on a Material + Tools request. */
+  is_tool?: unknown;
 };
 
 function cleanHeader(ctx: Ctx, h: HeaderIn) {
   const site = siteOf(ctx, n(h.site_id));
   if (!site.active) fail("That project/store is not active.");
-  const type = s(h.type) === "tool" ? "tool" : "material";
+  const type = ["tool", "mixed"].includes(s(h.type)) ? s(h.type) : "material";
   const required_by = s(h.required_by).replace("T", " ");
   if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(required_by)) fail("Required by (date and time) is required.");
   return {
@@ -127,6 +136,8 @@ function cleanHeader(ctx: Ctx, h: HeaderIn) {
     storage_location: s(h.storage_location),
   };
 }
+
+const yes = (v: unknown) => (["1", "true", "on", "yes"].includes(s(v)) ? 1 : 0);
 
 function cleanLine(l: LineIn, i: number) {
   const description = s(l.description);
@@ -138,9 +149,9 @@ function cleanLine(l: LineIn, i: number) {
   if (!UNITS.includes(unit)) fail(`${at}: choose a unit.`);
   if (!(qty > 0)) fail(`${at}: quantity must be above 0.`);
   if (!(est > 0)) fail(`${at}: estimated unit price (AED) must be above 0.`);
-  const has_expiry = ["1", "true", "on", "yes"].includes(s(l.has_expiry)) ? 1 : 0;
+  const has_expiry = yes(l.has_expiry);
   return {
-    description, unit, qty, est_price: est, location_of_use: s(l.location_of_use), purpose: s(l.purpose), has_expiry,
+    description, unit, qty, est_price: est, location_of_use: s(l.location_of_use), purpose: s(l.purpose), has_expiry, is_tool: yes(l.is_tool),
     shelf_life: has_expiry ? s(l.shelf_life) : "", storage_condition: has_expiry ? s(l.storage_condition) : "", expiry_risk: has_expiry ? s(l.expiry_risk) : "",
   };
 }
@@ -148,10 +159,10 @@ function cleanLine(l: LineIn, i: number) {
 function insertLines(ctx: Ctx, requestId: number, lines: ReturnType<typeof cleanLine>[]) {
   lines.forEach((l, i) =>
     run(
-      `INSERT INTO mr_request_lines (request_id, line_no, description, unit, qty, est_price, location_of_use, purpose, has_expiry, shelf_life, storage_condition, expiry_risk, item_id, status)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, 'draft')`,
+      `INSERT INTO mr_request_lines (request_id, line_no, description, unit, qty, est_price, location_of_use, purpose, has_expiry, shelf_life, storage_condition, expiry_risk, item_id, is_tool, status)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'draft')`,
       requestId, i + 1, l.description, l.unit, l.qty, l.est_price, l.location_of_use, l.purpose, l.has_expiry, l.shelf_life, l.storage_condition, l.expiry_risk,
-      matchItem(ctx.cid, l.description, l.unit),
+      matchItem(ctx.cid, l.description, l.unit, l.is_tool), l.is_tool,
     ),
   );
 }
@@ -159,7 +170,9 @@ function insertLines(ctx: Ctx, requestId: number, lines: ReturnType<typeof clean
 /** Save a draft (new when id is null). Only the person who raised it, or a manager, can edit it. */
 export function saveDraft(ctx: Ctx, id: number | null, header: HeaderIn, linesIn: LineIn[]): Result {
   const h = cleanHeader(ctx, header);
-  const lines = linesIn.filter((l) => s(l.description) || s(l.qty) || s(l.est_price)).map(cleanLine);
+  const lines = linesIn.filter((l) => s(l.description) || s(l.qty) || s(l.est_price)).map(cleanLine)
+    .map((l) => ({ ...l, is_tool: toolKind(ctx.cid, l.description, h.type === "mixed" ? l.is_tool : h.type === "tool" ? 1 : 0) }));
+  if (lines.length) h.type = typeOf(lines.map((l) => l.is_tool)); // what is really on it
   return tx(() => {
     if (id) {
       const req = getRequest(id, ctx.cid) || fail("Request not found.");
@@ -287,10 +300,12 @@ export function amendLine(ctx: Ctx, lineId: number, changes: { description?: unk
       next.description, next.unit, next.qty, next.est_price, next.location_of_use, next.purpose, lineId,
     );
     if (backToApproval) {
+      const kind = changed.includes("description") ? toolKind(ctx.cid, next.description, l.is_tool) : l.is_tool;
       run(
         `UPDATE mr_request_lines SET status='pending_approval', approved_qty=NULL, approved_by=NULL, approved_at=NULL, stock_qty=NULL,
-         stock_checked_by=NULL, stock_checked_at=NULL, item_id=? WHERE id=?`, matchItem(ctx.cid, next.description, next.unit), lineId,
+         stock_checked_by=NULL, stock_checked_at=NULL, item_id=?, is_tool=? WHERE id=?`, matchItem(ctx.cid, next.description, next.unit, kind), kind, lineId,
       );
+      if (kind !== l.is_tool) run("UPDATE mr_requests SET type=? WHERE id=?", typeOf(getLines(l.request_id).map((x) => x.is_tool)), l.request_id);
       log(ctx, "request", l.request_id, l.req_number, `Line ${l.line_no} sent back for approval`, { note: "Quantity, item or unit changed: approval and stock check cleared" });
     }
     return { requestId: l.request_id as number, backToApproval };
@@ -354,10 +369,11 @@ export function stockCheck(ctx: Ctx, lineId: number, input: { item_id?: unknown;
     let itemId: number | null = l.item_id;
     const newName = s(input.new_item_name);
     if (newName) {
-      itemId = run("INSERT INTO mr_items (company_id, name, unit, reorder_level, created_at, is_tool) VALUES (?,?,?,?,?,?)", ctx.cid, newName, l.unit, Math.max(0, n(input.new_item_reorder) || 0), now(), l.req_type === "tool" ? 1 : 0).id;
+      itemId = run("INSERT INTO mr_items (company_id, name, unit, reorder_level, created_at, is_tool) VALUES (?,?,?,?,?,?)", ctx.cid, newName, l.unit, Math.max(0, n(input.new_item_reorder) || 0), now(), l.is_tool).id;
       log(ctx, "stock", itemId, newName, "Stock item created", { note: `From ${l.req_number} line ${l.line_no}` });
     } else if (s(input.item_id)) {
       const item = one<any>("SELECT * FROM mr_items WHERE id=? AND company_id=? AND hidden=0", n(input.item_id), ctx.cid) || fail("Choose a stock item of this company.");
+      if (item.id !== l.item_id && !!item.is_tool !== !!l.is_tool) fail(`${item.name} is a ${item.is_tool ? "tool" : "material"}, but line ${l.line_no} asks for a ${l.is_tool ? "tool" : "material"}. Amend the line to the right item first.`);
       itemId = item.id;
     }
     if (itemId !== l.item_id) run("UPDATE mr_request_lines SET item_id=? WHERE id=?", itemId, lineId);
@@ -388,10 +404,10 @@ export function stockCheck(ctx: Ctx, lineId: number, input: { item_id?: unknown;
       const lineNo = Number(val("SELECT MAX(line_no) FROM mr_request_lines WHERE request_id=?", l.request_id)) + 1;
       run(
         `INSERT INTO mr_request_lines (request_id, line_no, description, unit, qty, est_price, location_of_use, purpose, has_expiry, shelf_life, storage_condition, expiry_risk,
-          item_id, status, approved_qty, approved_by, approved_at, stock_checked_by, stock_checked_at, parent_line_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, 'to_buy', ?,?,?,?,?,?)`,
+          item_id, is_tool, status, approved_qty, approved_by, approved_at, stock_checked_by, stock_checked_at, parent_line_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'to_buy', ?,?,?,?,?,?)`,
         l.request_id, lineNo, l.description, l.unit, rest, l.est_price, l.location_of_use, l.purpose, l.has_expiry, l.shelf_life, l.storage_condition, l.expiry_risk,
-        itemId, rest, l.approved_by, l.approved_at, ...stamp, lineId,
+        itemId, l.is_tool, rest, l.approved_by, l.approved_at, ...stamp, lineId,
       );
       buying = true;
       msg = `Split: ${qtyFmt(free)} ${l.unit} in stock, ${qtyFmt(rest)} ${l.unit} to buy (new line ${lineNo})`;
@@ -737,7 +753,7 @@ export function issueGin(ctx: Ctx, input: GinIn): Result {
       if (!(qty > 0)) fail("Nothing to issue on this line.");
       const bal = balance(l.item_id, from.id);
       if (bal < qty - 1e-9) fail(`${from.store_name} holds only ${qtyFmt(bal)} ${l.unit} of ${l.description}; line ${l.line_no} needs ${qtyFmt(qty)}.`);
-      const isTool = l.req_type === "tool";
+      const isTool = !!l.is_tool;
       const due = s(li.expected_return);
       if (isTool) {
         if (!due) fail("A tool needs an expected return date.");

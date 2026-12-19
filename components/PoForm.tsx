@@ -65,14 +65,14 @@ export default function PoForm(props: {
       <section className="card overflow-x-auto">
         <h2 className="card-title">Lines “Approved – to buy”</h2>
         {!props.candidates.length ? <p className="text-sm text-slate-500">Nothing at this site is waiting to be bought. You can still buy items directly below.</p> : (
-          <table className="tbl">
+          <table className="tbl tbl-stack">
             <thead><tr><th></th><th>Request</th><th>Item</th><th>Approved</th><th>PO qty</th><th>Unit price (AED)</th><th className="text-right">Amount</th></tr></thead>
             <tbody>
               {props.candidates.map((c) => {
                 const s = sel[c.id];
                 return (
                   <tr key={c.id} className={s.on ? "bg-indigo-50/50" : ""}>
-                    <td><input type="checkbox" aria-label={`Add ${c.description}`} checked={s.on} onChange={(e) => upd(c.id, "on", e.target.checked)} /></td>
+                    <td><label className="flex items-center gap-2"><input type="checkbox" aria-label={`Add ${c.description}`} checked={s.on} onChange={(e) => upd(c.id, "on", e.target.checked)} /><span className="font-medium md:hidden">Add to this PO</span></label></td>
                     <td className="whitespace-nowrap">{c.req_number} · L{c.line_no}</td>
                     <td>{c.description}<div className="text-xs text-slate-500">est. AED {money(c.est_price)}</div></td>
                     <td className="whitespace-nowrap">{qtyFmt(c.approved_qty)} {c.unit}</td>
@@ -117,7 +117,7 @@ export default function PoForm(props: {
                 <div className="label sm:hidden">Amount</div>
                 <span className="tabular-nums font-medium text-slate-900">{money((Number(d.qty) || 0) * (Number(d.unit_price) || 0))}</span>
               </div>
-              <div className="flex items-center justify-between gap-3 sm:pb-1">
+              <div className="col-span-2 flex items-center justify-between gap-3 sm:col-span-1 sm:pb-1">
                 <label className="flex items-center gap-1.5 text-xs text-slate-600"><input type="checkbox" checked={d.has_expiry} onChange={(e) => updDirect(i, { has_expiry: e.target.checked })} />Shelf life</label>
                 <button type="button" className="btn btn-sm btn-danger-ghost" aria-label={`Remove direct line ${i + 1}`} onClick={() => setDirect((x) => x.filter((_, j) => j !== i))}><Trash2 className="size-4" aria-hidden /></button>
               </div>
@@ -177,7 +177,7 @@ export default function PoForm(props: {
           <div className="sm:col-span-2"><label className="label" htmlFor="notes">Notes</label><input id="notes" name="notes" className="input" defaultValue={props.header.notes || ""} /></div>
         </div>
       </section>
-      <div className="flex flex-wrap justify-end gap-2">
+      <div className="form-actions flex flex-wrap justify-end gap-2">
         {(!props.id || props.header.status === "draft") && (
           <button className="btn" type="submit" name="draft" value="1" disabled={!lines.length}>Save as draft</button>
         )}

@@ -19,7 +19,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
   ) : (
     <form action={setUserPagesAction} className="space-y-2">
       <input type="hidden" name="id" value={u.id} />
-      <div className="grid grid-cols-1 gap-x-6 gap-y-2 min-[420px]:grid-cols-2">
+      <div className="grid grid-cols-2 gap-x-4 gap-y-1 sm:gap-x-6 sm:gap-y-2">
         <label className="flex items-center gap-2 text-sm text-slate-400" title="Everyone can raise requests and see their own">
           <input type="checkbox" checked disabled className="size-4" /> My Requests
         </label>
@@ -80,7 +80,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
         ))}
       </ul>
       <section className="card-flush hidden overflow-x-auto md:block">
-        <table className="tbl [&_td]:align-middle">
+        <table className="tbl tbl-stack [&_td]:align-middle">
           <thead><tr><th>Name</th><th>Roles</th><th>Page access</th><th>Reset password</th><th><span className="sr-only">Active</span></th></tr></thead>
           <tbody>
             {users.map((u) => (

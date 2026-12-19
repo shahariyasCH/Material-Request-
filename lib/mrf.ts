@@ -72,7 +72,7 @@ export function mrfHtml(requestId: number, cid: number, opts: { onlyStatuses?: s
     if (l.approved_qty != null && Number(l.approved_qty) !== Number(l.qty)) return `${asked}<div style="color:${MUTED};font-size:11px">approved ${qtyFmt(l.approved_qty)}</div>`;
     return asked;
   };
-  const material = (l: any) => `${esc(l.description)}${l.item_name && l.item_name !== l.description ? `<div style="color:${MUTED};font-size:11px">Stock item: ${esc(l.item_name)}</div>` : ""}`;
+  const material = (l: any) => `${esc(l.description)}${req.type === "mixed" && l.is_tool ? ` <b style="font-size:11px">(tool, on loan)</b>` : ""}${l.item_name && l.item_name !== l.description ? `<div style="color:${MUTED};font-size:11px">Stock item: ${esc(l.item_name)}</div>` : ""}`;
 
   return `<div style="font-family:${FONT};color:${INK};max-width:1100px;background:#fff">
   <div style="width:56px;height:4px;background:${ACCENT};margin-bottom:14px"></div>

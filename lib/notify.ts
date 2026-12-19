@@ -6,14 +6,14 @@ import { APP_URL, button, createLink, esc, layout, replaceLinks, sendToMany, tab
 import { lpoHtml } from "./lpo";
 import { mrfFooter, mrfHtml } from "./mrf";
 import { getLines, getPo, getRequest, requestRef, setting, toolLimit, usersWithRole, userById, companyHasPurchaseApprover } from "./queries";
-import { LINE_STATUS, money, qtyFmt } from "./shared";
+import { REQUEST_TYPE, LINE_STATUS, money, qtyFmt } from "./shared";
 import { run } from "./db";
 import { fmtDateTime, now } from "./time";
 
 /** Short summary (used where the full form is not needed). */
 function requestSummary(req: any, lines: any[], onlyStatuses?: string[]): string {
   const shown = onlyStatuses ? lines.filter((l) => onlyStatuses.includes(l.status)) : lines;
-  return `<p style="margin:0 0 8px"><b>${esc(requestRef(req))}</b> · ${esc(req.site_name)} · ${req.type === "tool" ? "Tool/Equipment" : "Material"}<br>
+  return `<p style="margin:0 0 8px"><b>${esc(requestRef(req))}</b> · ${esc(req.site_name)} · ${REQUEST_TYPE[req.type]}<br>
     Raised by ${esc(req.requester_name)} · required by ${esc(fmtDateTime(req.required_by))}</p>
     ${table(
       ["#", "Item", "Qty", "Unit", "Use / purpose", "Status"],

@@ -83,7 +83,7 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
   const keep: [string, string][] = tools ? [["tab", "tools"]] : [];
   const low = rows.filter((r) => r.low).length;
   const overdue = out.filter((o) => o.expected_return && o.expected_return < now);
-  const tabCls = (on: boolean) => `-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 pb-3 text-sm font-medium transition ${on ? "border-indigo-600 text-slate-900" : "border-transparent text-slate-500 hover:text-slate-800"}`;
+  const tabCls = (on: boolean) => `-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 pb-3 text-sm font-medium transition max-md:min-h-11 ${on ? "border-indigo-600 text-slate-900" : "border-transparent text-slate-500 hover:text-slate-800"}`;
   const count = (n: number, on: boolean) => <span className={`rounded-full px-2 py-px text-xs font-semibold ${on ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>{n}</span>;
 
   return (

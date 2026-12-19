@@ -24,6 +24,9 @@ export const REQUEST_STATUS: Record<string, string> = {
   closed: "Closed",
 };
 
+/** What a request asks for. Each line says for itself whether it is a tool (is_tool): tools go out on loan, materials are used up. */
+export const REQUEST_TYPE: Record<string, string> = { material: "Material", tool: "Tool/Equipment", mixed: "Material + Tools" };
+
 export const PO_STATUS: Record<string, string> = {
   draft: "Draft",
   pending_approval: "Waiting for purchase approval",

@@ -682,6 +682,44 @@ async function main() {
     mr.approve(test(), mat, [{ line_id: line(mat, 1).id, action: "approve" }]); // materials are not affected by the tool limit
     mr.saveSettings(test(), { tool_approval_threshold: "0" });
   });
+  await step("one request with materials and tools: each line follows its own rules, start to finish", () => {
+    const poker = mr.createItem(store(), { name: "Poker vibrator", unit: "pcs", is_tool: "1" }).id!;
+    mr.stockMove(store(), { item_id: poker, site_id: JVC, kind: "opening", qty: 1, reason: "New tool" });
+    const V = { description: "Poker vibrator", unit: "pcs", qty: 1, est_price: 900 }, C = { description: "Cement OPC 50kg", unit: "bag", qty: 1, est_price: 18 };
+    const type = (id: number) => q.getRequest(id, madar).type;
+    const draft = (t: string, ls: any[]) => mr.saveDraft(eng(), null, header({ type: t }), ls).id!;
+    assert.equal(type(draft("material", [C, V])), "mixed", "a tool on a material request makes it Material + Tools");
+    assert.equal(type(draft("mixed", [{ ...C, is_tool: true }])), "material", "the Stock list knows cement is a material");
+    const r = draft("mixed", [C, V, { description: "Laser measure", unit: "pcs", qty: 1, est_price: 300, is_tool: true }, { description: "Tile spacers", unit: "box", qty: 1, est_price: 10 }]);
+    assert.equal(type(r), "mixed");
+    assert.deepEqual(q.getLines(r).map((l: any) => l.is_tool), [0, 1, 1, 0]);
+    // Only the tools count for the tool limit
+    mr.saveSettings(test(), { tool_approval_threshold: "1201" });
+    assert.deepEqual([q.toolLimit(madar, q.getRequest(r, madar), q.getLines(r)).value, q.toolLimit(madar, q.getRequest(r, madar), q.getLines(r)).needs], [1200, false]);
+    mr.saveSettings(test(), { tool_approval_threshold: "1200" });
+    assert.ok(q.toolLimit(madar, q.getRequest(r, madar), q.getLines(r)).needs);
+    mr.saveSettings(test(), { tool_approval_threshold: "0" });
+    mr.submitRequest(eng(), r);
+    mr.approve(test(), r, q.getLines(r).map((l: any) => ({ line_id: l.id, action: "approve" as const })));
+    refuses(() => mr.stockCheck(store(), line(r, 1).id, { item_id: item("Poker vibrator"), result: "auto" }), /is a tool, but line 1 asks for a material/);
+    for (const no of [1, 2]) mr.stockCheck(store(), line(r, no).id, { result: "auto" });
+    mr.stockCheck(store(), line(r, 3).id, { new_item_name: "Laser measure", result: "buy" });
+    mr.stockCheck(store(), line(r, 4).id, { new_item_name: "Tile spacers", result: "buy" });
+    assert.deepEqual(["Laser measure", "Tile spacers"].map((n) => Number(val("SELECT is_tool FROM mr_items WHERE id=?", item(n)))), [1, 0], "new items go to the right Stock tab");
+    const both = (ret?: string) => mr.issueGin(store(), { request_id: r, location: "Roof", lines: [{ line_id: line(r, 1).id }, { line_id: line(r, 2).id, expected_return: ret }] });
+    refuses(() => both(), /expected return date/);
+    both(daysFromToday(2));
+    assert.deepEqual([line(r, 1).status, line(r, 2).status], ["issued", "tools_out"], "material used up, tool on loan, one GIN");
+    assert.equal(line(r, 1).expected_return, null);
+    mr.returnTool(store(), line(r, 2).id, { condition: "Good" });
+    assert.equal(line(r, 2).status, "returned");
+    // Amending the last tool into a material makes it a material request
+    const a = draft("mixed", [C, V]);
+    mr.submitRequest(eng(), a);
+    mr.amendLine(eng(), line(a, 2).id, { description: "Plywood 18mm", unit: "sheet" }, "wrong item");
+    assert.deepEqual([line(a, 2).is_tool, type(a)], [0, "material"]);
+    mr.cancelRequest(eng(), a, "test done");
+  });
   await step("suppliers: master record with trade licence and categories; edits kept; price history, last quote and delivery", () => {
     refuses(() => mr.saveSupplier(eng(), null, { name: "X" }), /cannot change suppliers/);
     refuses(() => mr.saveSupplier(coord(), null, { name: "" }), /name is required/);

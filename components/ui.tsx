@@ -27,7 +27,7 @@ export function toneOf(status: string): keyof typeof TONES {
 export function Badge({ status, kind = "request" }: { status: string; kind?: "request" | "line" | "po" }) {
   const label = (kind === "po" ? PO_STATUS : kind === "line" ? LINE_STATUS : REQUEST_STATUS)[status] || status;
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ring-1 ring-inset ${TONES[toneOf(status)]}`}>
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ring-1 ring-inset max-md:whitespace-normal ${TONES[toneOf(status)]}`}>
       <span className="size-1.5 rounded-full bg-[var(--dot)]" aria-hidden />
       {label}
     </span>
@@ -49,13 +49,13 @@ export function Flash({ sp }: { sp: { ok?: string; err?: string } }) {
 
 export function PageHead({ title, sub, eyebrow, children }: { title: React.ReactNode; sub?: React.ReactNode; eyebrow?: React.ReactNode; children?: React.ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-4 sm:mb-6">
       <div className="min-w-0">
         {eyebrow && <div className="mb-1 text-[13px] font-medium text-slate-500">{eyebrow}</div>}
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{title}</h1>
+        <h1 className="text-[22px] leading-tight sm:text-2xl font-semibold tracking-tight text-slate-900">{title}</h1>
         {sub && <div className="mt-1 text-sm text-slate-500">{sub}</div>}
       </div>
-      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+      {children && <div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&_.btn]:w-full max-sm:[&>*:last-child:nth-child(odd)]:col-span-2">{children}</div>}
     </div>
   );
 }
@@ -63,13 +63,13 @@ export function PageHead({ title, sub, eyebrow, children }: { title: React.React
 /** Stat tile: label (sentence case), value (semibold, tabular), optional note. Warn adds an icon + text cue, not colour alone. */
 export function Tile({ label, value, href, warn, note }: { label: string; value: React.ReactNode; href?: string; warn?: boolean; note?: string }) {
   const inner = (
-    <div className="card h-full p-4 transition-shadow hover:shadow-md">
-      <div className="flex items-center justify-between gap-2">
+    <div className="card h-full p-4 transition-shadow max-sm:p-3.5 hover:shadow-md">
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
         <div className="text-[13px] font-medium text-slate-500">{label}</div>
         {warn && <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700"><AlertCircle className="size-3.5" aria-hidden />Needs attention</span>}
       </div>
-      <div className="mt-2 text-[28px] leading-none font-semibold tracking-tight text-slate-900 tabular-nums">{value}</div>
-      {note && <div className="mt-2 text-xs text-slate-500">{note}</div>}
+      <div className="mt-2 text-[28px] leading-none max-sm:text-[22px] font-semibold tracking-tight text-slate-900 tabular-nums">{value}</div>
+      {note && <div className="mt-2 text-xs text-slate-500 max-sm:mt-1.5">{note}</div>}
     </div>
   );
   return href ? <Link href={href} className="block rounded-xl focus-visible:outline-2 focus-visible:outline-indigo-600">{inner}</Link> : inner;
@@ -156,8 +156,8 @@ export function ReportScope({ parts, back, all }: { parts: string[]; back?: stri
   return (
     <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-indigo-50 px-4 py-3 text-sm ring-1 ring-indigo-200">
       <span className="mr-auto text-slate-700">From the report: <b className="font-medium text-slate-900">{parts.filter(Boolean).join(" · ")}</b></span>
-      <Link className="link" href={`/reports${back ? `?${back}` : ""}`}>← Back to report</Link>
-      <Link className="link" href={all}>Clear filter</Link>
+      <Link className="link py-2" href={`/reports${back ? `?${back}` : ""}`}>← Back to report</Link>
+      <Link className="link py-2" href={all}>Clear filter</Link>
     </div>
   );
 }

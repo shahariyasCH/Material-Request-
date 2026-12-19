@@ -62,7 +62,7 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
             </tbody>
           </table>
         </section>
-        <div className="flex justify-end"><button className="btn btn-primary" type="submit">Save GRN</button></div>
+        <div className="form-actions flex justify-end"><button className="btn btn-primary" type="submit">Save GRN</button></div>
       </form>
     </div>
   );

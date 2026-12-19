@@ -427,6 +427,137 @@ async function main() {
       await test.getByText(/all history/).waitFor();
       assert.equal(await test.getByLabel("From date").inputValue(), "");
     });
+    await step("request form offers materials or tools by type, and both on Material + Tools", async () => {
+      await eng.goto(`${BASE}/requests/new`);
+      const offered = async (i: number) => eng.locator(`#d${i}`).evaluate((el) => [...(el as HTMLInputElement).list!.options].map((o) => o.value));
+      const mat = await offered(0);
+      assert.ok(mat.includes("Cement OPC 50kg") && !mat.includes("Concrete vibrator"), "material: no tools");
+      await eng.getByLabel("Type *").selectOption("tool");
+      const tools = await offered(0);
+      assert.ok(tools.includes("Concrete vibrator") && !tools.includes("Cement OPC 50kg"), "tool: no materials");
+      await eng.getByLabel("Type *").selectOption("material");
+      await eng.locator("#d0").fill("Concrete vibrator");
+      await eng.getByText("Concrete vibrator is a tool, not a material.").waitFor();
+      await eng.getByRole("button", { name: "Change this request to Material + Tools" }).click();
+      assert.equal(await eng.getByLabel("Type *").inputValue(), "mixed");
+      assert.equal(await eng.getByRole("radiogroup", { name: "Line 1 is a" }).getByRole("radio", { name: "Tool" }).getAttribute("aria-checked"), "true");
+      await eng.locator("#q0").fill("1"); await eng.locator("#p0").fill("900");
+      await eng.getByRole("button", { name: "+ Add line" }).click();
+      assert.ok(!(await offered(1)).includes("Concrete vibrator"));
+      await eng.getByRole("radiogroup", { name: "Line 2 is a" }).getByRole("radio", { name: "Tool" }).click();
+      assert.ok((await offered(1)).includes("Concrete vibrator"), "the line's own switch changes its list");
+      await eng.locator("#d1").fill("Cement OPC 50kg"); // a known material switches itself back
+      assert.ok((await offered(1)).includes("Cement OPC 50kg"));
+      await eng.locator("#u1").selectOption("bag"); await eng.locator("#q1").fill("2"); await eng.locator("#p1").fill("18");
+      await eng.getByLabel("Required by (date and time) *").fill(`${dubai(3)}T09:30`);
+      await eng.getByRole("button", { name: "Save draft" }).click();
+      await eng.waitForURL(/\/requests\/\d+\?ok=/);
+      await eng.getByText(/Material \+ Tools/).first().waitFor();
+      await eng.getByRole("link", { name: "Edit draft" }).click();
+      await eng.getByRole("radiogroup", { name: "Line 1 is a" }).getByRole("radio", { name: "Tool", checked: true }).waitFor();
+      await eng.getByRole("radiogroup", { name: "Line 2 is a" }).getByRole("radio", { name: "Material", checked: true }).waitFor();
+    });
+    await step("phone (360px): every page fits, nothing scrolls sideways, everything tappable is finger-size", async () => {
+      const ctx = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, storageState: await test.context().storageState() });
+      await ctx.addInitScript("window.__name = (f) => f"); // tsx wraps named functions with this helper
+      const p = await ctx.newPage();
+      p.on("pageerror", (e) => pageErrors.push(`phone: ${e.message}`));
+      await p.goto(`${BASE}/suppliers`);
+      const supplier = await p.locator('main a[href^="/suppliers/"]').first().getAttribute("href");
+      const paths = ["/requests", "/requests/new", new URL(reqUrl).pathname, "/approvals", "/pos", "/pos/new", new URL(poUrl).pathname, "/receiving", "/suppliers", supplier!, "/stock", "/stock?tab=tools", "/reports", "/settings", "/users", "/outbox"];
+      const problems: string[] = [];
+      const measure = (where: string) => p.evaluate((where) => {
+        const out: string[] = [];
+        const vw = document.documentElement.clientWidth;
+        if (document.documentElement.scrollWidth > vw + 1) out.push(`${where}: the page scrolls sideways (${document.documentElement.scrollWidth}px)`);
+        const name = (el: Element) => `<${el.tagName.toLowerCase()}> "${(el.getAttribute("aria-label") || el.textContent || (el as HTMLInputElement).name || "").trim().slice(0, 40)}"`;
+        const scroller = (el: Element | null): boolean => !!el && el !== document.body && ((/auto|scroll/.test(getComputedStyle(el).overflowX) && (el.matches("[role=group],[role=tablist],.mr-scroll"))) || scroller(el.parentElement));
+        for (const el of document.querySelectorAll("main *, .tabbar *")) {
+          const r = el.getBoundingClientRect();
+          if (!r.width || !r.height || getComputedStyle(el).visibility === "hidden" || el.closest(".sr-only,datalist,option,svg")) continue;
+          if ((r.right > vw + 1 || r.left < -1) && !scroller(el)) out.push(`${where}: ${name(el)} is cut off (${Math.round(r.left)}–${Math.round(r.right)})`);
+          const control = el.matches("nav a, button, select, summary, .btn, .input, [role=radio], [role=tab]");
+          if (control && !el.matches("[aria-hidden], p button") && r.height < 39.5) out.push(`${where}: ${name(el)} is only ${Math.round(r.height)}px high`);
+        }
+        return [...new Set(out)].slice(0, 12);
+      }, where);
+      for (const path of paths) {
+        await p.goto(BASE + path);
+        await p.waitForTimeout(250);
+        problems.push(...await measure(path));
+        if (process.env.MR_SHOTS) await p.screenshot({ path: `${process.env.MR_SHOTS}/m${path.replace(/[^a-z0-9]+/gi, "_")}.png`, fullPage: true });
+        if (path === "/settings") for (const tab of await p.getByRole("tab").all()) {
+          await tab.click();
+          problems.push(...await measure(`${path} › ${await tab.innerText()}`));
+          if (process.env.MR_SHOTS) await p.screenshot({ path: `${process.env.MR_SHOTS}/m_settings_${(await tab.innerText()).replace(/\W+/g, "")}.png`, fullPage: true });
+        }
+      }
+      // A whole job on the phone: the engineer's Material + Tools draft, from submit to closed, then a delivery
+      const look = async (where: string) => {
+        await p.waitForTimeout(200);
+        problems.push(...await measure(where));
+        if (process.env.MR_SHOTS) await p.screenshot({ path: `${process.env.MR_SHOTS}/job_${where.replace(/[^a-z0-9]+/gi, "_")}.png`, fullPage: true });
+      };
+      await p.goto(`${BASE}/requests`);
+      await p.getByRole("link", { name: /^Draft #/ }).first().tap();
+      await p.getByRole("button", { name: "Submit for approval" }).tap();
+      await p.getByText(/Submitted as MRF/).waitFor();
+      const job = new URL(p.url()).pathname;
+      await look("request to approve");
+      await p.goto(`${BASE}/approvals`);
+      await look("approvals with work");
+      await p.getByRole("button", { name: "Save decisions" }).first().tap();
+      await p.getByText(/2 line\(s\) decided/).waitFor();
+      await p.goto(BASE + job);
+      await look("stock check");
+      for (let left = 2; left > 0; left--) {
+        await p.locator("#stock-check").getByRole("button", { name: "Save", exact: true }).first().tap();
+        await p.waitForFunction((n) => document.querySelectorAll("#stock-check form").length === n, left - 1);
+      }
+      await p.locator("#gin_location").fill("Level 2");
+      await look("issue");
+      await p.getByRole("button", { name: "Issue and create GIN" }).tap();
+      await p.getByRole("heading", { name: "Tool returns" }).waitFor({ timeout: 45000 });
+      await look("tool out");
+      await p.getByLabel("Condition it came back in *").fill("Good");
+      await p.getByRole("button", { name: "Log return" }).tap();
+      await p.getByText(/Tool returned/).first().waitFor();
+      await p.getByRole("button", { name: "Close request" }).tap();
+      await look("confirm box");
+      await p.getByRole("alertdialog").getByRole("button", { name: "Close request" }).tap();
+      await p.getByText("Closed", { exact: true }).first().waitFor();
+      // The purchase approver approves on a phone; the goods are received on a phone
+      const buyer = await as(browser, "purchase@demo.local");
+      await buyer.setViewportSize({ width: 360, height: 740 });
+      await buyer.goto(`${BASE}/approvals`);
+      const poLink = await buyer.locator('main a[href^="/pos/"]').first().getAttribute("href");
+      if (process.env.MR_SHOTS) await buyer.screenshot({ path: `${process.env.MR_SHOTS}/job_po_approval.png`, fullPage: true });
+      await buyer.getByRole("button", { name: "Approve purchase" }).first().click();
+      await buyer.getByText(/approved/i).first().waitFor();
+      await buyer.context().close();
+      await p.goto(`${BASE}${poLink}/receive`);
+      await look("receive");
+      await p.getByLabel(/Exact unit, area or location/).fill("Store room A");
+      await p.getByRole("button", { name: "Save GRN" }).tap();
+      await p.getByText(/GRN-\d{4}-\d{4} saved/).waitFor({ timeout: 45000 });
+      await p.goto(`${BASE}/outbox`);
+      await p.locator('main a[href^="/outbox?id="]').first().tap();
+      await p.getByRole("link", { name: "← All emails" }).waitFor();
+      await look("one email");
+      assert.deepEqual(problems, []);
+      // Getting around with the thumb bar
+      const bar = p.getByRole("navigation", { name: "Quick menu" });
+      await p.goto(`${BASE}/requests`);
+      await bar.getByRole("link", { name: "New request" }).tap();
+      await p.waitForURL(/requests\/new/);
+      await p.getByRole("button", { name: "Save & submit for approval" }).waitFor();
+      const save = await p.getByRole("button", { name: "Save & submit for approval" }).boundingBox();
+      assert.ok(save!.y + save!.height <= 740 - 59, "the submit button stays on screen, above the bar");
+      await bar.getByRole("button", { name: "More pages" }).tap();
+      await p.getByRole("dialog").getByRole("link", { name: "Stock", exact: true }).tap();
+      await p.waitForURL(/\/stock/);
+      await ctx.close();
+    });
     await step("latest movements on Stock filter by period and dates, and stay on the Tools tab", async () => {
       for (const [url, heading] of [["/stock", "Latest material movements"], ["/stock?tab=tools", "Latest tool movements"]]) {
         await test.goto(BASE + url);

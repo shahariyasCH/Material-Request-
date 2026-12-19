@@ -24,13 +24,13 @@ export function rangeText(r: ActivityRange) {
 export function PeriodFilter({ path, keep, range, label }: { path: string; keep: Pairs; range: ActivityRange; label: string }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-3">
-      <nav aria-label={label} className="flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
+      <nav aria-label={label} className="flex flex-wrap gap-1 max-sm:w-full max-sm:justify-between rounded-lg bg-slate-100 p-1">
         {ACTIVITY_PERIODS.map((p) => (
           <Link key={p.key} scroll={false} href={href(path, p.key === "all" ? keep : [...keep, ["act", p.key]])} aria-current={range.period === p.key ? "true" : undefined}
-            className={`rounded-md px-3 py-1.5 text-sm font-medium ${range.period === p.key ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}>{p.label}</Link>
+            className={`rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap max-sm:px-2 max-sm:text-[13px] ${range.period === p.key ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}>{p.label}</Link>
         ))}
       </nav>
-      <Form key={`${range.from}|${range.to}`} action={path} scroll={false} className="flex flex-wrap items-end gap-2">
+      <Form key={`${range.from}|${range.to}`} action={path} scroll={false} className="grid grid-cols-2 items-end gap-2 sm:flex sm:flex-wrap max-sm:w-full max-sm:[&_.btn]:col-span-2">
         {keep.map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
         <input type="hidden" name="act" value="dates" />
         <div><label className="label" htmlFor="afrom">From date</label><input id="afrom" name="afrom" type="date" defaultValue={range.from} className="input" /></div>

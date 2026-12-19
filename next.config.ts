@@ -5,6 +5,8 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // Updates build into a separate folder (NEXT_DIST_DIR) while the live app keeps running, then swap: see update-server.cmd
   distDir: process.env.NEXT_DIST_DIR || ".next",
+  // The app is built without the tests folder, so a half-written test can never stop an update.
+  typescript: { tsconfigPath: "tsconfig.build.json" },
   cacheComponents: false,
   serverExternalPackages: ["nodemailer", "playwright-core"],
   experimental: {

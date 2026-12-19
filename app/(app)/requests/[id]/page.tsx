@@ -9,7 +9,7 @@ import { zonesFor } from "@/lib/forms";
 import {
   canApproveRequests, mayApproveRequest, toolLimit, canManage, canSeeRequest, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestRef, requestStatus, setting, balance, sites,
 } from "@/lib/queries";
-import { UNITS, money, qtyFmt } from "@/lib/shared";
+import { REQUEST_TYPE, UNITS, money, qtyFmt } from "@/lib/shared";
 import { daysFromToday, fmtDate, fmtDateTime, today } from "@/lib/time";
 import { issueOrder } from "@/lib/expiry";
 import { ginsForRequest } from "@/lib/gin";
@@ -47,7 +47,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
      JOIN mr_request_lines rl ON rl.id=pl.request_line_id JOIN users u ON u.id=g.received_by
      WHERE rl.request_id=? ORDER BY g.id, rl.line_no`, req.id,
   );
-  const items = all<any>("SELECT id, name, unit FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", ctx.cid);
+  const items = all<any>("SELECT id, name, unit, is_tool FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", ctx.cid);
   const poLinks = all<any>(
     `SELECT DISTINCT p.id, p.number, p.status, pl.request_line_id FROM mr_po_lines pl JOIN mr_pos p ON p.id=pl.po_id
      WHERE pl.request_line_id IN (SELECT id FROM mr_request_lines WHERE request_id=?) ORDER BY p.id`, req.id,
@@ -80,7 +80,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
   return (
     <div className="space-y-6">
       <PageHead eyebrow={<Link href="/requests" className="hover:text-slate-700">Requests</Link>} title={<span className="flex flex-wrap items-center gap-3">{requestRef(req)} <Badge status={status} /></span>}
-        sub={`${req.site_name} · ${req.type === "tool" ? "Tool/Equipment" : "Material"} · raised by ${req.requester_name}${req.submitted_at ? ` · submitted ${fmtDateTime(req.submitted_at)}` : ""}`}>
+        sub={`${req.site_name} · ${REQUEST_TYPE[req.type]} · raised by ${req.requester_name}${req.submitted_at ? ` · submitted ${fmtDateTime(req.submitted_at)}` : ""}`}>
         {!!req.is_draft && (mine || manager) && <Link href={`/requests/${req.id}/edit`} className="btn"><Pencil className="size-4" aria-hidden />Edit draft</Link>}
         {!!req.is_draft && (mine || manager) && (
           <form action={submitRequestAction}><input type="hidden" name="id" value={req.id} /><button className="btn btn-primary" type="submit"><Send className="size-4" aria-hidden />Submit for approval</button></form>
@@ -124,7 +124,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
                 <tr key={l.id}>
                   <td>{l.line_no}{l.parent_line_id ? <div className="text-[10px] text-slate-400">split</div> : null}</td>
                   <td className="min-w-[180px]">
-                    <div className="font-medium text-slate-900">{l.description}</div>
+                    <div className="font-medium text-slate-900">{l.description}{l.is_tool ? <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">Tool</span> : null}</div>
                     <div className="text-xs text-slate-500">{[l.location_of_use, l.purpose].filter(Boolean).join(" · ")}</div>
                     {l.item_name && <div className="text-xs text-slate-500">Stock item: {l.item_name}</div>}
                     {l.has_expiry ? <div className="text-xs text-amber-700">Shelf life: {[l.shelf_life, l.storage_condition, l.expiry_risk && `risk ${l.expiry_risk}`].filter(Boolean).join(" · ") || "yes"}</div> : null}
@@ -179,7 +179,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
                       <label className="label" htmlFor={`item${l.id}`}>Stock item</label>
                       <select id={`item${l.id}`} name="item_id" defaultValue={l.item_id || ""} className="input">
                         <option value="">— not linked —</option>
-                        {items.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit}) · free {qtyFmt(freeStock(i.id, req.site_id, l.id))}</option>)}
+                        {items.filter((i) => !!i.is_tool === !!l.is_tool || i.id === l.item_id).map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit}) · free {qtyFmt(freeStock(i.id, req.site_id, l.id))}</option>)}
                       </select>
                     </div>
                     <div className="lg:col-span-3">
@@ -233,15 +233,15 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
                         )}
                       </span>
                     </label>
-                    <div className={req.type === "tool" ? "lg:col-span-3" : "lg:col-span-4"}>
+                    <div className={l.is_tool ? "lg:col-span-3" : "lg:col-span-4"}>
                       <label className="label" htmlFor={`spec${l.id}`}>Specification / brand</label>
                       <input id={`spec${l.id}`} name={`spec_${l.id}`} className="input" placeholder="e.g. OPC 42.5N, National Cement" />
                     </div>
-                    <div className={req.type === "tool" ? "lg:col-span-3" : "lg:col-span-4"}>
+                    <div className={l.is_tool ? "lg:col-span-3" : "lg:col-span-4"}>
                       <label className="label" htmlFor={`rem${l.id}`}>Remarks</label>
                       <input id={`rem${l.id}`} name={`rem_${l.id}`} className="input" />
                     </div>
-                    {req.type === "tool" && (
+                    {!!l.is_tool && (
                       <div className="lg:col-span-2">
                         <label className="label" htmlFor={`ret${l.id}`}>Expected return *</label>
                         <input id={`ret${l.id}`} name={`ret_${l.id}`} type="date" min={today()} defaultValue={daysFromToday(7)} className="input" />

@@ -60,13 +60,13 @@ export default function DataTable<T>({ data, columns, searchPlaceholder = "Searc
           <input type="search" className="input pl-9" placeholder={searchPlaceholder} value={s.globalFilter ?? ""} onChange={(e) => table.setGlobalFilter(e.target.value)} />
         </label>
         {facet && (
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label={`Filter by ${facet.label}`}>
+          <div className="flex gap-1.5 max-md:-mx-3 max-md:overflow-x-auto max-md:px-3 max-md:pb-1 md:flex-wrap" role="group" aria-label={`Filter by ${facet.label}`}>
             {[{ value: "", label: "All" }, ...facet.options.filter((o) => counts[o.value])].map((o) => {
               const on = (facetValue || "") === o.value;
               return (
                 <button key={o.value || "all"} type="button" aria-pressed={on}
                   onClick={() => table.getColumn(facet.column)?.setFilterValue(o.value || undefined)}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${on ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}>
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium whitespace-nowrap max-md:h-10 max-md:px-3.5 transition-colors ${on ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}>
                   {o.label}
                   <span className={`tabular-nums ${on ? "text-slate-300" : "text-slate-400"}`}>{o.value ? counts[o.value] : data.length}</span>
                 </button>
@@ -74,10 +74,21 @@ export default function DataTable<T>({ data, columns, searchPlaceholder = "Searc
             })}
           </div>
         )}
+        {/* Phones show rows as cards, without the clickable column headings: sort from here */}
+        {total > 1 && (
+          <div className="flex gap-2 md:hidden">
+            <select className="input" aria-label="Sort by" value={s.sorting[0]?.id || ""} onChange={(e) => table.setSorting(e.target.value ? [{ id: e.target.value, desc: s.sorting[0]?.desc ?? false }] : [])}>
+              <option value="">Sort: default order</option>
+              {table.getAllLeafColumns().filter((c: any) => c.getCanSort()).map((c: any) => <option key={c.id} value={c.id}>Sort: {String(c.columnDef.header)}</option>)}
+            </select>
+            <button type="button" className="btn" disabled={!s.sorting[0]} aria-label={s.sorting[0]?.desc ? "Highest first; tap for lowest first" : "Lowest first; tap for highest first"}
+              onClick={() => table.setSorting([{ ...s.sorting[0], desc: !s.sorting[0].desc }])}>{s.sorting[0]?.desc ? <ArrowDown className="size-4" aria-hidden /> : <ArrowUp className="size-4" aria-hidden />}</button>
+          </div>
+        )}
         {toolbarEnd && <div className="sm:ml-auto">{toolbarEnd}</div>}
       </div>
       <div className="overflow-x-auto">
-        <table className="tbl">
+        <table className="tbl tbl-stack tbl-cards">
           <thead>
             {table.getHeaderGroups().map((g: any) => (
               <tr key={g.id}>
@@ -106,7 +117,7 @@ export default function DataTable<T>({ data, columns, searchPlaceholder = "Searc
                   router.push(rowHref(r.original));
                 } : undefined}>
                 {r.getAllCells().map((c: any) => (
-                  <td key={c.id} className={numeric.includes(c.column.id) ? "num" : ""}><table.FlexRender cell={c} /></td>
+                  <td key={c.id} className={`${numeric.includes(c.column.id) ? "num" : ""} ${["items", "categories", "actions"].includes(c.column.id) ? "wide" : ""}`}><table.FlexRender cell={c} /></td>
                 ))}
               </tr>
             ))}

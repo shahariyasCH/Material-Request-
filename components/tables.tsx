@@ -4,7 +4,7 @@ import { useMemo, useRef } from "react";
 import { createColumnHelper } from "@tanstack/react-table";
 import { AlertTriangle, Wrench } from "lucide-react";
 import type { Features } from "@/lib/table";
-import { PO_STATUS, REQUEST_STATUS, money, qtyFmt } from "@/lib/shared";
+import { PO_STATUS, REQUEST_STATUS, REQUEST_TYPE, money, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
 import DataTable, { type Facet } from "./DataTable";
 import { Badge, Empty } from "./ui";
@@ -27,13 +27,13 @@ const reqColumns = [
           {i.row.original.open && <span className="blink inline-block size-2.5 shrink-0 rounded-full bg-rose-500 ring-2 ring-rose-200" title="Not closed yet" aria-label="Not closed yet" />}
           <Link className="whitespace-nowrap font-semibold text-slate-900 hover:text-indigo-600" href={`/requests/${i.row.original.id}`}>{i.getValue()}</Link>
         </div>
-        <div className="flex items-center gap-1 text-xs text-slate-500">{i.row.original.type === "tool" && <Wrench className="size-3" aria-label="Tool/Equipment" />}{i.row.original.site_name}</div>
+        <div className="flex items-center gap-1 text-xs text-slate-500">{i.row.original.type !== "material" && <Wrench className="size-3" aria-label={REQUEST_TYPE[i.row.original.type]} />}{i.row.original.site_name}</div>
       </div>
     ),
   }),
   rq.accessor("items", {
     header: "Items", enableSorting: false,
-    cell: (i) => <div className="max-w-[22rem] truncate text-slate-600" title={i.getValue()}>{i.getValue()}<span className="ml-1 text-xs text-slate-400">· {i.row.original.lines} line{i.row.original.lines === 1 ? "" : "s"}</span></div>,
+    cell: (i) => <div className="max-w-[22rem] truncate text-slate-600 max-md:line-clamp-2 max-md:whitespace-normal" title={i.getValue()}>{i.getValue()}<span className="ml-1 text-xs text-slate-400">· {i.row.original.lines} line{i.row.original.lines === 1 ? "" : "s"}</span></div>,
   }),
   rq.accessor("requester_name", { header: "Raised by", sortFn: "text" }),
   rq.accessor("required_by", {
