@@ -8,6 +8,7 @@ import { UPLOAD_DIR, one } from "@/lib/db";
 import { checkLink, markLinkUsed, resendMail, saveEmailSettings, sendTestMail } from "@/lib/mail";
 import * as mr from "@/lib/mr";
 import { MrError, canReports, canSettings, getLines, loadWho, type Ctx } from "@/lib/queries";
+import { runAutomation } from "@/lib/automation";
 import { emailReport } from "@/lib/report";
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? "");
@@ -179,8 +180,13 @@ export async function savePoAction(fd: FormData) {
       site_id: site, supplier_id, payment_terms: fd.get("payment_terms"), delivery_date: fd.get("delivery_date"), contact_person: fd.get("contact_person"),
       quotation_ref: fd.get("quotation_ref"), quotation_date: fd.get("quotation_date"), notes: fd.get("notes"), vat_rate: fd.get("vat_rate"),
     };
-    return id ? mr.updatePo(ctx, id, header, lines) : mr.createPo(ctx, header, lines);
+    const asDraft = fd.get("draft") === "1";
+    return id ? mr.updatePo(ctx, id, header, lines, asDraft) : mr.createPo(ctx, header, lines, asDraft);
   }, (r) => `/pos/${r.id}`);
+}
+export async function submitPoDraftAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(`/pos/${id}`, (ctx) => mr.submitPoDraft(ctx, id));
 }
 
 const supplierFields = (fd: FormData) => ({
@@ -263,8 +269,10 @@ export async function removeRoleAction(fd: FormData) {
 export async function saveSettingsAction(fd: FormData) {
   const ctx0 = await requireCtx();
   const values: Record<string, unknown> = {};
-  for (const k of ["stale_days", "vat_rate", "report_to", "signer_title", "default_contact"]) if (fd.has(k)) values[k] = fd.get(k);
+  for (const k of ["stale_days", "vat_rate", "tool_approval_threshold", "report_to", "new_request_cc", "signer_title", "default_contact"]) if (fd.has(k)) values[k] = fd.get(k);
+  for (const k of fd.keys()) if (k.startsWith("auto_") && k !== "auto_enabled") values[k] = fd.get(k);
   if (fd.has("rules_form")) values.allow_self_approve = fd.get("allow_self_approve") === "1" ? "1" : "0";
+  if (fd.has("auto_form")) values.auto_enabled = fd.get("auto_enabled") === "1" ? "1" : "0";
   try {
     for (const k of ["lpo_letterhead", "lpo_signature", "lpo_stamp"]) {
       const saved = await saveUpload(fd.get(k), `${k}-c${ctx0.cid}`);
@@ -291,6 +299,14 @@ export async function emailReportAction(fd: FormData) {
   await act(back, (ctx) => {
     if (!canReports(ctx.who) && !canSettings(ctx.who)) throw new MrError("You cannot send the report.");
     return { notice: `Report: ${emailReport(ctx.cid, ctx.who)}` };
+  });
+}
+
+export async function runAutomationAction() {
+  await act("/settings", (ctx) => {
+    if (!canSettings(ctx.who)) throw new MrError("Only Settings users can run the reminders.");
+    const done = runAutomation({ anyHour: true });
+    return { notice: done.length ? `Reminders run: ${done.join(" · ")}` : "Reminders run: nothing is due right now." };
   });
 }
 

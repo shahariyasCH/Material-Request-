@@ -225,6 +225,18 @@ function migrate(d: DatabaseSync): boolean {
       ALTER TABLE mr_po_lines_new RENAME TO mr_po_lines;
       COMMIT; PRAGMA foreign_keys=ON;`);
   }
+  // Automatic reminders (lib/automation.ts): when each step started and which reminders went out.
+  const addCols = (table: string, cols: Record<string, string>) => {
+    const have = (d.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((c) => c.name);
+    for (const [c, def] of Object.entries(cols)) if (!have.includes(c)) d.exec(`ALTER TABLE ${table} ADD COLUMN ${c} ${def}`);
+  };
+  addCols("mr_requests", { approval_sent_at: "TEXT", approval_reminded_at: "TEXT", approval_escalated_at: "TEXT", ready_since: "TEXT", ready_reminded_at: "TEXT" });
+  const hadStage = (d.prepare("PRAGMA table_info(mr_request_lines)").all() as Row[]).some((c) => c.name === "overdue_stage");
+  addCols("mr_request_lines", { to_buy_at: "TEXT", to_buy_reminded_at: "TEXT", overdue_stage: "INTEGER NOT NULL DEFAULT 0" });
+  // Tools already alerted under the old one-off alert went to coordinators and approvers: that is stage 2.
+  if (!hadStage) d.exec("UPDATE mr_request_lines SET overdue_stage=2 WHERE overdue_alert_sent IS NOT NULL");
+  addCols("mr_grn_lines", { expiry_alert_sent: "TEXT" });
+  d.exec("CREATE TABLE IF NOT EXISTS mr_jobs (key TEXT PRIMARY KEY, ran_at TEXT NOT NULL)");
   return !hadPages;
 }
 

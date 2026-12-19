@@ -56,13 +56,14 @@ export function RequestsTable({ rows, initialStatus }: { rows: ReqRow[]; initial
 }
 
 // ---------------- purchase orders ----------------
-export type PoRow = { id: number; number: string; created_at: string; supplier_name: string; site_name: string; created_by_name: string; grand: number; payment_ref: string; status: string };
+export type PoRow = { id: number; number: string; created_at: string; supplier_name: string; site_name: string; created_by_name: string; grand: number; payment_ref: string; status: string; requests?: string };
 const pc = createColumnHelper<Features, PoRow>();
 const poColumns = [
-  pc.accessor("number", { header: "LPO", sortFn: "alphanumeric", cell: (i) => <Link className="font-semibold text-slate-900 hover:text-indigo-600" href={`/pos/${i.row.original.id}`}>{i.getValue()}</Link> }),
+  pc.accessor("number", { header: "LPO", sortFn: "alphanumeric", cell: (i) => <Link className="whitespace-nowrap font-semibold text-slate-900 hover:text-indigo-600" href={`/pos/${i.row.original.id}`}>{i.getValue()}</Link> }),
   pc.accessor("created_at", { header: "Date", sortFn: "alphanumeric", cell: (i) => <span className="whitespace-nowrap">{fmtDate(i.getValue())}</span> }),
   pc.accessor("supplier_name", { header: "Supplier", sortFn: "text", cell: (i) => <span className="font-medium text-slate-900">{i.getValue()}</span> }),
   pc.accessor("site_name", { header: "Deliver to", sortFn: "text" }),
+  pc.accessor("requests", { header: "Requests", sortFn: "alphanumeric", cell: (i) => i.getValue() ? <span className="whitespace-nowrap text-xs">{i.getValue()}</span> : <span className="text-xs text-slate-400">Direct</span> }),
   pc.accessor("created_by_name", { header: "Raised by", sortFn: "text" }),
   pc.accessor("grand", { header: "AED incl. VAT", sortFn: "basic", cell: (i) => money(i.getValue()) }),
   pc.accessor("payment_ref", { header: "Payment", enableSorting: false, cell: (i) => i.getValue() ? <span className="text-xs">{i.getValue()}</span> : <span className="text-slate-300">—</span> }),

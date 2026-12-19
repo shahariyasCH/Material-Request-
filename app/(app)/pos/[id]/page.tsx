@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { decidePoAction, paymentAction, poTransitionAction, resendPoEmailAction } from "@/app/actions";
+import { decidePoAction, paymentAction, poTransitionAction, resendPoEmailAction, submitPoDraftAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { lpoHtml } from "@/lib/lpo";
@@ -44,7 +44,10 @@ export default async function PoPage({ params, searchParams }: { params: Promise
         sub={`${po.supplier_name} · deliver to ${po.site_name} · raised by ${po.created_by_name} ${fmtDateTime(po.created_at)}`}>
         <Link href={`/print/po/${po.id}`} target="_blank" className="btn">Print LPO</Link>
         <a href={`/api/pdf/po/${po.id}`} target="_blank" className="btn">PDF</a>
-        {edit && ["pending_approval", "rejected", "approved"].includes(s) && <Link href={`/pos/${po.id}/edit`} className="btn">Edit PO</Link>}
+        {edit && ["draft", "pending_approval", "rejected", "approved"].includes(s) && <Link href={`/pos/${po.id}/edit`} className="btn">{s === "draft" ? "Edit draft" : "Edit PO"}</Link>}
+        {edit && s === "draft" && (
+          <form action={submitPoDraftAction}><input type="hidden" name="id" value={po.id} /><button className="btn btn-primary" type="submit">Submit for purchase approval</button></form>
+        )}
         {edit && s === "pending_approval" && (
           <form action={resendPoEmailAction} data-confirm="Email the purchase approvers again with new Approve / Reject buttons. The buttons in older emails stop working." data-confirm-title="Send approval email again" data-confirm-ok="Send again">
             <input type="hidden" name="id" value={po.id} /><button className="btn" type="submit">Send again</button>
@@ -63,11 +66,16 @@ export default async function PoPage({ params, searchParams }: { params: Promise
         {edit && ["partially_delivered", "fully_delivered"].includes(s) && (
           <Transition id={po.id} to="closed" label="Close PO" confirm={s === "partially_delivered" ? "Received lines become Delivered; lines with nothing received are Cancelled." : "Close this PO?"} />
         )}
-        {edit && ["pending_approval", "rejected", "approved", "sent", "confirmed"].includes(s) && received === 0 && (
+        {edit && ["draft", "pending_approval", "rejected", "approved", "sent", "confirmed"].includes(s) && received === 0 && (
           <Transition id={po.id} to="cancelled" label="Cancel PO" confirm="Its lines go back to “Approved – to buy”." tone="danger" reason="optional" />
         )}
       </PageHead>
       <Flash sp={sp} />
+      {s === "draft" && (
+        <div role="note" className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-700 ring-1 ring-slate-900/10">
+          This PO is a <b>draft</b>. Nobody has been emailed. Check it, then press <b>Submit for purchase approval</b>.
+        </div>
+      )}
       {s === "pending_approval" && !canDecidePo(ctx.cid, w) && (
         <div role="note" className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-600/20">
           Waiting for purchase approval by <b>{deciders.map((d) => d.name).join(", ") || "nobody yet"}</b>{deciders.length ? ", who was emailed" : ""}.

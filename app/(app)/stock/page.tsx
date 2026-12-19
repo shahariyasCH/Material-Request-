@@ -9,6 +9,8 @@ import { UNITS, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime, today } from "@/lib/time";
 import { Empty, Flash, PageHead, Tile } from "@/components/ui";
 import { StockTable, type StockRow } from "@/components/tables";
+import { autoSetting } from "@/lib/automation";
+import { expiringBatches } from "@/lib/expiry";
 
 export default async function StockPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
@@ -29,6 +31,8 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
      WHERE r.company_id=? AND l.status='tools_out' ORDER BY l.expected_return, l.id`, ctx.cid,
   );
   const now = today();
+  const expiryDays = autoSetting(ctx.cid, "auto_expiry_days") || 30;
+  const expiring = tools ? [] : expiringBatches(ctx.cid, expiryDays).filter((b) => !b.is_tool);
   const bal = all<any>("SELECT item_id, site_id, SUM(qty) q FROM mr_stock_ledger WHERE company_id=? GROUP BY item_id, site_id", ctx.cid);
   const myStores = stores.filter((s) => keepsSite(w, s.id));
   const canWork = canManage(w) || isStoreKeeper(w);
@@ -105,6 +109,32 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
         </div>
       )}
       <StockTable tools={tools} rows={rows} stores={stores.map((s) => ({ id: s.id, store_name: s.store_name }))} actions={canWork ? actions : undefined} editable={myStores.map((s) => s.id)} />
+
+      {!tools && (
+        <section className="card-flush" id="expiring">
+          <div className="border-b border-slate-100 px-5 py-4">
+            <h2 className="text-[15px] font-semibold text-slate-900">Expiring within {expiryDays} days</h2>
+            <p className="mt-0.5 text-xs text-slate-500">From the expiry dates typed on GRNs, for stock still in the stores (oldest is assumed issued first). Issue these first.</p>
+          </div>
+          {!expiring.length ? <div className="p-5"><Empty title="Nothing expiring soon">Batches with an expiry date within {expiryDays} days show here.</Empty></div> : (
+            <div className="overflow-x-auto">
+              <table className="tbl tbl-stack">
+                <thead><tr><th>Item</th><th>Store</th><th className="text-right">Left (est.)</th><th>Expires</th><th>Batch date</th><th>GRN / PO</th></tr></thead>
+                <tbody>
+                  {expiring.map((b) => (
+                    <tr key={b.grn_line_id}>
+                      <td className="font-medium">{b.item_name}</td><td>{b.store_name}</td>
+                      <td className="text-right tabular-nums">{qtyFmt(b.qty_left)} {b.unit}</td>
+                      <td className={b.expired ? "font-semibold text-red-700" : "text-amber-800"}>{b.expired ? "Expired " : ""}{fmtDate(b.expiry_date)}</td>
+                      <td>{fmtDate(b.batch_date)}</td><td className="text-slate-600">{b.grn_number} / {b.po_number}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {tools && (
         <section className="card-flush">

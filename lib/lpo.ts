@@ -45,7 +45,7 @@ export function lpoHtml(poId: number, cid: number): string {
   const letter = imageData(st.lpo_letterhead);
   const sig = approved ? imageData(st.lpo_signature) : null;
   const stamp = approved ? imageData(st.lpo_stamp) : null;
-  const watermark = po.status === "cancelled" ? "CANCELLED" : !approved ? "NOT APPROVED" : "";
+  const watermark = po.status === "cancelled" ? "CANCELLED" : po.status === "draft" ? "DRAFT" : !approved ? "NOT APPROVED" : "";
   const F = "'Century Gothic',Arial,Helvetica,sans-serif";
   const b = "border:1px solid #000";
   const c = `${b};padding:2px 6px;font:bold 12px ${F};color:#000`;

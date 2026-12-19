@@ -13,13 +13,14 @@ export default async function PosPage({ searchParams }: { searchParams: Promise<
   const sp = await searchParams;
   const pos = all<any>(
     `SELECT p.*, s.name site_name, sp.name supplier_name, u.name created_by_name,
-       (SELECT SUM(qty*unit_price) FROM mr_po_lines WHERE po_id=p.id) total
+       (SELECT SUM(qty*unit_price) FROM mr_po_lines WHERE po_id=p.id) total,
+       (SELECT GROUP_CONCAT(DISTINCT r.number) FROM mr_po_lines pl JOIN mr_request_lines l ON l.id=pl.request_line_id JOIN mr_requests r ON r.id=l.request_id WHERE pl.po_id=p.id) req_numbers
      FROM mr_pos p JOIN mr_sites s ON s.id=p.site_id JOIN co_suppliers sp ON sp.id=p.supplier_id JOIN users u ON u.id=p.created_by
      WHERE p.company_id=? ORDER BY p.id DESC`, ctx.cid,
   );
   const rows: PoRow[] = pos.map((p) => ({
     id: p.id, number: p.number, created_at: p.created_at, supplier_name: p.supplier_name, site_name: p.site_name, created_by_name: p.created_by_name,
-    grand: Math.round((p.total || 0) * (1 + p.vat_rate / 100) * 100) / 100, payment_ref: p.payment_ref || "", status: p.status,
+    grand: Math.round((p.total || 0) * (1 + p.vat_rate / 100) * 100) / 100, payment_ref: p.payment_ref || "", status: p.status, requests: p.req_numbers ? String(p.req_numbers).split(",").join(", ") : "",
   }));
   const toBuy = all<any>(
     `SELECT s.id, s.name, COUNT(*) n FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id JOIN mr_sites s ON s.id=r.site_id

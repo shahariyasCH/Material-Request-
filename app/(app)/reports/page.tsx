@@ -61,7 +61,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       </PageHead>
       <Flash sp={sp} />
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Tile label="Awaiting approval" value={t.awaiting} href="/requests?status=pending_approval" warn={t.awaiting > 0} />
+        <Tile label="Awaiting approval" value={t.awaiting} note={`AED ${money(t.awaitingValue)} estimated`} href="/requests?status=pending_approval" warn={t.awaiting > 0} />
         <Tile label={`Open > ${t.stale} days`} value={t.staleList.length} warn={t.staleList.length > 0} />
         <Tile label="Tools overdue" value={t.overdue.length} warn={t.overdue.length > 0} />
         <Tile label="Stock running low" value={t.low.length} href="/stock" warn={t.low.length > 0} />

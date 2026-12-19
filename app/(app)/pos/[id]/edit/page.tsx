@@ -12,7 +12,7 @@ export default async function EditPoPage({ params, searchParams }: { params: Pro
   const po = getPo(Number(id), ctx.cid);
   if (!po) notFound();
   if (!poCanEdit(ctx.who)) redirect(`/pos/${po.id}?err=You cannot edit POs.`);
-  if (!["pending_approval", "rejected", "approved"].includes(po.status)) redirect(`/pos/${po.id}?err=A PO can be edited only until it is sent to the supplier.`);
+  if (!["draft", "pending_approval", "rejected", "approved"].includes(po.status)) redirect(`/pos/${po.id}?err=A PO can be edited only until it is sent to the supplier.`);
   const d = poFormData(ctx.cid, po.site_id, po.id);
   return (
     <div>

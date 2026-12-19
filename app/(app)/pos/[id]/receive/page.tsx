@@ -8,6 +8,8 @@ import { today } from "@/lib/time";
 import { Flash, PageHead } from "@/components/ui";
 import { REJECT_REASONS } from "@/lib/receiving";
 import Link from "next/link";
+import DeliveryNoteReader from "@/components/DeliveryNoteReader";
+import { dnReaderReady } from "@/lib/dnreader";
 
 export default async function ReceivePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
@@ -32,7 +34,8 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
         <section className="card grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div><label className="label" htmlFor="location">Exact unit, area or location where the goods were placed *</label><input id="location" name="location" list="zones" required className="input" /></div>
           <div><label className="label" htmlFor="dn_ref">Delivery note reference</label><input id="dn_ref" name="dn_ref" className="input" /></div>
-          <div><label className="label" htmlFor="photo">Photo (optional)</label><input id="photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp" className="input" /></div>
+          <div className="hidden sm:block" aria-hidden />
+          <DeliveryNoteReader poId={po.id} ready={dnReaderReady()} />
         </section>
         <section className="card overflow-x-auto">
           <table className="tbl tbl-stack">

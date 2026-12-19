@@ -10,7 +10,8 @@ import {
   canApproveRequests, mayApproveRequest, toolLimit, canManage, canSeeRequest, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestRef, requestStatus, setting, balance,
 } from "@/lib/queries";
 import { UNITS, money, qtyFmt } from "@/lib/shared";
-import { daysFromToday, fmtDateTime, today } from "@/lib/time";
+import { daysFromToday, fmtDate, fmtDateTime, today } from "@/lib/time";
+import { issueOrder } from "@/lib/expiry";
 import { Badge, Dl, Flash, HistoryTable, PageHead, Stepper } from "@/components/ui";
 import { Printer, Pencil, Send, Trash2, XCircle, CheckCheck, FileDown } from "lucide-react";
 import ApproveForm from "@/components/ApproveForm";
@@ -202,12 +203,23 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
             {toIssue.map((l) => {
               const qty = l.status === "in_stock" ? l.stock_qty : l.received_qty;
               const bal = l.item_id ? balance(l.item_id, req.site_id) : 0;
+              const batches = l.item_id ? issueOrder(ctx.cid, l.item_id, req.site_id) : [];
               return (
                 <form key={l.id} action={issueAction} className="grid grid-cols-1 gap-3 rounded-lg bg-slate-50/70 p-4 ring-1 ring-slate-900/5 lg:grid-cols-12">
                   <input type="hidden" name="request_id" value={req.id} /><input type="hidden" name="line_id" value={l.id} />
                   <div className="lg:col-span-4">
                     <div className="font-medium">Line {l.line_no}: {l.description}</div>
                     <div className="text-sm text-slate-600">Issue <b>{qtyFmt(qty)} {l.unit}</b> · store holds {qtyFmt(bal)}</div>
+                    {batches.length > 0 && (
+                      <div className="mt-2 rounded-md bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 ring-1 ring-amber-200">
+                        <b>Use oldest first:</b>
+                        <ol className="mt-0.5 list-decimal pl-4">
+                          {batches.map((b) => (
+                            <li key={b.grn_line_id}>{qtyFmt(b.qty_left)} {b.unit} expiring <b className={b.expiry_date! < today() ? "text-red-700" : ""}>{fmtDate(b.expiry_date)}</b>{b.expiry_date! < today() ? " (expired — do not issue)" : ""} · {b.grn_number}</li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
                   </div>
                   <div className={req.type === "tool" ? "lg:col-span-4" : "lg:col-span-6"}>
                     <label className="label" htmlFor={`loc${l.id}`}>Exact unit, area or location it goes to *</label>

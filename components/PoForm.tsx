@@ -177,8 +177,11 @@ export default function PoForm(props: {
           <div className="sm:col-span-2"><label className="label" htmlFor="notes">Notes</label><input id="notes" name="notes" className="input" defaultValue={props.header.notes || ""} /></div>
         </div>
       </section>
-      <div className="flex justify-end">
-        <button className="btn btn-primary" type="submit" disabled={!lines.length}>{props.id ? "Save PO and send back for purchase approval" : "Raise PO for purchase approval"}</button>
+      <div className="flex flex-wrap justify-end gap-2">
+        {(!props.id || props.header.status === "draft") && (
+          <button className="btn" type="submit" name="draft" value="1" disabled={!lines.length}>Save as draft</button>
+        )}
+        <button className="btn btn-primary" type="submit" disabled={!lines.length}>{props.header.status === "draft" ? "Submit for purchase approval" : props.id ? "Save PO and send back for purchase approval" : "Raise PO for purchase approval"}</button>
       </div>
     </form>
   );

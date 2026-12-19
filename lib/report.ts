@@ -1,5 +1,5 @@
 import { all, one, run } from "./db";
-import { esc, layout, sendToMany, table, type Sender } from "./mail";
+import { APP_URL, esc, layout, sendToMany, table, type Sender } from "./mail";
 import { notifyToolOverdue } from "./notify";
 import { requestStatus, setting, usersWithRole, companies } from "./queries";
 import { REQUEST_STATUS, money, qtyFmt } from "./shared";
@@ -33,16 +33,44 @@ export function filteredRequests(cid: number, f: ReportFilter) {
 }
 
 const OPEN_EXCLUDE = ["closed", "cancelled", "rejected", "draft"];
+const AGE_BUCKETS = [
+  { label: "0–2 days", min: 0, max: 2 }, { label: "3–7 days", min: 3, max: 7 },
+  { label: "8–14 days", min: 8, max: 14 }, { label: "Over 14 days", min: 15, max: 1e9 },
+];
+
+/** What is waiting for this one person: requests to approve (and their value), POs to approve. */
+export function waitingFor(cid: number, userId: number) {
+  const roles = all<any>("SELECT role FROM mr_roles WHERE company_id=? AND user_id=?", cid, userId).map((r) => r.role);
+  const selfOk = setting(cid, "allow_self_approve") === "1";
+  const req = roles.includes("request_approver")
+    ? one<any>(`SELECT COUNT(DISTINCT r.id) n, COALESCE(SUM(l.qty*l.est_price),0) v FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
+        WHERE r.company_id=? AND r.is_draft=0 AND r.closed_at IS NULL AND r.cancelled_at IS NULL AND l.status='pending_approval' ${selfOk ? "" : "AND r.requested_by<>?"}`,
+        ...(selfOk ? [cid] : [cid, userId]))
+    : null;
+  const po = roles.includes("purchase_approver")
+    ? one<any>(`SELECT COUNT(DISTINCT p.id) n, COALESCE(SUM(pl.qty*pl.unit_price*(1+p.vat_rate/100.0)),0) v FROM mr_pos p JOIN mr_po_lines pl ON pl.po_id=p.id
+        WHERE p.company_id=? AND p.status='pending_approval'`, cid)
+    : null;
+  return { requests: req ? { n: Number(req.n), value: Number(req.v) } : null, pos: po ? { n: Number(po.n), value: Number(po.v) } : null };
+}
 
 export function tiles(cid: number) {
   const stale = Number(setting(cid, "stale_days", "7")) || 7;
   const reqs = filteredRequests(cid, { from: "2000-01-01", to: "2999-12-31" });
   const awaiting = reqs.filter((r) => r.status === "pending_approval").length;
+  // Value of the lines still waiting for approval (estimated prices).
+  const awaitingValue = Number(one<any>(
+    `SELECT COALESCE(SUM(l.qty*l.est_price),0) v FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
+     WHERE r.company_id=? AND r.is_draft=0 AND r.closed_at IS NULL AND r.cancelled_at IS NULL AND l.status='pending_approval'`, cid)?.v || 0);
+  // Open requests by age (days since submitted).
+  const open = reqs.filter((r) => !OPEN_EXCLUDE.includes(r.status));
+  const ageDays = (r: any) => Math.floor((Date.parse(today()) - Date.parse(String(r.submitted_at).slice(0, 10))) / 86400_000);
+  const byAge = AGE_BUCKETS.map((b) => ({ ...b, list: open.filter((r) => ageDays(r) >= b.min && ageDays(r) <= b.max) }));
   const staleCutoff = daysAgo(stale);
   const staleList = reqs.filter((r) => !OPEN_EXCLUDE.includes(r.status) && r.submitted_at < staleCutoff);
   const overdue = overdueTools(cid);
   const low = lowStock(cid);
-  return { awaiting, stale, staleList, overdue, low };
+  return { awaiting, awaitingValue, stale, staleList, overdue, low, byAge, open };
 }
 
 export function overdueTools(cid: number) {
@@ -61,7 +89,7 @@ export function lowStock(cid: number) {
   );
 }
 
-const SPEND_PO = "p.status NOT IN ('cancelled','rejected','pending_approval')";
+const SPEND_PO = "p.status NOT IN ('cancelled','rejected','pending_approval','draft')";
 
 export function spend(cid: number, f: ReportFilter) {
   const base = `FROM mr_pos p JOIN mr_po_lines pl ON pl.po_id=p.id JOIN co_suppliers sp ON sp.id=p.supplier_id JOIN mr_sites s ON s.id=p.site_id
@@ -92,7 +120,7 @@ export function countBy<T>(rows: T[], key: (r: T) => string) {
 }
 
 /** The emailed report (mr_report_html). */
-export function reportHtml(cid: number): string {
+export function reportHtml(cid: number, forUserId?: number): string {
   const company = one<any>("SELECT name FROM companies WHERE id=?", cid)?.name || "";
   const t = tiles(cid);
   const last30 = spend(cid, { from: daysAgo(30).slice(0, 10), to: today() });
@@ -104,9 +132,25 @@ export function reportHtml(cid: number): string {
   const tile = (label: string, v: number | string) =>
     `<td style="border:1px solid #e5e7eb;padding:10px;text-align:center;width:25%"><div style="font-size:22px;font-weight:bold">${v}</div><div style="font-size:12px;color:#6b7280">${esc(label)}</div></td>`;
   const sp = spend(cid, f);
+  const mine = forUserId ? waitingFor(cid, forUserId) : null;
+  const mineParts = mine ? [
+    mine.requests ? `<b>${mine.requests.n}</b> request${mine.requests.n === 1 ? "" : "s"} (AED ${money(mine.requests.value)})` : "",
+    mine.pos ? `<b>${mine.pos.n}</b> purchase order${mine.pos.n === 1 ? "" : "s"} (AED ${money(mine.pos.value)} incl. VAT)` : "",
+  ].filter(Boolean) : [];
+  const mineHtml = mineParts.length
+    ? `<p style="margin:0 0 10px;padding:10px;background:#fffbeb;border:1px solid #fde68a">Waiting for your approval: ${mineParts.join(" and ")}. ${mine!.requests?.n || mine!.pos?.n ? `<a href="${APP_URL}/approvals">Open the approval queue</a>` : ""}</p>` : "";
+  const ageRow = (b: any) => {
+    const late = b.min >= t.stale;
+    return [late ? `<b style="color:#b91c1c">${esc(b.label)}</b>` : esc(b.label), late && b.list.length ? `<b style="color:#b91c1c">${b.list.length}</b>` : b.list.length,
+      esc(b.list.slice(0, 8).map((r: any) => r.number).join(", ") + (b.list.length > 8 ? ` and ${b.list.length - 8} more` : ""))];
+  };
   return layout(`Material Requests report — ${company}`, `
+    ${mineHtml}
+    <p style="margin:0 0 10px">Awaiting approval: <b>${t.awaiting}</b> request${t.awaiting === 1 ? "" : "s"} worth <b>AED ${money(t.awaitingValue)}</b> (estimated).</p>
     <p style="margin:0 0 10px">Spend in the last 30 days: <b>AED ${money(spend30)}</b> · New requests this week: <b>${newThisWeek}</b></p>
     <table style="border-collapse:collapse;width:100%"><tr>${tile("Awaiting approval", t.awaiting)}${tile(`Open > ${t.stale} days`, t.staleList.length)}${tile("Tools overdue", t.overdue.length)}${tile("Stock running low", t.low.length)}</tr></table>
+    <h3>Open requests by age</h3>${table(["Age", "Requests", "Which"], t.byAge.map(ageRow))}
+    <p style="color:#6b7280;font-size:12px;margin-top:4px">Red: older than ${t.stale} days (Settings → Rules).</p>
     <h3>Requests by status (last 90 days)</h3>${table(["Status", "Requests"], countBy(reqs, (r) => REQUEST_STATUS[r.status] || r.status).map(([k, v]) => [esc(k), v]))}
     <h3>Requests by project</h3>${table(["Project", "Requests"], countBy(reqs, (r) => r.site_name).map(([k, v]) => [esc(k), v]))}
     <h3>Requests sitting too long</h3>${t.staleList.length ? table(["Request", "Project", "Status", "Submitted"], t.staleList.map((r) => [esc(r.number), esc(r.site_name), esc(REQUEST_STATUS[r.status]), esc(r.submitted_at)])) : "<p>None.</p>"}
@@ -128,7 +172,7 @@ export function reportRecipients(cid: number) {
 export function emailReport(cid: number, by?: Sender | null): string {
   const company = one<any>("SELECT name FROM companies WHERE id=?", cid)?.name || "";
   const html = reportHtml(cid);
-  return sendToMany(cid, reportRecipients(cid), `Material Requests weekly report — ${company}`, () => html,
+  return sendToMany(cid, reportRecipients(cid), `Material Requests weekly report — ${company}`, (p) => (p.id ? reportHtml(cid, p.id) : html),
     { by, nobody: "nobody is in “Weekly report goes to”, and no approver or coordinator has an email", what: "report",
       files: [{ filename: `Material-Requests-report-${today()}.pdf`, html }] });
 }

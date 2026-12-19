@@ -33,7 +33,7 @@ async function step(name: string, fn: () => Promise<void>) {
 async function startServer(): Promise<ChildProcess> {
   const dir = process.env.MR_UI_DATA_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "mr-ui-"));
   const child = spawn(process.execPath, [path.join("node_modules", "next", "dist", "bin", "next"), "start", "-p", String(PORT)], {
-    env: { ...process.env, MR_DATA_DIR: dir, APP_URL: BASE, MR_MAIL_TEST_TO: "", ...(REAL_MAIL ? {} : { SMTP_HOST: "" }) }, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, MR_DATA_DIR: dir, APP_URL: BASE, MR_MAIL_TEST_TO: "", MR_AUTOMATION: "0", ...(REAL_MAIL ? {} : { SMTP_HOST: "" }) }, stdio: ["ignore", "pipe", "pipe"],
   });
   child.stderr!.on("data", (d) => process.stderr.write(`[server] ${d}`));
   for (let i = 0; i < 60; i++) {
@@ -331,6 +331,25 @@ async function main() {
       await coord.getByText(/2 lines bought directly/).waitFor();
       assert.equal(await coord.getByText("Direct purchase", { exact: true }).count(), 2);
     });
+    await step("coordinator saves a PO as a draft (nobody emailed), then submits it for purchase approval", async () => {
+      await coord.goto(`${BASE}/pos/new`);
+      await coord.getByLabel("Item *").first().fill("Hard hats");
+      await coord.getByLabel("Unit *").first().selectOption("pcs");
+      await coord.getByLabel("Qty *").first().fill("5");
+      await coord.getByLabel("Unit price (AED) *").first().fill("15");
+      await coord.getByRole("combobox", { name: "Supplier" }).fill("Al Noor");
+      await coord.getByRole("option", { name: /Al Noor/ }).first().click();
+      await coord.getByTestId("supplier-picked").getByText(/Al Noor/).waitFor();
+      await coord.getByRole("button", { name: "Save as draft" }).click();
+      await coord.waitForURL(/\/pos\/\d+\?ok=/);
+      assert.match(await flash(coord), /saved as a draft\. Nobody is emailed/);
+      await coord.getByText("This PO is a").waitFor();
+      await coord.getByRole("button", { name: "Submit for purchase approval" }).click();
+      await coord.getByText(/LPO-\d{4}-\d{4} submitted for purchase approval/).waitFor();
+      assert.equal(await coord.getByText("This PO is a").count(), 0);
+      await coord.goto(`${BASE}/pos`);
+      await coord.getByRole("cell", { name: "Direct" }).first().waitFor();
+    });
     await step("suppliers: list with last quote and delivery, supplier page with price history; add a supplier", async () => {
       await coord.goto(`${BASE}/suppliers`);
       const row = coord.locator("tr", { hasText: "Al Noor Building Materials LLC" }).first();
@@ -372,6 +391,18 @@ async function main() {
       await eng.waitForURL(/\/requests\?err=/);
       assert.match(await flash(eng), /do not have access to that page/);
       assert.equal(await eng.getByRole("link", { name: "Settings" }).count(), 0);
+    });
+    await step("settings: Automatic reminders tab saves a threshold and can run the reminders now", async () => {
+      await test.goto(`${BASE}/settings`);
+      await test.getByRole("tab", { name: "Automatic reminders" }).click();
+      await test.getByLabel("Remind the approver after (hours waiting)").fill("12");
+      await test.getByRole("button", { name: "Save reminders" }).click();
+      await test.waitForURL(/\/settings\?ok=/);
+      assert.match(await flash(test), /Settings saved/);
+      await test.getByRole("tab", { name: "Automatic reminders" }).click();
+      assert.equal(await test.getByLabel("Remind the approver after (hours waiting)").inputValue(), "12");
+      await test.getByRole("button", { name: "Run reminders now" }).click();
+      await test.getByText(/Reminders run/).waitFor();
     });
     await step("page access: the engineer sees only My Requests until Test ticks Stock for them", async () => {
       await eng.goto(`${BASE}/requests`);

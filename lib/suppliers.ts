@@ -6,7 +6,7 @@ export function supplierList(cid: number) {
     `SELECT s.*,
        (SELECT COUNT(*) FROM mr_pos p WHERE p.supplier_id=s.id AND p.status<>'cancelled') pos,
        (SELECT COALESCE(SUM(pl.qty*pl.unit_price*(1+p.vat_rate/100.0)),0) FROM mr_pos p JOIN mr_po_lines pl ON pl.po_id=p.id
-         WHERE p.supplier_id=s.id AND p.status NOT IN ('cancelled','rejected','pending_approval')) spend,
+         WHERE p.supplier_id=s.id AND p.status NOT IN ('cancelled','rejected','pending_approval','draft')) spend,
        (SELECT MAX(COALESCE(NULLIF(p.quotation_date,''), substr(p.created_at,1,10))) FROM mr_pos p WHERE p.supplier_id=s.id) last_quote,
        (SELECT MAX(g.created_at) FROM mr_grns g JOIN mr_pos p ON p.id=g.po_id WHERE p.supplier_id=s.id) last_delivery
      FROM co_suppliers s WHERE s.company_id=? ORDER BY s.active DESC, s.name`, cid,
@@ -36,7 +36,7 @@ export function supplierDetail(cid: number, id: number) {
      WHERE h.company_id=? AND ((h.entity='supplier' AND h.entity_id=?) OR (h.entity='po' AND h.entity_id IN (SELECT id FROM mr_pos WHERE supplier_id=?)))
      ORDER BY h.id DESC LIMIT 300`, cid, id, id,
   );
-  const spend = pos.filter((p) => !["cancelled", "rejected", "pending_approval"].includes(p.status))
+  const spend = pos.filter((p) => !["cancelled", "rejected", "pending_approval", "draft"].includes(p.status))
     .reduce((s, p) => s + (p.total || 0) * (1 + p.vat_rate / 100), 0);
   const lastQuote = prices.reduce((m: string, p: any) => (p.quote_date > m ? p.quote_date : m), "");
   const lastDelivery = grns[0]?.created_at || "";

@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation";
-import { addRoleAction, addZoneAction, emailReportAction, removeRoleAction, removeZoneAction, saveEmailSettingsAction, saveSettingsAction, saveSiteAction, testEmailAction } from "@/app/actions";
+import { addRoleAction, addZoneAction, emailReportAction, removeRoleAction, removeZoneAction, runAutomationAction, saveEmailSettingsAction, saveSettingsAction, saveSiteAction, testEmailAction } from "@/app/actions";
+import { AUTO_SETTINGS, autoSetting, automationOn, lastAutomationRun } from "@/lib/automation";
+import { fmtDateTime } from "@/lib/time";
 import { emailOffReason, emailSettings, smtpReady } from "@/lib/mail";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
@@ -88,6 +90,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   if (!canPage(ctx.who, "settings")) redirect(NO_PAGE);
   const sp = await searchParams;
   const st = ctx.settings;
+  const lastRun = lastAutomationRun();
   const users = all<any>("SELECT id, name, email FROM users WHERE active=1 ORDER BY name");
   const rows = all<any>(
     `SELECT r.*, u.name, u.email, s.store_name FROM mr_roles r JOIN users u ON u.id=r.user_id LEFT JOIN mr_sites s ON s.id=r.site_id WHERE r.company_id=? ORDER BY u.name`, ctx.cid,
@@ -203,6 +206,31 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         </section>
       </div>
 
+      </> },
+        { value: "auto", label: "Automatic reminders", content: <>
+      <section className="card">
+        <h2 className="card-title">Automatic reminders</h2>
+        <p className="mb-4 text-sm text-slate-600">The app checks every 15 minutes and emails only between 07:00 and 21:00 Dubai time. Each reminder goes out once per step. Set a number to 0 to switch that reminder off.
+          {lastRun ? <> Last check: <b>{fmtDateTime(lastRun)}</b>.</> : <> It has not run yet.</>}</p>
+        <form action={saveSettingsAction} className="space-y-4">
+          <input type="hidden" name="auto_form" value="1" />
+          <Toggle name="auto_enabled" defaultChecked={automationOn(ctx.cid)} label="Send automatic reminders for this company" />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {AUTO_SETTINGS.map((a) => (
+              <div key={a.key}><label className="label" htmlFor={a.key}>{a.label}</label>
+                <input id={a.key} name={a.key} type="number" min="0" step="1" defaultValue={autoSetting(ctx.cid, a.key)} className="input max-w-32" /></div>
+            ))}
+          </div>
+          <ul className="list-disc space-y-1 pl-5 text-xs text-slate-500">
+            <li>Approval: the approvers get a reminder with fresh buttons; later the purchase approvers and admins get an escalation.</li>
+            <li>To buy: coordinators (or approvers) get a list of lines with no PO. Ready to close: the site&apos;s store keepers and coordinators.</li>
+            <li>Expiry: uses the expiry dates typed on the GRN; store keepers and coordinators. Tools: the person who has it on the due date, then the coordinator, then the admins.</li>
+            <li>The weekly report goes out on Fridays from 08:00.</li>
+          </ul>
+          <button className="btn btn-primary" type="submit">Save reminders</button>
+        </form>
+        <form action={runAutomationAction} className="mt-3"><button className="btn" type="submit"><Send className="size-4" aria-hidden />Run reminders now</button></form>
+      </section>
       </> },
         { value: "lpo", label: "LPO print", content: <>
       <section className="card">

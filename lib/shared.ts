@@ -25,6 +25,7 @@ export const REQUEST_STATUS: Record<string, string> = {
 };
 
 export const PO_STATUS: Record<string, string> = {
+  draft: "Draft",
   pending_approval: "Waiting for purchase approval",
   rejected: "Purchase rejected",
   approved: "Purchase approved – send to supplier",

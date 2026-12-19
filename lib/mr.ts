@@ -1,5 +1,6 @@
 // Every rule of the Material Requests module lives here, so the pages cannot get around it.
 // Functions take a Ctx (current company + person) and either succeed or throw MrError with a plain message.
+import { AUTO_SETTINGS } from "./automation";
 import { all, one, run, tx, val, hashPassword } from "./db";
 import {
   type Ctx, fail, canManage, keepsSite, poCanEdit, canApproveRequests, canDecidePo, canLogPayment, canSettings, isStoreKeeper,
@@ -473,33 +474,37 @@ function insertPoLines(ctx: Ctx, poId: number, number: string, lines: CleanPoLin
   }
 }
 
-export function createPo(ctx: Ctx, header: PoHeaderIn, linesIn: PoLineIn[]): Result {
+export function createPo(ctx: Ctx, header: PoHeaderIn, linesIn: PoLineIn[], asDraft = false): Result {
   if (!poCanEdit(ctx.who)) fail("Only a manager, a request approver or a purchase approver can raise a PO.");
   const id = tx(() => {
     const p = cleanPo(ctx, header, linesIn);
     const number = nextNumber(`LPO-${year()}`);
     const poId = run(
       `INSERT INTO mr_pos (company_id, number, site_id, supplier_id, status, payment_terms, delivery_date, contact_person, quotation_ref, quotation_date, notes, vat_rate, created_by, created_at)
-       VALUES (?,?,?,?, 'pending_approval', ?,?,?,?,?,?,?,?,?)`,
-      ctx.cid, number, p.site_id, p.supplier_id, p.payment_terms, p.delivery_date, p.contact_person, p.quotation_ref, p.quotation_date, p.notes, p.vat_rate, ctx.who.id, now(),
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ctx.cid, number, p.site_id, p.supplier_id, asDraft ? "draft" : "pending_approval", p.payment_terms, p.delivery_date, p.contact_person, p.quotation_ref, p.quotation_date, p.notes, p.vat_rate, ctx.who.id, now(),
     ).id;
     insertPoLines(ctx, poId, number, p.lines, true);
     const direct = p.lines.filter((l) => l.kind === "direct").length;
-    log(ctx, "po", poId, number, "PO raised", { note: `${p.lines.length} line(s)${direct ? `, ${direct} bought directly (no request)` : ""}, waiting for purchase approval` });
+    log(ctx, "po", poId, number, asDraft ? "PO saved as draft" : "PO raised", { note: `${p.lines.length} line(s)${direct ? `, ${direct} bought directly (no request)` : ""}, ${asDraft ? "not sent for approval yet" : "waiting for purchase approval"}` });
     return poId;
   });
+  if (asDraft) return { id, notice: `PO ${getPo(id, ctx.cid).number} saved as a draft. Nobody is emailed until you submit it for purchase approval.` };
   const notice = notifyPoForApproval(ctx.cid, id, "raised", ctx.who);
   return { id, notice: `PO ${getPo(id, ctx.cid).number} raised. ${notice}` };
 }
 
-const PO_EDITABLE = ["pending_approval", "rejected", "approved"];
+export const PO_EDITABLE = ["draft", "pending_approval", "rejected", "approved"];
 
 /** Editing a PO is allowed until it is sent. Any change sends it back for approval; lines taken off go back to "to buy". */
-export function updatePo(ctx: Ctx, poId: number, header: PoHeaderIn, linesIn: PoLineIn[]): Result {
+export function updatePo(ctx: Ctx, poId: number, header: PoHeaderIn, linesIn: PoLineIn[], asDraft = false): Result {
   if (!poCanEdit(ctx.who)) fail("You cannot edit POs.");
+  let wasDraft = false;
   tx(() => {
     const po = getPo(poId, ctx.cid) || fail("PO not found.");
     if (!PO_EDITABLE.includes(po.status)) fail("A PO can be edited only until it is sent to the supplier.");
+    wasDraft = po.status === "draft";
+    if (asDraft && !wasDraft) fail("Only a draft PO can be saved as a draft. This one was already sent for purchase approval.");
     const old = getPoLines(poId);
     const p = cleanPo(ctx, header, linesIn, old.map((l: any) => l.request_line_id).filter(Boolean));
     if (p.site_id !== po.site_id) fail("A PO's site cannot be changed. Cancel it and raise a new one.");
@@ -516,13 +521,28 @@ export function updatePo(ctx: Ctx, poId: number, header: PoHeaderIn, linesIn: Po
     for (const f of fields) if (String(po[f] ?? "") !== String((p as any)[f] ?? "")) log(ctx, "po", poId, po.number, "PO edited", { field: f, old: po[f], new: (p as any)[f] });
     run(
       `UPDATE mr_pos SET supplier_id=?, payment_terms=?, delivery_date=?, contact_person=?, quotation_ref=?, quotation_date=?, notes=?, vat_rate=?,
-       status='pending_approval', decided_by=NULL, decided_at=NULL, reject_reason=NULL WHERE id=?`,
-      p.supplier_id, p.payment_terms, p.delivery_date, p.contact_person, p.quotation_ref, p.quotation_date, p.notes, p.vat_rate, poId,
+       status=?, decided_by=NULL, decided_at=NULL, reject_reason=NULL WHERE id=?`,
+      p.supplier_id, p.payment_terms, p.delivery_date, p.contact_person, p.quotation_ref, p.quotation_date, p.notes, p.vat_rate, asDraft ? "draft" : "pending_approval", poId,
     );
-    log(ctx, "po", poId, po.number, "PO edited — sent back for purchase approval", { note: `${p.lines.length} line(s)` });
+    log(ctx, "po", poId, po.number, asDraft ? "Draft saved" : wasDraft ? "Draft submitted for purchase approval" : "PO edited — sent back for purchase approval", { note: `${p.lines.length} line(s)` });
   });
-  const notice = notifyPoForApproval(ctx.cid, poId, "edited", ctx.who);
-  return { id: poId, notice: `PO updated and sent back for purchase approval. ${notice}` };
+  if (asDraft) return { id: poId, notice: "Draft saved. Nobody is emailed until you submit it for purchase approval." };
+  const notice = notifyPoForApproval(ctx.cid, poId, wasDraft ? "raised" : "edited", ctx.who);
+  return { id: poId, notice: `${wasDraft ? "PO submitted for purchase approval." : "PO updated and sent back for purchase approval."} ${notice}` };
+}
+
+/** A draft PO goes to the purchase approvers as it is. */
+export function submitPoDraft(ctx: Ctx, poId: number): Result {
+  if (!poCanEdit(ctx.who)) fail("You cannot submit POs.");
+  const po = getPo(poId, ctx.cid) || fail("PO not found.");
+  if (po.status !== "draft") fail("Only a draft PO can be submitted.");
+  if (!getPoLines(poId).length) fail("Add at least one line before submitting.");
+  tx(() => {
+    run("UPDATE mr_pos SET status='pending_approval' WHERE id=?", poId);
+    log(ctx, "po", poId, po.number, "Draft submitted for purchase approval");
+  });
+  const notice = notifyPoForApproval(ctx.cid, poId, "raised", ctx.who);
+  return { id: poId, notice: `${po.number} submitted for purchase approval. ${notice}` };
 }
 
 export function decidePo(ctx: Ctx, poId: number, approveIt: boolean, reasonIn: unknown, via = "app"): Result {
@@ -564,7 +584,7 @@ export function poTransition(ctx: Ctx, poId: number, to: "sent" | "confirmed" | 
       run("UPDATE mr_pos SET status='confirmed', confirmed_at=? WHERE id=?", now(), poId);
     } else if (to === "cancelled") {
       if (received > 0) fail("Cancel is refused once any goods arrived.");
-      if (!["pending_approval", "rejected", "approved", "sent", "confirmed"].includes(po.status)) fail("This PO can no longer be cancelled.");
+      if (!["draft", "pending_approval", "rejected", "approved", "sent", "confirmed"].includes(po.status)) fail("This PO can no longer be cancelled.");
       for (const l of lines) if (l.request_line_id && l.line_status === "po_raised") run("UPDATE mr_request_lines SET status='to_buy' WHERE id=?", l.request_line_id);
       run("UPDATE mr_pos SET status='cancelled', cancelled_at=? WHERE id=?", now(), poId);
       replaceLinks("po", poId);
@@ -962,7 +982,7 @@ export function removeRole(ctx: Ctx, roleId: number): Result {
 
 export function saveSettings(ctx: Ctx, values: Record<string, unknown>): Result {
   needSettings(ctx);
-  const allowed = ["stale_days", "vat_rate", "tool_approval_threshold", "allow_self_approve", "report_to", "new_request_cc", "signer_title", "default_contact", "lpo_letterhead", "lpo_signature", "lpo_stamp"];
+  const allowed = ["stale_days", "vat_rate", "tool_approval_threshold", "allow_self_approve", "report_to", "new_request_cc", "signer_title", "default_contact", "lpo_letterhead", "lpo_signature", "lpo_stamp", "auto_enabled", ...AUTO_SETTINGS.map((a) => a.key)];
   tx(() => {
     for (const [k, v] of Object.entries(values)) {
       if (!allowed.includes(k)) continue;
@@ -973,7 +993,12 @@ export function saveSettings(ctx: Ctx, values: Record<string, unknown>): Result 
         if (value === "") value = "0";
         if (!(n(value) >= 0)) fail("The tool/equipment limit must be 0 (off) or an AED amount.");
       }
-      if (k === "allow_self_approve") value = value === "1" ? "1" : "0";
+      if (k === "allow_self_approve" || k === "auto_enabled") value = value === "1" ? "1" : "0";
+      if (k.startsWith("auto_") && k !== "auto_enabled") {
+        const label = AUTO_SETTINGS.find((a) => a.key === k)!.label;
+        if (!(value !== "" && Number.isInteger(n(value)) && n(value) >= 0)) fail(`${label}: enter a whole number, 0 or more.`);
+        value = String(n(value));
+      }
       if (k === "report_to" || k === "new_request_cc") {
         const bad = value.split(",").map((x) => x.trim()).filter(Boolean).filter((e) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
         if (bad.length) fail(`Not an email address: ${bad.join(", ")}`);

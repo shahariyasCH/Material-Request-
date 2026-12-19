@@ -7,7 +7,8 @@ import { lpoHtml } from "./lpo";
 import { mrfFooter, mrfHtml } from "./mrf";
 import { getLines, getPo, getRequest, requestRef, setting, toolLimit, usersWithRole, userById, companyHasPurchaseApprover } from "./queries";
 import { LINE_STATUS, money, qtyFmt } from "./shared";
-import { fmtDateTime } from "./time";
+import { run } from "./db";
+import { fmtDateTime, now } from "./time";
 
 /** Short summary (used where the full form is not needed). */
 function requestSummary(req: any, lines: any[], onlyStatuses?: string[]): string {
@@ -32,8 +33,10 @@ function addressBox(cid: number, key: string) {
 }
 
 /** 1 + 2. Request submitted or amended back to approval. */
-export function notifyRequestForApproval(cid: number, requestId: number, amended = false, by?: Sender | null): string {
+export function notifyRequestForApproval(cid: number, requestId: number, amended = false, by?: Sender | null, reminder = false): string {
   const req = getRequest(requestId, cid);
+  // The approval clock (automatic reminders) starts again with every new approval email, not with a reminder.
+  if (!reminder) run("UPDATE mr_requests SET approval_sent_at=?, approval_reminded_at=NULL, approval_escalated_at=NULL WHERE id=?", now(), requestId);
   const lines = getLines(requestId);
   replaceLinks("request", requestId);
   // Tool/equipment over the AED limit goes to the purchase approver instead
@@ -43,7 +46,7 @@ export function notifyRequestForApproval(cid: number, requestId: number, amended
   const selfOk = setting(cid, "allow_self_approve") === "1";
   const others = approvers.filter((a) => (selfOk || a.id !== req.requested_by) && a.email);
   const ref = requestRef(req);
-  const subject = `${amended ? "Amended — approval needed" : "Approval needed"}: ${ref} (${req.site_name})`;
+  const subject = `${reminder ? "Reminder — approval still needed" : amended ? "Amended — approval needed" : "Approval needed"}: ${ref} (${req.site_name})`;
   const nobody = !approvers.some((a) => a.email)
     ? "no request approver with an email is set in Settings"
     : !others.length ? "the only request approver is the person who raised it, so nobody else can approve it. Add another request approver in Settings → Access & roles, or switch on “Allow approving your own requests”" : undefined;
@@ -51,12 +54,13 @@ export function notifyRequestForApproval(cid: number, requestId: number, amended
     const t = createLink("request", requestId, p.id!);
     const link = `${APP_URL}/email/request?t=${t}`;
     const own = p.id === req.requested_by ? " You raised this request yourself; Settings allows you to approve it." : "";
-    return layout(subject, `<p>Dear ${esc(p.name)},</p><p>${amended ? "A line was amended and needs your decision again." : "A material request needs your approval."}${own}</p>
+    return layout(subject, `<p>Dear ${esc(p.name)},</p><p>${reminder ? `This material request has been waiting for your approval since <b>${esc(fmtDateTime(req.approval_sent_at || req.submitted_at))}</b>. Your earlier buttons no longer work; use these.` : amended ? "A line was amended and needs your decision again." : "A material request needs your approval."}${own}</p>
       ${button(`${link}&a=approve`, "Approve all", "#047857")}${button(`${link}&a=reject`, "Reject", "#b91c1c")}${button(`${APP_URL}/requests/${requestId}`, "Open in app", "#374151")}
       <div style="margin-top:14px">${mrfHtml(requestId, cid, { onlyStatuses: ["pending_approval"] })}</div>
       <p style="color:#6b7280;font-size:12px">These buttons are yours alone, work once and expire in 7 days. To approve less than asked, use the app.</p>`);
   }, { skip: selfOk ? [] : [req.requested_by], by, nobody, what: "approval", files: mrfPdf(cid, req) });
 
+  if (reminder) return one;
   // 2. Information copy to the "New requests also go to" box: no buttons.
   const cc = addressBox(cid, "new_request_cc");
   const two = cc.length
