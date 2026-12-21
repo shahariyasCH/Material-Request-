@@ -1,6 +1,6 @@
 import { notFound, redirect } from "next/navigation";
 import { requireCtx } from "@/lib/auth";
-import { canManage, getLines, getRequest } from "@/lib/queries";
+import { canManage, getLines, getRequest, positionOf } from "@/lib/queries";
 import { Flash, PageHead } from "@/components/ui";
 import RequestForm from "@/components/RequestForm";
 import { requestFormData } from "@/lib/forms";
@@ -16,7 +16,7 @@ export default async function EditDraftPage({ params, searchParams }: { params: 
     <div>
       <PageHead title={`Edit draft #${req.id}`} sub="Only the person who raised it, or a manager, can edit or submit a draft." />
       <Flash sp={sp} />
-      <RequestForm {...requestFormData(ctx.cid)} id={req.id} header={req} lines={getLines(req.id)} />
+      <RequestForm {...requestFormData(ctx.cid)} id={req.id} header={req} lines={getLines(req.id)} role={positionOf(ctx.cid, req.requested_by)} />
     </div>
   );
 }

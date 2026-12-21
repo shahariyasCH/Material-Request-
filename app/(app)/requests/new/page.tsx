@@ -1,4 +1,5 @@
 import { requireCtx } from "@/lib/auth";
+import { positionOf } from "@/lib/queries";
 import { requestFormData } from "@/lib/forms";
 import { Flash, PageHead } from "@/components/ui";
 import RequestForm from "@/components/RequestForm";
@@ -10,7 +11,7 @@ export default async function NewRequestPage({ searchParams }: { searchParams: P
     <div>
       <PageHead title="New material request (MRF)" sub="Saved as a draft first. The MRF number is given when you submit." />
       <Flash sp={sp} />
-      <RequestForm {...requestFormData(ctx.cid)} />
+      <RequestForm {...requestFormData(ctx.cid)} role={positionOf(ctx.cid, ctx.who.id)} />
     </div>
   );
 }

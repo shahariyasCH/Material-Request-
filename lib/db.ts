@@ -240,7 +240,7 @@ function migrate(d: DatabaseSync): boolean {
   addCols("mr_request_lines", { is_tool: "INTEGER NOT NULL DEFAULT 0" });
   if (!hadLineTool) d.exec("UPDATE mr_request_lines SET is_tool=1 WHERE request_id IN (SELECT id FROM mr_requests WHERE type='tool')");
   // A deleted user with work in their name stays as a name only (lib/mr.ts deleteUser).
-  addCols("users", { deleted_at: "TEXT" });
+  addCols("users", { deleted_at: "TEXT", job_title: "TEXT" }); // job_title: the position shown on requests
   addCols("mr_grn_lines", { expiry_alert_sent: "TEXT" });
   d.exec("CREATE TABLE IF NOT EXISTS mr_jobs (key TEXT PRIMARY KEY, ran_at TEXT NOT NULL)");
   // GPS: each site's map location, and where the phone was when goods were received.
@@ -260,7 +260,39 @@ function migrate(d: DatabaseSync): boolean {
     item_id INTEGER, description TEXT NOT NULL, spec TEXT, unit TEXT NOT NULL, qty_requested REAL NOT NULL, qty_issued REAL NOT NULL, balance REAL NOT NULL DEFAULT 0,
     expected_return TEXT, remarks TEXT
   );`);
+  // Proforma invoices the supplier sends against an LPO (uploaded on the PO, emailed to Accounts). kind leaves room for other papers.
+  d.exec(`CREATE TABLE IF NOT EXISTS mr_po_docs (
+    id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, po_id INTEGER NOT NULL REFERENCES mr_pos(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'proforma', file TEXT NOT NULL, original_name TEXT, doc_ref TEXT, amount REAL, notes TEXT,
+    uploaded_by INTEGER, uploaded_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS ix_po_docs ON mr_po_docs(po_id);`);
+  addCols("mr_pos", { proforma_at: "TEXT" });
+  // Live updates read the newest history / ledger id per company on every open page: keep that a quick index lookup.
+  d.exec(`CREATE INDEX IF NOT EXISTS ix_hist_co ON mr_history(company_id, id);
+    CREATE INDEX IF NOT EXISTS ix_ledger_co ON mr_stock_ledger(company_id, id);`);
+  migrateFlow(d);
   return !hadPages;
+}
+
+/**
+ * Once: the flow changed from "approve → stock check → purchase approval" to "stock check → one approval (only what must
+ * be bought)". Records already on the way are moved onto the new flow so nothing gets stuck:
+ * - lines waiting for the OLD first approval (not stock-checked yet) go to the stock check, with the asked quantity;
+ * - POs waiting for purchase approval whose lines all came from approved requests are ready to email to the supplier
+ *   (nobody is emailed by this move); POs with directly bought lines keep their one approval;
+ * - Accounts people get the new Accounts page.
+ */
+function migrateFlow(d: DatabaseSync) {
+  if (d.prepare("SELECT 1 FROM mr_jobs WHERE key='migrate:flow-v2'").get()) return;
+  d.exec(`BEGIN;
+    UPDATE mr_request_lines SET status='approved_stock_check', approved_qty=qty, approved_by=NULL, approved_at=NULL
+      WHERE status='pending_approval' AND stock_checked_at IS NULL;
+    UPDATE mr_pos SET status='approved' WHERE status='pending_approval'
+      AND NOT EXISTS (SELECT 1 FROM mr_po_lines pl WHERE pl.po_id=mr_pos.id AND pl.request_line_id IS NULL);
+    INSERT OR IGNORE INTO user_pages (user_id, page) SELECT DISTINCT user_id, 'accounts' FROM mr_roles WHERE role='accounts';
+    INSERT INTO mr_jobs (key, ran_at) VALUES ('migrate:flow-v2', datetime('now'));
+    COMMIT;`);
 }
 
 export const DEFAULT_SITES = [

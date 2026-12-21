@@ -9,6 +9,10 @@ const nextConfig: NextConfig = {
   typescript: { tsconfigPath: "tsconfig.build.json" },
   cacheComponents: false,
   serverExternalPackages: ["nodemailer", "playwright-core"],
+  // The app never asks for the phone's location: delivery and issue places are typed text.
+  async headers() {
+    return [{ source: "/:path*", headers: [{ key: "Permissions-Policy", value: "geolocation=()" }] }];
+  },
   experimental: {
     serverActions: { bodySizeLimit: "10mb" },
   },

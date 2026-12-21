@@ -2,19 +2,23 @@
 
 export const UNITS = ["pcs", "bag", "roll", "ton", "kg", "m", "m²", "m³", "ltr", "set", "box", "pail", "drum", "sheet", "length", "pair", "lot"];
 
+// The flow: submitted → stock check → (in stock: ready to issue) or (low stock: ONE approval to buy) → LPO emailed to the
+// supplier and Accounts → proforma invoice → Accounts pays → delivered → issue to site (optional) → closed.
+// Status keys stay the same as before so older records keep working; only their meaning and order changed.
 export const LINE_STATUS: Record<string, string> = {
   draft: "Draft",
-  pending_approval: "Pending approval",
-  approved_stock_check: "Approved – stock check",
+  approved_stock_check: "Waiting for stock check",
+  pending_approval: "Low stock – waiting approval to buy",
   rejected: "Rejected",
   in_stock: "In Stock – ready to issue",
-  to_buy: "Approved – to buy",
-  po_raised: "PO Raised",
+  to_buy: "Approved – raise LPO",
+  po_raised: "LPO raised",
   partially_delivered: "Partially Delivered",
-  delivered: "Delivered",
+  delivered: "Delivered – in store",
   issued: "Issued",
   tools_out: "Tools Out",
   returned: "Returned",
+  kept_in_store: "Kept in store (not issued)",
   cancelled: "Cancelled",
 };
 
@@ -31,7 +35,7 @@ export const PO_STATUS: Record<string, string> = {
   draft: "Draft",
   pending_approval: "Waiting for purchase approval",
   rejected: "Purchase rejected",
-  approved: "Purchase approved – send to supplier",
+  approved: "Ready – email to supplier",
   sent: "Sent to Supplier",
   confirmed: "Confirmed",
   partially_delivered: "Partially Delivered",
@@ -54,6 +58,7 @@ export const ROLES: Record<string, string> = {
 export const PAGES: Record<string, string> = {
   approvals: "Approval Queue",
   pos: "Purchase Orders",
+  accounts: "Accounts",
   receiving: "Receiving",
   suppliers: "Suppliers",
   stock: "Stock",
@@ -67,14 +72,14 @@ export const ROLE_PAGES: Record<string, string[]> = {
   purchase_approver: ["approvals", "pos", "suppliers"],
   coordinator: ["pos", "receiving", "suppliers", "stock", "reports"],
   store_keeper: ["pos", "receiving", "stock"],
-  accounts: ["pos"],
+  accounts: ["accounts", "pos"],
   settings: ["settings", "outbox", "suppliers"],
   reports: ["reports", "pos", "suppliers"],
 };
 
 export function statusTone(s: string): string {
   if (["rejected", "cancelled"].includes(s)) return "bg-red-50 text-red-700 ring-red-200";
-  if (["closed", "issued", "returned", "fully_delivered", "ready_to_close"].includes(s)) return "bg-emerald-50 text-emerald-700 ring-emerald-200";
+  if (["closed", "issued", "returned", "kept_in_store", "fully_delivered", "ready_to_close"].includes(s)) return "bg-emerald-50 text-emerald-700 ring-emerald-200";
   if (["pending_approval", "draft"].includes(s)) return "bg-amber-50 text-amber-800 ring-amber-200";
   if (["tools_out"].includes(s)) return "bg-violet-50 text-violet-700 ring-violet-200";
   return "bg-sky-50 text-sky-700 ring-sky-200";

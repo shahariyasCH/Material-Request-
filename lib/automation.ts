@@ -63,7 +63,7 @@ function approvals(cid: number, out: string[]) {
   const remindH = autoSetting(cid, "auto_approval_remind_hours");
   const escH = autoSetting(cid, "auto_approval_escalate_hours");
   const reqs = all<any>(
-    `SELECT DISTINCT r.id, r.number, COALESCE(r.approval_sent_at, r.submitted_at) since, r.approval_reminded_at, r.approval_escalated_at
+    `SELECT DISTINCT r.id, r.number, r.approval_sent_at since, r.approval_reminded_at, r.approval_escalated_at
      FROM mr_requests r JOIN mr_request_lines l ON l.request_id=r.id
      WHERE r.company_id=? AND r.is_draft=0 AND r.closed_at IS NULL AND r.cancelled_at IS NULL AND l.status='pending_approval'`, cid);
   for (const r of reqs) {
@@ -96,7 +96,7 @@ function approvals(cid: number, out: string[]) {
 function toBuy(cid: number, out: string[]) {
   run(`UPDATE mr_request_lines SET to_buy_at=NULL, to_buy_reminded_at=NULL WHERE status<>'to_buy' AND to_buy_at IS NOT NULL
        AND request_id IN (SELECT id FROM mr_requests WHERE company_id=?)`, cid);
-  run(`UPDATE mr_request_lines SET to_buy_at=COALESCE(stock_checked_at, ?) WHERE status='to_buy' AND to_buy_at IS NULL
+  run(`UPDATE mr_request_lines SET to_buy_at=COALESCE(approved_at, stock_checked_at, ?) WHERE status='to_buy' AND to_buy_at IS NULL
        AND request_id IN (SELECT id FROM mr_requests WHERE company_id=?)`, now(), cid);
   const days = autoSetting(cid, "auto_to_buy_days");
   if (days <= 0) return;
@@ -257,7 +257,7 @@ export function runAutomation(opts: { anyHour?: boolean } = {}): string[] {
     const lines: string[] = [];
     // Clocks are kept up to date at any hour; emails wait for the morning.
     if (quiet) {
-      run(`UPDATE mr_request_lines SET to_buy_at=COALESCE(stock_checked_at, ?) WHERE status='to_buy' AND to_buy_at IS NULL AND request_id IN (SELECT id FROM mr_requests WHERE company_id=?)`, now(), c.id);
+      run(`UPDATE mr_request_lines SET to_buy_at=COALESCE(approved_at, stock_checked_at, ?) WHERE status='to_buy' AND to_buy_at IS NULL AND request_id IN (SELECT id FROM mr_requests WHERE company_id=?)`, now(), c.id);
       continue;
     }
     for (const step of [approvals, toBuy, readyToClose, expiry, tools, weeklyReport, deliveryList]) {

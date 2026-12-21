@@ -1,11 +1,18 @@
 import crypto from "node:crypto";
-import { all, one, run, val } from "./db";
+import fs from "node:fs";
+import path from "node:path";
+import { UPLOAD_DIR, all, one, run, val } from "./db";
 import { now } from "./time";
 import { htmlToPdf } from "./pdf";
 import { EMAIL_CSS } from "./emailcss";
 
-/** A PDF attachment, made from HTML when the email is sent. */
-export type PdfFile = { filename: string; html: string; landscape?: boolean; footer?: string };
+/**
+ * An attachment: a PDF made from HTML when the email is sent, or (with `upload`) a file already saved in the uploads
+ * folder, such as a supplier's proforma invoice, sent as it is.
+ */
+export type PdfFile = { filename: string; html: string; landscape?: boolean; footer?: string; upload?: string };
+
+const UPLOAD_TYPES: Record<string, string> = { ".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
 
 export const APP_URL = (process.env.APP_URL || "http://localhost:3000").replace(/\/$/, "");
 const LINK_DAYS = 7;
@@ -143,6 +150,13 @@ async function deliver(logId: number): Promise<void> {
   const missing: string[] = [];
   try {
     for (const file of files) {
+      if (file.upload) {
+        // Only a plain file name in the uploads folder (never a path from elsewhere on the server).
+        const p = /^[\w.-]+$/.test(file.upload) ? path.join(UPLOAD_DIR, file.upload) : "";
+        if (p && fs.existsSync(p)) attachments.push({ filename: file.filename, content: fs.readFileSync(p), contentType: UPLOAD_TYPES[path.extname(p).toLowerCase()] || "application/octet-stream" });
+        else missing.push(file.filename);
+        continue;
+      }
       const pdf = await htmlToPdf(file.html, file.filename, { landscape: file.landscape, footer: file.footer });
       if (pdf) attachments.push({ filename: file.filename, content: pdf, contentType: "application/pdf" });
       else missing.push(file.filename);

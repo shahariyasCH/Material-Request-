@@ -11,7 +11,7 @@ const CHOICES = [
   { value: "skip", label: "Later", on: "bg-white text-slate-900 shadow-xs ring-1 ring-slate-900/10" },
 ];
 
-/** The per-line approval form (mr_approve_form): approve (possibly less), reject or skip each pending line. */
+/** The per-line approval to buy (after the stock check): approve (possibly less), reject or skip each line that is not in stock. */
 export default function ApproveForm({ requestId, lines, back }: { requestId: number; lines: any[]; back?: string }) {
   const pending = lines.filter((l) => l.status === "pending_approval");
   const [decision, setDecision] = useState<Record<number, string>>(() => Object.fromEntries(pending.map((l) => [l.id, "approve"])));
@@ -28,7 +28,7 @@ export default function ApproveForm({ requestId, lines, back }: { requestId: num
               <div className="md:col-span-4">
                 <div className="text-sm font-medium text-slate-900"><span className="text-slate-400">{l.line_no}.</span> {l.description}{l.is_tool ? <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">Tool</span> : null}</div>
                 <div className="text-xs text-slate-500">
-                  Asked {qtyFmt(l.qty)} {l.unit} · est. AED {money(l.qty * l.est_price)}
+                  To buy {qtyFmt(l.qty)} {l.unit} (not in stock){l.est_price > 0 ? ` · est. AED ${money(l.qty * l.est_price)}` : ""}
                   {[l.location_of_use, l.purpose].filter(Boolean).length ? ` · ${[l.location_of_use, l.purpose].filter(Boolean).join(" · ")}` : ""}
                 </div>
               </div>

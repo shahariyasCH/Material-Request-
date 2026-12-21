@@ -24,12 +24,12 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
     : [];
   return (
     <div className="space-y-6">
-      <PageHead title="Approval Queue" sub="Requests waiting for your decision, and purchases waiting for purchase approval." />
+      <PageHead title="Approval Queue" sub="Items the store does not have (after the stock check), waiting for your approval to buy — the only approval. Below: direct purchases (no request) waiting for purchase approval." />
       <Flash sp={sp} />
       {(canApproveRequests(w) || reqs.length > 0) && (
         <section>
-          <h2 className="mb-3 text-[15px] font-semibold text-slate-900">Material requests ({reqs.length})</h2>
-          {!reqs.length ? <Empty>Nothing is waiting for request approval.</Empty> : (
+          <h2 className="mb-3 text-[15px] font-semibold text-slate-900">Approval to buy — not in stock ({reqs.length})</h2>
+          {!reqs.length ? <Empty>Nothing is waiting for approval to buy.</Empty> : (
             <div className="space-y-4">
               {reqs.map((r) => {
                 const own = r.requested_by === w.id && !selfOk;

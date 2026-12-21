@@ -6,9 +6,13 @@ import { all, one, run, tx, val, hashPassword } from "./db";
 import {
   type Ctx, fail, canManage, keepsSite, poCanEdit, canApproveRequests, canDecidePo, canLogPayment, canSettings, isStoreKeeper,
   getRequest, getLines, getLine, getPo, getPoLines, requestStatus, requestRef, freeStock, balance, setting, toolLimit, COMMITTED_LINE, FINAL_LINE,
+  CLOSE_IN_STORE, PO_OUT, canUploadProforma, positionOf,
 } from "./queries";
 import { replaceLinks } from "./mail";
-import { notifyLowStock, notifyPartDelivery, notifyPoDecided, notifyPoForApproval, notifyRequestDecided, notifyRequestForApproval, notifyToBuy } from "./notify";
+import {
+  notifyLowStock, notifyPaid, notifyPartDelivery, notifyPoDecided, notifyPoForApproval, notifyPoToAccounts, notifyPoToSupplier, notifyProforma,
+  notifyRequestDecided, notifyRequestForApproval, notifyStockCheck,
+} from "./notify";
 import { PAGES, ROLE_PAGES, UNITS, money, qtyFmt, ROLES } from "./shared";
 import { now, today, year } from "./time";
 
@@ -143,12 +147,12 @@ function cleanLine(l: LineIn, i: number) {
   const description = s(l.description);
   const unit = s(l.unit);
   const qty = n(l.qty);
-  const est = n(l.est_price);
+  const est = s(l.est_price) === "" ? 0 : n(l.est_price); // optional: the requester does not price; 0 = filled from the last LPO price
   const at = `Line ${i + 1}`;
   if (!description) fail(`${at}: item description is required.`);
   if (!UNITS.includes(unit)) fail(`${at}: choose a unit.`);
   if (!(qty > 0)) fail(`${at}: quantity must be above 0.`);
-  if (!(est > 0)) fail(`${at}: estimated unit price (AED) must be above 0.`);
+  if (!(est >= 0)) fail(`${at}: estimated unit price cannot be negative.`);
   const has_expiry = yes(l.has_expiry);
   return {
     description, unit, qty, est_price: est, location_of_use: s(l.location_of_use), purpose: s(l.purpose), has_expiry, is_tool: yes(l.is_tool),
@@ -156,15 +160,25 @@ function cleanLine(l: LineIn, i: number) {
   };
 }
 
+/** Last price paid for this item (or the same description) on an LPO of the company; 0 when never bought. */
+function lastPrice(cid: number, itemId: number | null, description: string): number {
+  return Number(val(
+    `SELECT pl.unit_price FROM mr_po_lines pl JOIN mr_pos p ON p.id=pl.po_id
+     WHERE p.company_id=? AND p.status NOT IN ('draft','rejected','cancelled') AND pl.unit_price>0 AND (pl.item_id=? OR lower(trim(pl.description))=lower(trim(?)))
+     ORDER BY pl.id DESC LIMIT 1`, cid, itemId ?? -1, description) ?? 0);
+}
+
 function insertLines(ctx: Ctx, requestId: number, lines: ReturnType<typeof cleanLine>[]) {
-  lines.forEach((l, i) =>
+  lines.forEach((l, i) => {
+    const itemId = matchItem(ctx.cid, l.description, l.unit, l.is_tool);
+    const price = l.est_price > 0 ? l.est_price : lastPrice(ctx.cid, itemId, l.description);
     run(
       `INSERT INTO mr_request_lines (request_id, line_no, description, unit, qty, est_price, location_of_use, purpose, has_expiry, shelf_life, storage_condition, expiry_risk, item_id, is_tool, status)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'draft')`,
-      requestId, i + 1, l.description, l.unit, l.qty, l.est_price, l.location_of_use, l.purpose, l.has_expiry, l.shelf_life, l.storage_condition, l.expiry_risk,
-      matchItem(ctx.cid, l.description, l.unit, l.is_tool), l.is_tool,
-    ),
-  );
+      requestId, i + 1, l.description, l.unit, l.qty, price, l.location_of_use, l.purpose, l.has_expiry, l.shelf_life, l.storage_condition, l.expiry_risk,
+      itemId, l.is_tool,
+    );
+  });
 }
 
 /** Save a draft (new when id is null). Only the person who raised it, or a manager, can edit it. */
@@ -178,6 +192,7 @@ export function saveDraft(ctx: Ctx, id: number | null, header: HeaderIn, linesIn
       const req = getRequest(id, ctx.cid) || fail("Request not found.");
       if (!req.is_draft) fail("Only a draft can be edited this way. Use Amend on a line instead.");
       if (req.requested_by !== ctx.who.id && !isManager(ctx)) fail("Only the person who raised this draft, or a manager, can edit it.");
+      h.requester_role = positionOf(ctx.cid, req.requested_by); // from the requester's account, not typed
       run(
         `UPDATE mr_requests SET site_id=?, type=?, required_by=?, delivery_location=?, notes=?, requester_role=?, vehicle_type=?, offloading_method=?,
          offloading_crew=?, access_checked=?, storage_location=? WHERE id=?`,
@@ -188,6 +203,7 @@ export function saveDraft(ctx: Ctx, id: number | null, header: HeaderIn, linesIn
       log(ctx, "request", id, `Draft #${id}`, "Draft saved", { note: `${lines.length} line(s)` });
       return { id };
     }
+    h.requester_role = positionOf(ctx.cid, ctx.who.id); // from the account, not typed
     const newId = run(
       `INSERT INTO mr_requests (company_id, site_id, type, required_by, delivery_location, notes, requester_role, vehicle_type, offloading_method, offloading_crew,
        access_checked, storage_location, is_draft, requested_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
@@ -200,7 +216,7 @@ export function saveDraft(ctx: Ctx, id: number | null, header: HeaderIn, linesIn
   });
 }
 
-/** Submit: gives the request its number MRF-[SITE]-[YYYY]-[0001] and sends every line to Pending approval. */
+/** Submit: gives the request its number MRF-[SITE]-[YYYY]-[0001] and sends every line straight to the stock check (no approval yet). */
 export function submitRequest(ctx: Ctx, id: number): Result {
   const r = tx(() => {
     const req = getRequest(id, ctx.cid) || fail("Request not found.");
@@ -211,11 +227,12 @@ export function submitRequest(ctx: Ctx, id: number): Result {
     if (!req.required_by) fail("Required by (date and time) is required to submit.");
     const number = nextNumber(`MRF-${req.site_code}-${year()}`);
     run("UPDATE mr_requests SET number=?, is_draft=0, submitted_at=? WHERE id=?", number, now(), id);
-    run("UPDATE mr_request_lines SET status='pending_approval' WHERE request_id=?", id);
-    log(ctx, "request", id, number, "Submitted", { note: `${lines.length} line(s) sent for approval` });
+    // approved_qty carries the quantity through the stock check; the approver can still lower it for what has to be bought.
+    run("UPDATE mr_request_lines SET status='approved_stock_check', approved_qty=qty WHERE request_id=?", id);
+    log(ctx, "request", id, number, "Submitted", { note: `${lines.length} line(s) sent to the store for a stock check` });
     return number;
   });
-  const notice = notifyRequestForApproval(ctx.cid, id, false, ctx.who);
+  const notice = notifyStockCheck(ctx.cid, id, false, ctx.who);
   return { id, notice: `Submitted as ${r}. ${notice}` };
 }
 
@@ -243,8 +260,8 @@ export function approve(ctx: Ctx, requestId: number, decisions: Decision[], via 
         const q = s(d.qty) === "" ? Number(l.qty) : n(d.qty);
         if (!(q > 0)) fail(`Line ${l.line_no}: approved quantity must be above 0.`);
         if (q > Number(l.qty)) fail(`Line ${l.line_no}: you may approve less than asked, never more (asked ${qtyFmt(l.qty)}).`);
-        run("UPDATE mr_request_lines SET status='approved_stock_check', approved_qty=?, approved_by=?, approved_at=?, reject_reason=NULL WHERE id=?", q, ctx.who.id, now(), l.id);
-        const what = q < Number(l.qty) ? `Approved ${qtyFmt(q)} of ${qtyFmt(l.qty)}` : `Approved ${qtyFmt(q)}`;
+        run("UPDATE mr_request_lines SET status='to_buy', approved_qty=?, approved_by=?, approved_at=?, to_buy_at=?, to_buy_reminded_at=NULL, reject_reason=NULL WHERE id=?", q, ctx.who.id, now(), now(), l.id);
+        const what = q < Number(l.qty) ? `Approved to buy ${qtyFmt(q)} of ${qtyFmt(l.qty)}` : `Approved to buy ${qtyFmt(q)}`;
         log(ctx, "request", requestId, req.number, `Line ${l.line_no} ${what.toLowerCase()}`, { note: `${l.description}${via !== "app" ? ` (by ${via})` : ""}` });
         done.push(`Line ${l.line_no} (${l.description}): ${what} ${l.unit}`);
       } else if (d.action === "reject") {
@@ -259,17 +276,17 @@ export function approve(ctx: Ctx, requestId: number, decisions: Decision[], via 
     return done;
   });
   const notice = notifyRequestDecided(ctx.cid, requestId, out, ctx.who);
-  const approved = getLines(requestId).some((l) => l.status === "approved_stock_check");
+  const approved = getLines(requestId).some((l) => l.status === "to_buy");
   const req = getRequest(requestId, ctx.cid);
-  let next = "";
-  if (approved) next = keepsSite(ctx.who, req.site_id) ? "stock-check" : "The store keeper is next: they check stock.";
-  return { id: requestId, notice: `${out.length} line(s) decided. ${notice}`, next };
+  // Approved lines are ready for an LPO: someone who can raise one goes straight to it.
+  const next = approved && poCanEdit(ctx.who) ? `po:${req.site_id}` : "";
+  return { id: requestId, notice: `${out.length} line(s) decided.${approved ? " Next: raise the LPO." : ""} ${notice}`, next };
 }
 
 // =====================================================================================
 // Amend, cancel, delete
 // =====================================================================================
-const AMENDABLE = ["pending_approval", "approved_stock_check", "to_buy", "in_stock"];
+const AMENDABLE = ["approved_stock_check", "pending_approval", "to_buy", "in_stock"];
 
 export function amendLine(ctx: Ctx, lineId: number, changes: { description?: unknown; unit?: unknown; qty?: unknown; est_price?: unknown; location_of_use?: unknown; purpose?: unknown }, reasonIn: unknown): Result {
   const reason = s(reasonIn);
@@ -290,7 +307,7 @@ export function amendLine(ctx: Ctx, lineId: number, changes: { description?: unk
     if (!next.description) fail("Item description is required.");
     if (!UNITS.includes(next.unit)) fail("Choose a unit.");
     if (!(next.qty > 0)) fail("Quantity must be above 0.");
-    if (!(next.est_price > 0)) fail("Estimated unit price must be above 0.");
+    if (!(next.est_price >= 0)) fail("Estimated unit price cannot be negative.");
     const changed = (Object.keys(next) as (keyof typeof next)[]).filter((k) => String(next[k] ?? "") !== String(l[k] ?? ""));
     if (!changed.length) fail("Nothing was changed.");
     const backToApproval = changed.some((k) => ["description", "unit", "qty"].includes(k));
@@ -300,18 +317,20 @@ export function amendLine(ctx: Ctx, lineId: number, changes: { description?: unk
       next.description, next.unit, next.qty, next.est_price, next.location_of_use, next.purpose, lineId,
     );
     if (backToApproval) {
+      // Back to the start of the flow: the store checks stock again, and only what is then missing needs approval to buy.
       const kind = changed.includes("description") ? toolKind(ctx.cid, next.description, l.is_tool) : l.is_tool;
       run(
-        `UPDATE mr_request_lines SET status='pending_approval', approved_qty=NULL, approved_by=NULL, approved_at=NULL, stock_qty=NULL,
-         stock_checked_by=NULL, stock_checked_at=NULL, item_id=?, is_tool=? WHERE id=?`, matchItem(ctx.cid, next.description, next.unit, kind), kind, lineId,
+        `UPDATE mr_request_lines SET status='approved_stock_check', approved_qty=?, approved_by=NULL, approved_at=NULL, stock_qty=NULL,
+         stock_checked_by=NULL, stock_checked_at=NULL, to_buy_at=NULL, to_buy_reminded_at=NULL, item_id=?, is_tool=? WHERE id=?`,
+        next.qty, matchItem(ctx.cid, next.description, next.unit, kind), kind, lineId,
       );
       if (kind !== l.is_tool) run("UPDATE mr_requests SET type=? WHERE id=?", typeOf(getLines(l.request_id).map((x) => x.is_tool)), l.request_id);
-      log(ctx, "request", l.request_id, l.req_number, `Line ${l.line_no} sent back for approval`, { note: "Quantity, item or unit changed: approval and stock check cleared" });
+      log(ctx, "request", l.request_id, l.req_number, `Line ${l.line_no} sent back to the stock check`, { note: "Quantity, item or unit changed: stock check and approval cleared" });
     }
     return { requestId: l.request_id as number, backToApproval };
   });
-  const notice = res.backToApproval ? notifyRequestForApproval(ctx.cid, res.requestId, true, ctx.who) : "";
-  return { id: res.requestId, notice: res.backToApproval ? `Line sent back to the approver. ${notice}` : "Line amended; approval kept." };
+  const notice = res.backToApproval ? notifyStockCheck(ctx.cid, res.requestId, true, ctx.who) : "";
+  return { id: res.requestId, notice: res.backToApproval ? `Line sent back to the store for a new stock check. ${notice}` : "Line amended; stock check and approval kept." };
 }
 
 export function cancelRequest(ctx: Ctx, requestId: number, reasonIn: unknown): Result {
@@ -323,6 +342,7 @@ export function cancelRequest(ctx: Ctx, requestId: number, reasonIn: unknown): R
     if (req.closed_at || req.cancelled_at) fail("This request is already closed or cancelled.");
     if (!reason) fail("A reason is required to cancel.");
     const lines = getLines(requestId);
+    if (lines.length && lines.every((l) => l.status === "rejected")) fail("Every line was rejected, so the request is already finished.");
     if (lines.some((l) => COMMITTED_LINE.includes(l.status))) fail("Something on this request was already bought, delivered or issued, so it cannot be cancelled.");
     run("UPDATE mr_request_lines SET status='cancelled' WHERE request_id=? AND status NOT IN ('rejected','cancelled')", requestId);
     run("UPDATE mr_requests SET cancelled_at=?, cancel_reason=? WHERE id=?", now(), reason, requestId);
@@ -338,7 +358,7 @@ export function deleteRequest(ctx: Ctx, requestId: number, reasonIn: unknown): R
     const req = getRequest(requestId, ctx.cid) || fail("Request not found.");
     const lines = getLines(requestId);
     const ref = requestRef(req);
-    const waiting = lines.every((l) => ["draft", "pending_approval", "rejected"].includes(l.status));
+    const waiting = lines.every((l) => ["draft", "approved_stock_check", "pending_approval", "rejected"].includes(l.status));
     const ownEarly = req.requested_by === ctx.who.id && (req.is_draft || (waiting && !req.cancelled_at));
     const onPo = Number(val(`SELECT COUNT(*) FROM mr_po_lines WHERE request_line_id IN (SELECT id FROM mr_request_lines WHERE request_id=?)`, requestId)) > 0;
     const issued = lines.some((l) => l.issued_qty || ["issued", "tools_out", "returned"].includes(l.status));
@@ -381,41 +401,48 @@ export function stockCheck(ctx: Ctx, lineId: number, input: { item_id?: unknown;
     const free = itemId ? freeStock(itemId, l.site_id, lineId) : 0;
     const result = s(input.result) || "auto";
     const stamp = [ctx.who.id, now()] as const;
+    // In stock: ready to issue, no approval needed. Not (enough) in stock: waits for the one approval to buy.
     const toStock = (q: number) => run("UPDATE mr_request_lines SET status='in_stock', stock_qty=?, stock_checked_by=?, stock_checked_at=? WHERE id=?", q, ...stamp, lineId);
-    const toBuy = () => run("UPDATE mr_request_lines SET status='to_buy', stock_qty=NULL, stock_checked_by=?, stock_checked_at=? WHERE id=?", ...stamp, lineId);
+    const toApproval = () => run("UPDATE mr_request_lines SET status='pending_approval', stock_qty=NULL, stock_checked_by=?, stock_checked_at=? WHERE id=?", ...stamp, lineId);
     let msg: string;
-    let buying = false;
     if (result === "in_stock") {
       if (!itemId) fail("Link the line to a stock item first.");
       if (free < need) fail(`Not enough free stock: the store has ${qtyFmt(free)} free, the line needs ${qtyFmt(need)}.`);
       toStock(need);
       msg = `In Stock – ready to issue (${qtyFmt(need)} ${l.unit})`;
     } else if (result === "buy" || !itemId || free <= 0) {
-      toBuy();
-      buying = true;
-      msg = "Not in stock – to buy";
+      toApproval();
+      msg = "Not in stock – waiting for approval to buy";
     } else if (free >= need) {
       toStock(need);
       msg = `In Stock – ready to issue (${qtyFmt(need)} ${l.unit})`;
     } else {
-      // Part in stock: the line keeps what the store has, a new line is added for the rest (to buy), with the same approval.
+      // Part in stock: the line keeps what the store has (ready to issue), a new line is added for the rest, which needs approval to buy.
       const rest = need - free;
       run("UPDATE mr_request_lines SET qty=?, approved_qty=?, status='in_stock', stock_qty=?, stock_checked_by=?, stock_checked_at=? WHERE id=?", free, free, free, ...stamp, lineId);
       const lineNo = Number(val("SELECT MAX(line_no) FROM mr_request_lines WHERE request_id=?", l.request_id)) + 1;
       run(
         `INSERT INTO mr_request_lines (request_id, line_no, description, unit, qty, est_price, location_of_use, purpose, has_expiry, shelf_life, storage_condition, expiry_risk,
-          item_id, is_tool, status, approved_qty, approved_by, approved_at, stock_checked_by, stock_checked_at, parent_line_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'to_buy', ?,?,?,?,?,?)`,
+          item_id, is_tool, status, approved_qty, stock_checked_by, stock_checked_at, parent_line_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending_approval', ?,?,?,?)`,
         l.request_id, lineNo, l.description, l.unit, rest, l.est_price, l.location_of_use, l.purpose, l.has_expiry, l.shelf_life, l.storage_condition, l.expiry_risk,
-        itemId, l.is_tool, rest, l.approved_by, l.approved_at, ...stamp, lineId,
+        itemId, l.is_tool, rest, ...stamp, lineId,
       );
-      buying = true;
-      msg = `Split: ${qtyFmt(free)} ${l.unit} in stock, ${qtyFmt(rest)} ${l.unit} to buy (new line ${lineNo})`;
+      msg = `Split: ${qtyFmt(free)} ${l.unit} in stock, ${qtyFmt(rest)} ${l.unit} to buy (new line ${lineNo}, waiting for approval)`;
     }
     log(ctx, "request", l.request_id, l.req_number, `Line ${l.line_no} stock checked`, { note: `${l.description}: ${msg}` });
-    return { requestId: l.request_id as number, msg, buying };
+    const after = getLines(l.request_id);
+    return {
+      requestId: l.request_id as number, msg,
+      // The approver is emailed once, when the whole request is checked, not once per line.
+      checkDone: !after.some((x) => x.status === "approved_stock_check"),
+      needApproval: after.some((x) => x.status === "pending_approval"),
+    };
   });
-  const notice = out.buying ? notifyToBuy(ctx.cid, out.requestId, ctx.who) : "";
+  let notice = "";
+  if (out.checkDone) notice = out.needApproval
+    ? `Stock check done: the items not in stock went to the approver. ${notifyRequestForApproval(ctx.cid, out.requestId, false, ctx.who)}`
+    : "Stock check done: everything is in stock and ready to issue (no approval needed).";
   return { id: out.requestId, notice: `${out.msg}. ${notice}`.trim() };
 }
 
@@ -491,29 +518,60 @@ function insertPoLines(ctx: Ctx, poId: number, number: string, lines: CleanPoLin
   }
 }
 
+/**
+ * One approval in the whole flow. Lines from a request were already approved to buy (after the stock check), so an LPO
+ * made only of them needs no second approval: it goes to the supplier. A line bought directly (no request) has had no
+ * approval at all, so an LPO with one goes to the purchase approver once.
+ */
+const needsPoApproval = (lines: { kind: string }[]) => lines.some((l) => l.kind === "direct");
+const directCount = (poId: number) => Number(val("SELECT COUNT(*) FROM mr_po_lines WHERE po_id=? AND request_line_id IS NULL", poId));
+
+/**
+ * An approved LPO goes out: emailed to the supplier (LPO PDF attached, replies to whoever did the step), then marked Sent,
+ * and Accounts get their copy. Without a supplier email, or with email off, it stays "Ready – email to supplier".
+ */
+function sendOut(ctx: Ctx, poId: number): string {
+  const po = getPo(poId, ctx.cid);
+  const email = s(po.supplier_email);
+  if (!email) return `${po.supplier_name} has no email address: add it on the supplier page and press “Email LPO to supplier”, or send the LPO yourself and press “Mark sent to supplier”.`;
+  const r = notifyPoToSupplier(ctx.cid, poId, ctx.who);
+  if (!r.delivered) return `${r.notice} The LPO is ready to send: press “Mark sent to supplier” once it has gone.`;
+  run("UPDATE mr_pos SET status='sent', sent_at=? WHERE id=? AND status='approved'", now(), poId);
+  log(ctx, "po", poId, po.number, "LPO emailed to supplier", { note: email });
+  return `${r.notice} ${notifyPoToAccounts(ctx.cid, poId, ctx.who)}`;
+}
+
+/** After saving (not as a draft): either the one approval (direct purchases), or straight out to the supplier. */
+function releasePo(ctx: Ctx, poId: number, kind: "raised" | "edited"): string {
+  if (directCount(poId) > 0) return `Waiting for purchase approval (it has items bought directly, with no approved request). ${notifyPoForApproval(ctx.cid, poId, kind, ctx.who)}`;
+  return sendOut(ctx, poId);
+}
+
 export function createPo(ctx: Ctx, header: PoHeaderIn, linesIn: PoLineIn[], asDraft = false): Result {
   if (!poCanEdit(ctx.who)) fail("Only a manager, a request approver or a purchase approver can raise a PO.");
   const id = tx(() => {
     const p = cleanPo(ctx, header, linesIn);
     const number = nextNumber(`LPO-${year()}`);
+    const status = asDraft ? "draft" : needsPoApproval(p.lines) ? "pending_approval" : "approved";
     const poId = run(
       `INSERT INTO mr_pos (company_id, number, site_id, supplier_id, status, payment_terms, delivery_date, contact_person, quotation_ref, quotation_date, notes, vat_rate, created_by, created_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ctx.cid, number, p.site_id, p.supplier_id, asDraft ? "draft" : "pending_approval", p.payment_terms, p.delivery_date, p.contact_person, p.quotation_ref, p.quotation_date, p.notes, p.vat_rate, ctx.who.id, now(),
+      ctx.cid, number, p.site_id, p.supplier_id, status, p.payment_terms, p.delivery_date, p.contact_person, p.quotation_ref, p.quotation_date, p.notes, p.vat_rate, ctx.who.id, now(),
     ).id;
     insertPoLines(ctx, poId, number, p.lines, true);
     const direct = p.lines.filter((l) => l.kind === "direct").length;
-    log(ctx, "po", poId, number, asDraft ? "PO saved as draft" : "PO raised", { note: `${p.lines.length} line(s)${direct ? `, ${direct} bought directly (no request)` : ""}, ${asDraft ? "not sent for approval yet" : "waiting for purchase approval"}` });
+    const next = asDraft ? "not sent yet" : status === "pending_approval" ? "waiting for purchase approval" : "lines already approved to buy, going to the supplier";
+    log(ctx, "po", poId, number, asDraft ? "PO saved as draft" : "PO raised", { note: `${p.lines.length} line(s)${direct ? `, ${direct} bought directly (no request)` : ""}, ${next}` });
     return poId;
   });
-  if (asDraft) return { id, notice: `PO ${getPo(id, ctx.cid).number} saved as a draft. Nobody is emailed until you submit it for purchase approval.` };
-  const notice = notifyPoForApproval(ctx.cid, id, "raised", ctx.who);
-  return { id, notice: `PO ${getPo(id, ctx.cid).number} raised. ${notice}` };
+  const number = getPo(id, ctx.cid).number;
+  if (asDraft) return { id, notice: `PO ${number} saved as a draft. Nobody is emailed until you submit it.` };
+  return { id, notice: `PO ${number} raised. ${releasePo(ctx, id, "raised")}` };
 }
 
 export const PO_EDITABLE = ["draft", "pending_approval", "rejected", "approved"];
 
-/** Editing a PO is allowed until it is sent. Any change sends it back for approval; lines taken off go back to "to buy". */
+/** Editing a PO is allowed until it is sent. Saving releases it again (approval only for direct purchases); lines taken off go back to "to buy". */
 export function updatePo(ctx: Ctx, poId: number, header: PoHeaderIn, linesIn: PoLineIn[], asDraft = false): Result {
   if (!poCanEdit(ctx.who)) fail("You cannot edit POs.");
   let wasDraft = false;
@@ -521,7 +579,7 @@ export function updatePo(ctx: Ctx, poId: number, header: PoHeaderIn, linesIn: Po
     const po = getPo(poId, ctx.cid) || fail("PO not found.");
     if (!PO_EDITABLE.includes(po.status)) fail("A PO can be edited only until it is sent to the supplier.");
     wasDraft = po.status === "draft";
-    if (asDraft && !wasDraft) fail("Only a draft PO can be saved as a draft. This one was already sent for purchase approval.");
+    if (asDraft && !wasDraft) fail("Only a draft PO can be saved as a draft. This one was already submitted.");
     const old = getPoLines(poId);
     const p = cleanPo(ctx, header, linesIn, old.map((l: any) => l.request_line_id).filter(Boolean));
     if (p.site_id !== po.site_id) fail("A PO's site cannot be changed. Cancel it and raise a new one.");
@@ -536,30 +594,43 @@ export function updatePo(ctx: Ctx, poId: number, header: PoHeaderIn, linesIn: Po
     insertPoLines(ctx, poId, po.number, p.lines, false);
     const fields = ["supplier_id", "payment_terms", "delivery_date", "contact_person", "quotation_ref", "quotation_date", "notes", "vat_rate"] as const;
     for (const f of fields) if (String(po[f] ?? "") !== String((p as any)[f] ?? "")) log(ctx, "po", poId, po.number, "PO edited", { field: f, old: po[f], new: (p as any)[f] });
+    const status = asDraft ? "draft" : needsPoApproval(p.lines) ? "pending_approval" : "approved";
     run(
       `UPDATE mr_pos SET supplier_id=?, payment_terms=?, delivery_date=?, contact_person=?, quotation_ref=?, quotation_date=?, notes=?, vat_rate=?,
        status=?, decided_by=NULL, decided_at=NULL, reject_reason=NULL WHERE id=?`,
-      p.supplier_id, p.payment_terms, p.delivery_date, p.contact_person, p.quotation_ref, p.quotation_date, p.notes, p.vat_rate, asDraft ? "draft" : "pending_approval", poId,
+      p.supplier_id, p.payment_terms, p.delivery_date, p.contact_person, p.quotation_ref, p.quotation_date, p.notes, p.vat_rate, status, poId,
     );
-    log(ctx, "po", poId, po.number, asDraft ? "Draft saved" : wasDraft ? "Draft submitted for purchase approval" : "PO edited — sent back for purchase approval", { note: `${p.lines.length} line(s)` });
+    const what = status === "pending_approval" ? "sent for purchase approval" : "going to the supplier";
+    log(ctx, "po", poId, po.number, asDraft ? "Draft saved" : wasDraft ? `Draft submitted — ${what}` : `PO edited — ${what}`, { note: `${p.lines.length} line(s)` });
   });
-  if (asDraft) return { id: poId, notice: "Draft saved. Nobody is emailed until you submit it for purchase approval." };
-  const notice = notifyPoForApproval(ctx.cid, poId, wasDraft ? "raised" : "edited", ctx.who);
-  return { id: poId, notice: `${wasDraft ? "PO submitted for purchase approval." : "PO updated and sent back for purchase approval."} ${notice}` };
+  if (asDraft) return { id: poId, notice: "Draft saved. Nobody is emailed until you submit it." };
+  return { id: poId, notice: `${wasDraft ? "PO submitted." : "PO updated."} ${releasePo(ctx, poId, wasDraft ? "raised" : "edited")}` };
 }
 
-/** A draft PO goes to the purchase approvers as it is. */
+/** A draft PO is released as it is: to the supplier, or (with direct purchases) to the purchase approver. */
 export function submitPoDraft(ctx: Ctx, poId: number): Result {
   if (!poCanEdit(ctx.who)) fail("You cannot submit POs.");
   const po = getPo(poId, ctx.cid) || fail("PO not found.");
   if (po.status !== "draft") fail("Only a draft PO can be submitted.");
   if (!getPoLines(poId).length) fail("Add at least one line before submitting.");
   tx(() => {
-    run("UPDATE mr_pos SET status='pending_approval' WHERE id=?", poId);
-    log(ctx, "po", poId, po.number, "Draft submitted for purchase approval");
+    const status = directCount(poId) > 0 ? "pending_approval" : "approved";
+    run("UPDATE mr_pos SET status=? WHERE id=?", status, poId);
+    log(ctx, "po", poId, po.number, status === "pending_approval" ? "Draft submitted for purchase approval" : "Draft submitted — going to the supplier");
   });
-  const notice = notifyPoForApproval(ctx.cid, poId, "raised", ctx.who);
-  return { id: poId, notice: `${po.number} submitted for purchase approval. ${notice}` };
+  return { id: poId, notice: `${po.number} submitted. ${releasePo(ctx, poId, "raised")}` };
+}
+
+/** “Email LPO to supplier”: the first time for a ready LPO (e.g. after adding the supplier's email), or again for a sent one. */
+export function emailPoToSupplier(ctx: Ctx, poId: number): Result {
+  if (!poCanEdit(ctx.who)) fail("You cannot send POs.");
+  const po = getPo(poId, ctx.cid) || fail("PO not found.");
+  if (po.status === "approved") return { id: poId, notice: sendOut(ctx, poId) };
+  if (!["sent", "confirmed", "partially_delivered"].includes(po.status)) fail("Only an approved or sent LPO can be emailed to the supplier.");
+  if (!s(po.supplier_email)) fail(`${po.supplier_name} has no email address. Add it on the supplier page first.`);
+  const r = notifyPoToSupplier(ctx.cid, poId, ctx.who, true);
+  if (r.delivered) log(ctx, "po", poId, po.number, "LPO emailed to supplier again", { note: s(po.supplier_email) });
+  return { id: poId, notice: r.notice };
 }
 
 export function decidePo(ctx: Ctx, poId: number, approveIt: boolean, reasonIn: unknown, via = "app"): Result {
@@ -574,7 +645,9 @@ export function decidePo(ctx: Ctx, poId: number, approveIt: boolean, reasonIn: u
     log(ctx, "po", poId, po.number, approveIt ? "Purchase approved" : "Purchase rejected", { note: `${reason}${via !== "app" ? ` (by ${via})` : ""}`.trim() || undefined });
   });
   const notice = notifyPoDecided(ctx.cid, poId, ctx.who);
-  return { id: poId, notice: `${approveIt ? "Purchase approved — send it to the supplier." : "Purchase rejected."} ${notice}` };
+  // Approved: it goes to the supplier straight away (and Accounts get their copy).
+  const out = approveIt ? sendOut(ctx, poId) : "";
+  return { id: poId, notice: `${approveIt ? "Purchase approved." : "Purchase rejected."} ${out} ${notice}`.replace(/\s+/g, " ").trim() };
 }
 
 /** Email 6 again ("send again"): new personal links for the purchase approvers; older links stop working. */
@@ -587,6 +660,13 @@ export function resendPoEmail(ctx: Ctx, poId: number): Result {
 }
 
 export function poTransition(ctx: Ctx, poId: number, to: "sent" | "confirmed" | "cancelled" | "closed", reasonIn?: unknown): Result {
+  const r = poTransitionTx(ctx, poId, to, reasonIn);
+  // Sent by hand (no supplier email, or sent outside the app): Accounts still get their copy of the LPO.
+  if (to === "sent") r.notice = `${r.notice} ${notifyPoToAccounts(ctx.cid, poId, ctx.who)}`;
+  return r;
+}
+
+function poTransitionTx(ctx: Ctx, poId: number, to: "sent" | "confirmed" | "cancelled" | "closed", reasonIn?: unknown): Result {
   const reason = s(reasonIn);
   return tx(() => {
     if (!poCanEdit(ctx.who)) fail("You cannot change POs.");
@@ -624,17 +704,47 @@ export function poTransition(ctx: Ctx, poId: number, to: "sent" | "confirmed" | 
   });
 }
 
+/** Proforma invoice from the supplier against an LPO: saved on the PO and emailed to Accounts (with the file), for payment. */
+export type ProformaIn = { file: string; original_name?: unknown; doc_ref?: unknown; amount?: unknown; notes?: unknown };
+
+export function uploadProforma(ctx: Ctx, poId: number, input: ProformaIn): Result {
+  const out = tx(() => {
+    if (!canUploadProforma(ctx.who)) fail("Only whoever raises LPOs, or Accounts, can upload a proforma invoice.");
+    const po = getPo(poId, ctx.cid) || fail("PO not found.");
+    if (!PO_OUT.includes(po.status)) fail("A proforma invoice can be uploaded once the LPO has been sent to the supplier.");
+    if (!input.file) fail("Choose the proforma invoice file (PDF or photo).");
+    const amountText = s(input.amount);
+    const amount = amountText === "" ? null : n(amountText);
+    if (amount !== null && !(amount > 0)) fail("Proforma amount must be above 0 (or leave it empty).");
+    const ref = s(input.doc_ref);
+    const docId = run(
+      "INSERT INTO mr_po_docs (company_id, po_id, kind, file, original_name, doc_ref, amount, notes, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+      ctx.cid, poId, "proforma", input.file, s(input.original_name) || null, ref || null, amount, s(input.notes) || null, ctx.who.id, now(),
+    ).id;
+    run("UPDATE mr_pos SET proforma_at=? WHERE id=?", now(), poId);
+    const again = Number(val("SELECT COUNT(*) FROM mr_po_docs WHERE po_id=? AND kind='proforma'", poId)) > 1;
+    log(ctx, "po", poId, po.number, again ? "Revised proforma invoice uploaded" : "Proforma invoice uploaded",
+      { note: [ref && `No. ${ref}`, amount !== null && `AED ${money(amount)}`, s(input.original_name)].filter(Boolean).join(" · ") || undefined });
+    return { docId, number: po.number as string };
+  });
+  const notice = notifyProforma(ctx.cid, poId, out.docId, ctx.who);
+  return { id: poId, notice: `Proforma invoice saved on ${out.number}. ${notice}` };
+}
+
 export function logPayment(ctx: Ctx, poId: number, refIn: unknown): Result {
   const ref = s(refIn);
-  return tx(() => {
+  const r = tx(() => {
     if (!canLogPayment(ctx.who)) fail("Only Accounts (or an admin) logs payments.");
     const po = getPo(poId, ctx.cid) || fail("PO not found.");
-    if (!["sent", "confirmed", "partially_delivered", "fully_delivered", "closed"].includes(po.status)) fail("A payment can be logged only after the PO was sent.");
+    if (!PO_OUT.includes(po.status)) fail("A payment can be logged only after the PO was sent.");
     if (!ref) fail("Payment reference is required.");
     run("UPDATE mr_pos SET payment_ref=?, paid_at=?, paid_by=? WHERE id=?", ref, now(), ctx.who.id, poId);
-    log(ctx, "po", poId, po.number, "Payment logged", { field: "payment_ref", old: po.payment_ref, new: ref });
-    return { id: poId, notice: "Payment logged." };
+    log(ctx, "po", poId, po.number, po.payment_ref ? "Payment updated" : "Payment logged", { field: "payment_ref", old: po.payment_ref, new: ref });
+    return { first: !po.payment_ref };
   });
+  // First payment: purchasing and the store are told the supplier can now deliver.
+  const notice = r.first ? notifyPaid(ctx.cid, poId, ctx.who) : "";
+  return { id: poId, notice: `Payment logged. ${notice}`.trim() };
 }
 
 // =====================================================================================
@@ -655,6 +765,7 @@ export function receive(ctx: Ctx, poId: number, head: { location: unknown; dn_re
       .map((li) => ({ li, qty: s(li.qty) === "" ? 0 : n(li.qty), rej: s(li.rejected) === "" ? 0 : n(li.rejected) }))
       .filter((w) => w.qty > 0 || w.rej > 0 || Number.isNaN(w.qty) || Number.isNaN(w.rej));
     if (!work.length) fail("Enter a quantity received (or rejected) for at least one line.");
+    if (new Set(work.map((w) => Number(w.li.po_line_id))).size !== work.length) fail("The same PO line is listed twice in this delivery. Enter it once.");
     const number = nextNumber(`GRN-${year()}`);
     const grnId = run(
       `INSERT INTO mr_grns (company_id, number, po_id, site_id, location, dn_ref, photo, received_by, created_at,
@@ -826,20 +937,32 @@ export function returnTool(ctx: Ctx, lineId: number, input: { condition: unknown
   });
 }
 
+/**
+ * Close a request. Issuing to site is optional: lines still in the store (In Stock, or Delivered and not issued) become
+ * "Kept in store", and their goods stay in the store's stock, free for other requests. Tools out must come back first,
+ * and anything still waiting for the stock check, approval, an LPO or a delivery keeps the request open.
+ */
 export function closeRequest(ctx: Ctx, requestId: number): Result {
   return tx(() => {
     const req = getRequest(requestId, ctx.cid) || fail("Request not found.");
     if (!keepsSite(ctx.who, req.site_id)) fail("Only the store keeper or a manager can close a request.");
     if (req.is_draft) fail("A draft cannot be closed.");
     if (req.closed_at) fail("Already closed.");
+    if (req.cancelled_at) fail("A cancelled request cannot be closed.");
     const lines = getLines(requestId);
-    const open = lines.filter((l) => !FINAL_LINE.includes(l.status));
-    if (open.length) fail(`Every line must be Issued, Returned, Rejected or Cancelled first (line ${open.map((l) => l.line_no).join(", ")} still open).`);
+    if (!lines.length || lines.every((l) => ["rejected", "cancelled"].includes(l.status))) fail("Every line was rejected or cancelled, so there is nothing to close.");
+    const open = lines.filter((l) => !FINAL_LINE.includes(l.status) && !CLOSE_IN_STORE.includes(l.status));
+    if (open.length) fail(`Line ${open.map((l) => l.line_no).join(", ")} is still on its way (tools out, or waiting for stock check, approval, LPO or delivery). Lines in the store can stay there; the rest must finish first.`);
     const noLoc = lines.filter((l) => ["issued", "returned"].includes(l.status) && !s(l.issue_location));
     if (noLoc.length) fail("Every issued line must have its exact location.");
+    const kept = lines.filter((l) => CLOSE_IN_STORE.includes(l.status));
+    for (const l of kept) {
+      run("UPDATE mr_request_lines SET status='kept_in_store' WHERE id=?", l.id);
+      log(ctx, "request", requestId, req.number, `Line ${l.line_no} kept in store`, { note: `${l.description}: not issued to site; stays in ${req.store_name}` });
+    }
     run("UPDATE mr_requests SET closed_at=?, closed_by=? WHERE id=?", now(), ctx.who.id, requestId);
-    log(ctx, "request", requestId, req.number, "Closed");
-    return { id: requestId, notice: `${req.number} closed.` };
+    log(ctx, "request", requestId, req.number, "Closed", { note: kept.length ? `${kept.length} line(s) not issued, kept in store` : undefined });
+    return { id: requestId, notice: `${req.number} closed.${kept.length ? ` ${kept.length} line(s) not issued stay in ${req.store_name}.` : ""}` };
   });
 }
 
@@ -1074,7 +1197,7 @@ export function removeRole(ctx: Ctx, roleId: number): Result {
 
 export function saveSettings(ctx: Ctx, values: Record<string, unknown>): Result {
   needSettings(ctx);
-  const allowed = ["stale_days", "vat_rate", "tool_approval_threshold", "allow_self_approve", "report_to", "new_request_cc", "signer_title", "default_contact", "lpo_letterhead", "lpo_signature", "lpo_stamp", "auto_enabled", ...AUTO_SETTINGS.map((a) => a.key)];
+  const allowed = ["stale_days", "vat_rate", "tool_approval_threshold", "allow_self_approve", "report_to", "new_request_cc", "accounts_emails", "signer_title", "default_contact", "lpo_letterhead", "lpo_signature", "lpo_stamp", "auto_enabled", ...AUTO_SETTINGS.map((a) => a.key)];
   tx(() => {
     for (const [k, v] of Object.entries(values)) {
       if (!allowed.includes(k)) continue;
@@ -1091,7 +1214,7 @@ export function saveSettings(ctx: Ctx, values: Record<string, unknown>): Result 
         if (!(value !== "" && Number.isInteger(n(value)) && n(value) >= 0)) fail(`${label}: enter a whole number, 0 or more.`);
         value = String(n(value));
       }
-      if (k === "report_to" || k === "new_request_cc") {
+      if (k === "report_to" || k === "new_request_cc" || k === "accounts_emails") {
         const bad = value.split(",").map((x) => x.trim()).filter(Boolean).filter((e) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e));
         if (bad.length) fail(`Not an email address: ${bad.join(", ")}`);
       }
@@ -1115,15 +1238,18 @@ export function saveSite(ctx: Ctx, id: number | null, input: { code: unknown; na
   const active = s(input.active) === "0" ? 0 : 1;
   const dup = val("SELECT id FROM mr_sites WHERE company_id=? AND code=? AND id<>?", ctx.cid, code, id || 0);
   if (dup) fail(`Code ${code} is already used in this company.`);
-  // Map pin: blank = none. Accepts "25.0612, 55.2081" pasted from Google Maps in the latitude box.
+  // Map pin: no longer shown in the app (location is typed text only). Not given = keep what the site has.
+  const keepPin = id != null && input.lat === undefined && input.lng === undefined && input.radius_m === undefined;
+  const oldPin = keepPin ? siteOf(ctx, id!) : null;
   let latS = s(input.lat), lngS = s(input.lng);
   if (latS.includes(",") && !lngS) [latS, lngS] = latS.split(",").map((x) => x.trim());
   let lat: number | null = null, lng: number | null = null;
-  if (latS || lngS) {
+  if (oldPin) { lat = oldPin.lat ?? null; lng = oldPin.lng ?? null; }
+  else if (latS || lngS) {
     lat = Number(latS); lng = Number(lngS);
     if (!validLatLng(lat, lng)) fail("Map location: give latitude and longitude, e.g. 25.0612 and 55.2081 (or paste “25.0612, 55.2081” from Google Maps).");
   }
-  const radius = s(input.radius_m) === "" ? 300 : Math.round(n(input.radius_m));
+  const radius = oldPin ? Number(oldPin.radius_m ?? 300) : s(input.radius_m) === "" ? 300 : Math.round(n(input.radius_m));
   if (!(radius >= 30 && radius <= 5000)) fail("Allowed distance must be between 30 and 5000 metres.");
   if (id) {
     const old = siteOf(ctx, id);
@@ -1151,7 +1277,18 @@ export function removeZone(ctx: Ctx, zoneId: number): Result {
 }
 
 // ---------- users (admin) ----------
-export function createUser(ctx: Ctx, input: { name: unknown; email: unknown; password: unknown; is_admin?: unknown; pages?: string[] }): Result {
+/** Position / job title (e.g. Site Engineer): filled in automatically as "Requester's role" on that person's requests. */
+export function setUserTitle(ctx: Ctx, userId: number, titleIn: unknown): Result {
+  if (!ctx.who.isAdmin) fail("Only Owner/Admin can change a user's position.");
+  const title = s(titleIn).slice(0, 80);
+  const u = one<any>("SELECT * FROM users WHERE id=? AND deleted_at IS NULL", userId) || fail("User not found.");
+  if ((u.job_title ?? "") === title) return { notice: "No change." };
+  run("UPDATE users SET job_title=? WHERE id=?", title || null, userId);
+  log(ctx, "settings", null, "Users", "Position changed", { note: `${u.name}: ${u.job_title || "none"} → ${title || "none"}` });
+  return { notice: `Position saved for ${u.name}.` };
+}
+
+export function createUser(ctx: Ctx, input: { name: unknown; email: unknown; password: unknown; is_admin?: unknown; pages?: string[]; job_title?: unknown }): Result {
   if (!ctx.who.isAdmin) fail("Only Owner/Admin can add users.");
   const name = s(input.name);
   const email = s(input.email).toLowerCase();
@@ -1160,7 +1297,7 @@ export function createUser(ctx: Ctx, input: { name: unknown; email: unknown; pas
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail("A valid email is required.");
   if (pw.length < 6) fail("Password must be at least 6 characters.");
   if (val("SELECT id FROM users WHERE email=?", email)) fail("A user with that email already exists.");
-  const id = run("INSERT INTO users (name, email, password_hash, is_admin, created_at) VALUES (?,?,?,?,?)", name, email, hashPassword(pw), s(input.is_admin) === "1" ? 1 : 0, now()).id;
+  const id = run("INSERT INTO users (name, email, password_hash, is_admin, created_at, job_title) VALUES (?,?,?,?,?,?)", name, email, hashPassword(pw), s(input.is_admin) === "1" ? 1 : 0, now(), s(input.job_title).slice(0, 80) || null).id;
   const pages = s(input.is_admin) === "1" ? [] : (input.pages ?? []).filter((p) => PAGES[p]);
   for (const p of new Set(pages)) run("INSERT OR IGNORE INTO user_pages (user_id, page) VALUES (?,?)", id, p);
   log(ctx, "settings", null, "Users", "User added", { note: `${name} <${email}>${pages.length ? ` · pages: ${pages.map((p) => PAGES[p]).join(", ")}` : ""}` });

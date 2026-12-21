@@ -11,8 +11,7 @@ import { History } from "lucide-react";
 import Link from "next/link";
 import DeliveryNoteReader from "@/components/DeliveryNoteReader";
 import Combo from "@/components/Combo";
-import GpsCapture from "@/components/GpsCapture";
-import { all, one } from "@/lib/db";
+import { all } from "@/lib/db";
 import { dnReaderReady } from "@/lib/dnreader";
 
 export default async function ReceivePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
@@ -25,7 +24,6 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
   if (!["approved", "sent", "confirmed", "partially_delivered"].includes(po.status)) redirect(`/pos/${po.id}?err=Goods can be received only on a PO that is approved, sent, confirmed or partly delivered.`);
   const lines = getPoLines(po.id).filter((l: any) => Number(l.received_qty) < Number(l.qty));
   const zones = zonesFor(po.site_id);
-  const site = one<any>("SELECT lat, lng, radius_m FROM mr_sites WHERE id=?", po.site_id);
   // Deliveries already received on this LPO, so the store keeper sees that this truck is the rest of the order.
   const earlier = all<any>(
     `SELECT g.id, g.number, g.created_at, g.dn_ref, u.name received_by_name,
@@ -37,6 +35,11 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
       <PageHead eyebrow={<Link href="/receiving" className="hover:text-slate-700">Receiving</Link>} title={`Receive goods — ${po.number}`}
         sub={`${po.supplier_name} → ${po.store_name}. Count what is on the truck and type only what arrived, reject anything wet, torn or damaged with a reason, and say exactly where it was placed.`} />
       <Flash sp={sp} />
+      {!po.paid_at && (
+        <div role="note" className="mb-4 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-600/20">
+          <b>Not paid yet:</b> Accounts has not logged a payment for {po.number}. Normally the supplier delivers after payment. You can still receive the goods if they arrived — tell purchasing.
+        </div>
+      )}
       {earlier.length > 0 && (
         <div className="mb-4 flex items-start gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-950 ring-1 ring-amber-200" data-testid="earlier-deliveries">
           <History className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -55,7 +58,6 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
           <div><label className="label" htmlFor="dn_ref">Delivery note reference</label><input id="dn_ref" name="dn_ref" className="input" /></div>
           <div className="hidden sm:block" aria-hidden />
           <DeliveryNoteReader poId={po.id} ready={dnReaderReady()} />
-          <GpsCapture site={{ name: po.site_name, lat: site?.lat ?? null, lng: site?.lng ?? null, radius: site?.radius_m ?? 300 }} secureUrl={process.env.APP_HTTPS_URL || ""} />
         </section>
         <ReceiveLines today={today()} reasons={[...REJECT_REASONS]} lines={lines.map((l: any) => ({
           id: l.id, description: l.description, unit: l.unit, qty: Number(l.qty), received: Number(l.received_qty),

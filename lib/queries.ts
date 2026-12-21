@@ -1,4 +1,5 @@
 import { all, one, val } from "./db";
+import { ROLES } from "./shared";
 
 export class MrError extends Error {}
 export function fail(msg: string): never {
@@ -46,6 +47,10 @@ export const canReports = (w: Who) => seesAll(w) || has(w, "reports") || canPage
 export const canSettings = (w: Who) => w.isAdmin || has(w, "settings") || canPage(w, "settings");
 export const canApproveRequests = (w: Who) => has(w, "request_approver");
 export const canLogPayment = (w: Who) => w.isAdmin || has(w, "accounts");
+/** The Accounts page: Accounts people, Owner/Admin, or anyone given the page on the Users page. */
+export const canAccounts = (w: Who) => canLogPayment(w) || canPage(w, "accounts");
+/** Whoever buys (raises LPOs) or pays can upload the supplier's proforma invoice. */
+export const canUploadProforma = (w: Who) => poCanEdit(w) || canLogPayment(w);
 export const canSeeSuppliers = (w: Who) => poCanEdit(w) || canReports(w) || canSettings(w);
 
 export function companyHasPurchaseApprover(cid: number): boolean {
@@ -89,13 +94,23 @@ export function canSeeRequest(w: Who, req: { requested_by: number; site_id: numb
 }
 
 // ---------- request status ----------
+// Order of the flow: stock check first, then (only for what is not in stock) the one approval to buy.
 const RANK: Record<string, number> = {
-  draft: 0, pending_approval: 1, approved_stock_check: 2, to_buy: 3, po_raised: 4, partially_delivered: 5,
-  delivered: 6, in_stock: 6, tools_out: 7, issued: 8, returned: 8,
+  draft: 0, approved_stock_check: 1, pending_approval: 2, to_buy: 3, po_raised: 4, partially_delivered: 5,
+  delivered: 6, in_stock: 6, tools_out: 7, issued: 8, returned: 8, kept_in_store: 8,
 };
-export const FINAL_LINE = ["issued", "returned", "rejected", "cancelled"];
+export const FINAL_LINE = ["issued", "returned", "kept_in_store", "rejected", "cancelled"];
 /** Statuses after which a line counts as bought, delivered or issued. */
-export const COMMITTED_LINE = ["po_raised", "partially_delivered", "delivered", "issued", "tools_out", "returned"];
+export const COMMITTED_LINE = ["po_raised", "partially_delivered", "delivered", "issued", "tools_out", "returned", "kept_in_store"];
+/** Issuing to site is optional: a request can be closed while these lines are still in the store (they become "Kept in store"). */
+export const CLOSE_IN_STORE = ["in_stock", "delivered"];
+
+/** Can the request be closed now? Every line is final, or waits in the store (in stock / delivered) to be issued later or never. */
+export function closable(req: any, lines: { status: string }[]): boolean {
+  if (req.is_draft || req.closed_at || req.cancelled_at || !lines.length) return false;
+  if (lines.every((l) => ["rejected", "cancelled"].includes(l.status))) return false;
+  return lines.every((l) => FINAL_LINE.includes(l.status) || CLOSE_IN_STORE.includes(l.status));
+}
 
 /** The request status is worked out from its lines: the least advanced open line sets it (mr_request_status). */
 export function requestStatus(req: any, lines: { status: string }[]): string {
@@ -112,28 +127,34 @@ export function requestStatus(req: any, lines: { status: string }[]): string {
 
 export type Step = { key: string; label: string; next: string };
 const STEPS: Step[] = [
-  { key: "submit", label: "Submitted", next: "Send for approval" },
-  { key: "approve", label: "Approved", next: "Approval" },
+  { key: "submit", label: "Submitted", next: "Submit for stock check" },
   { key: "stock", label: "Stock checked", next: "Stock check" },
-  { key: "buy", label: "Purchased", next: "Purchase" },
+  { key: "approve", label: "Approved to buy", next: "Approval to buy" },
+  { key: "buy", label: "LPO sent to supplier", next: "Raise LPO" },
+  { key: "pay", label: "Paid", next: "Proforma invoice & payment" },
   { key: "receive", label: "Received", next: "Delivery" },
-  { key: "issue", label: "Issued to site", next: "Issue to site" },
+  { key: "issue", label: "Issued to site (optional)", next: "Issue to site or close" },
   { key: "close", label: "Closed", next: "Close request" },
 ];
+/** Steps that exist only when something has to be bought. */
+const BUY_STEPS = ["approve", "buy", "pay", "receive"];
 /**
  * How far a request has come, for the request page and the small progress in the list. It follows the request status,
  * so a step counts as done only when no line is still waiting for it. `at` is the current step (steps.length = all done).
  * Buying steps appear only when something has to be bought. Null when the request was rejected or cancelled.
+ * `unpaid`: an LPO of this request was sent but Accounts has not logged its payment yet.
  */
-export function requestProgress(status: string, o: { bought: boolean; poWaiting: boolean }): { steps: Step[]; at: number; next: string } | null {
+export function requestProgress(status: string, o: { bought: boolean; poWaiting: boolean; unpaid?: boolean }): { steps: Step[]; at: number; next: string } | null {
   if (["rejected", "cancelled"].includes(status)) return null;
-  const steps = STEPS.filter((s) => o.bought || !["buy", "receive"].includes(s.key));
+  // A status on a buying step means something is being bought, whatever the caller worked out.
+  const buying = o.bought || ["pending_approval", "to_buy", "po_raised", "partially_delivered"].includes(status);
+  const steps = STEPS.filter((s) => buying || !BUY_STEPS.includes(s.key));
   if (status === "closed") return { steps, at: steps.length, next: "" };
   const key = ({
-    draft: "submit", pending_approval: "approve", approved_stock_check: "stock", to_buy: "buy", po_raised: o.poWaiting ? "buy" : "receive",
+    draft: "submit", approved_stock_check: "stock", pending_approval: "approve", to_buy: "buy", po_raised: o.poWaiting ? "buy" : o.unpaid ? "pay" : "receive",
     partially_delivered: "receive", delivered: "issue", in_stock: "issue", tools_out: "close", ready_to_close: "close",
   } as Record<string, string>)[status] ?? "submit";
-  const at = steps.findIndex((s) => s.key === key);
+  const at = Math.max(0, steps.findIndex((s) => s.key === key));
   return { steps, at, next: status === "tools_out" ? "Tool return" : steps[at].next };
 }
 
@@ -185,6 +206,14 @@ export function freeStock(itemId: number, siteId: number, exceptLineId = 0): num
 }
 
 // ---------- people ----------
+/** The requester's position on a request: the Position set on the Users page, else their roles in this company. */
+export function positionOf(cid: number, userId: number): string {
+  const title = String(val("SELECT job_title FROM users WHERE id=?", userId) ?? "").trim();
+  if (title) return title;
+  const roles = all<any>("SELECT DISTINCT role FROM mr_roles WHERE company_id=? AND user_id=? AND role NOT IN ('settings','reports') ORDER BY role", cid, userId);
+  return roles.map((r) => ROLES[r.role] ?? r.role).join(", ");
+}
+
 export function usersWithRole(cid: number, role: string, siteId?: number) {
   const rows = all<any>(
     `SELECT DISTINCT u.id, u.name, u.email FROM mr_roles r JOIN users u ON u.id=r.user_id
@@ -212,6 +241,14 @@ export function getPoLines(poId: number) {
      FROM mr_po_lines pl LEFT JOIN mr_request_lines l ON l.id=pl.request_line_id LEFT JOIN mr_requests r ON r.id=l.request_id
      WHERE pl.po_id=? ORDER BY pl.id`, poId);
 }
+/** Proforma invoices (and later other papers) uploaded on a PO, newest first. */
+export function poDocs(poId: number) {
+  return all<any>(
+    `SELECT d.*, u.name uploaded_by_name FROM mr_po_docs d LEFT JOIN users u ON u.id=d.uploaded_by WHERE d.po_id=? ORDER BY d.id DESC`, poId);
+}
+/** A PO that went out to the supplier (or is past that), so a proforma invoice and payment make sense. */
+export const PO_OUT = ["sent", "confirmed", "partially_delivered", "fully_delivered", "closed"];
+
 export function poTotals(lines: { qty: number; unit_price: number }[], vatRate: number) {
   const total = lines.reduce((s, l) => s + Number(l.qty) * Number(l.unit_price), 0);
   const vat = Math.round(total * vatRate) / 100;

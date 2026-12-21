@@ -2,7 +2,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
+import { redirect as nextRedirect, RedirectType } from "next/navigation";
 import { login, logout, requireCtx, setCompany, type AppCtx } from "@/lib/auth";
 import { UPLOAD_DIR, one } from "@/lib/db";
 import { checkLink, markLinkUsed, resendMail, saveEmailSettings, sendTestMail } from "@/lib/mail";
@@ -10,6 +11,15 @@ import * as mr from "@/lib/mr";
 import { MrError, canReports, canSettings, getLines, loadWho, type Ctx } from "@/lib/queries";
 import { runAutomation } from "@/lib/automation";
 import { emailReport } from "@/lib/report";
+
+/**
+ * Every action ends here. It REPLACES the page in the browser history (a finished step is not a page to go back to)
+ * and drops the pages kept for back/forward, so Back can never show a stale page with buttons for a step already done.
+ */
+function redirect(to: string): never {
+  revalidatePath("/", "layout");
+  nextRedirect(to, RedirectType.replace);
+}
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? "");
 const num = (fd: FormData, k: string) => Number(fd.get(k));
@@ -37,14 +47,19 @@ async function act(back: string, fn: (ctx: AppCtx) => mr.Result | void, ok?: (r:
 }
 
 const IMAGE_TYPES: Record<string, string> = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
-async function saveUpload(file: FormDataEntryValue | null, prefix: string): Promise<string | null> {
+/** Papers such as a proforma invoice: a PDF, or a photo of it. */
+const DOC_TYPES: Record<string, string> = { ...IMAGE_TYPES, "application/pdf": ".pdf" };
+async function saveUpload(file: FormDataEntryValue | null, prefix: string, docs = false): Promise<string | null> {
   if (!file || typeof file === "string" || file.size === 0) return null;
-  const ext = IMAGE_TYPES[file.type];
-  if (!ext) throw new MrError("Photos and images must be JPEG, PNG or WebP.");
-  if (file.size > 8 * 1024 * 1024) throw new MrError("Image is too large (max 8 MB).");
+  const ext = (docs ? DOC_TYPES : IMAGE_TYPES)[file.type];
+  if (!ext) throw new MrError(docs ? "The file must be a PDF, or a JPEG, PNG or WebP photo." : "Photos and images must be JPEG, PNG or WebP.");
+  if (file.size > 8 * 1024 * 1024) throw new MrError(`${docs ? "File" : "Image"} is too large (max 8 MB).`);
+  const bytes = Buffer.from(await file.arrayBuffer());
+  // A file called .pdf must really be one (the browser's type comes from the file name).
+  if (ext === ".pdf" && bytes.subarray(0, 5).toString("latin1") !== "%PDF-") throw new MrError("That file is not a real PDF.");
   const name = `${prefix}-${crypto.randomBytes(8).toString("hex")}${ext}`;
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-  fs.writeFileSync(path.join(UPLOAD_DIR, name), Buffer.from(await file.arrayBuffer()));
+  fs.writeFileSync(path.join(UPLOAD_DIR, name), bytes);
   return name;
 }
 
@@ -111,7 +126,7 @@ export async function approveAction(fd: FormData) {
   await act(back, (ctx) => {
     const ids = getLines(id).filter((l) => l.status === "pending_approval").map((l) => l.id);
     return mr.approve(ctx, id, decisionsFrom(fd, ids));
-  }, (r) => (back.startsWith("/approvals") ? back : `/requests/${id}${r.next === "stock-check" ? "#stock-check" : ""}`));
+  }, (r) => (back.startsWith("/approvals") ? back : `/requests/${id}`));
 }
 
 export async function amendAction(fd: FormData) {
@@ -141,8 +156,6 @@ export async function stockCheckAction(fd: FormData) {
   );
 }
 
-const gpsFrom = (fd: FormData) => ({ lat: fd.get("gps_lat"), lng: fd.get("gps_lng"), accuracy: fd.get("gps_acc"), at: fd.get("gps_at"), reason: fd.get("gps_reason") });
-
 /** The GIN form: ticked lines go out together on one Goods Issue Note. */
 export async function issueGinAction(fd: FormData) {
   const id = num(fd, "request_id");
@@ -151,7 +164,7 @@ export async function issueGinAction(fd: FormData) {
   await act(`/requests/${id}`, (ctx) => mr.issueGin(ctx, {
     request_id: id, location: fd.get("location"), cost_code: fd.get("cost_code"), department: fd.get("department"), received_by: fd.get("received_by"),
     signature: /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(sig) && sig.length < 400_000 ? sig : null,
-    source_site_id: fd.get("source_site_id"), transfer_note: fd.get("transfer_note"), notes: fd.get("notes"), gps: gpsFrom(fd),
+    source_site_id: fd.get("source_site_id"), transfer_note: fd.get("transfer_note"), notes: fd.get("notes"),
     lines: ids.map((lid) => ({ line_id: lid, expected_return: fd.get(`ret_${lid}`), spec: fd.get(`spec_${lid}`), remarks: fd.get(`rem_${lid}`) })),
   }));
 }
@@ -236,9 +249,38 @@ export async function poTransitionAction(fd: FormData) {
   await act(`/pos/${id}`, (ctx) => mr.poTransition(ctx, id, str(fd, "to") as any, fd.get("reason")));
 }
 
+export async function emailPoToSupplierAction(fd: FormData) {
+  const id = num(fd, "id");
+  await act(`/pos/${id}`, (ctx) => mr.emailPoToSupplier(ctx, id));
+}
+
+/** Payment from the PO page or the Accounts page: back to where it was logged. */
 export async function paymentAction(fd: FormData) {
   const id = num(fd, "id");
-  await act(`/pos/${id}`, (ctx) => mr.logPayment(ctx, id, fd.get("payment_ref")));
+  const back = str(fd, "back") === "accounts" ? "/accounts" : `/pos/${id}`;
+  await act(back, (ctx) => mr.logPayment(ctx, id, fd.get("payment_ref")));
+}
+
+/** Proforma invoice upload on the PO. The file is saved first; if a rule then refuses, it is removed again. */
+export async function uploadProformaAction(fd: FormData) {
+  const id = num(fd, "id");
+  const back = `/pos/${id}#proforma`;
+  const ctx0 = await requireCtx();
+  const file = fd.get("file");
+  let saved: string | null = null;
+  try {
+    saved = await saveUpload(file, `pi-c${ctx0.cid}`, true);
+  } catch (e) {
+    if (e instanceof MrError) redirect(withMsg(back, "err", e.message));
+    throw e;
+  }
+  const original = file && typeof file !== "string" ? file.name.replace(/[^\w.() -]+/g, "_").slice(0, 120) : "";
+  try {
+    await act(back, (ctx) => mr.uploadProforma(ctx, id, { file: saved || "", original_name: original, doc_ref: fd.get("doc_ref"), amount: fd.get("amount"), notes: fd.get("notes") }), () => `/pos/${id}#proforma`);
+  } finally {
+    // act() always ends in a redirect (thrown); a refused upload leaves no record, so its file goes too.
+    if (saved && !one("SELECT 1 FROM mr_po_docs WHERE file=?", saved)) fs.rmSync(path.join(UPLOAD_DIR, saved), { force: true });
+  }
 }
 
 export async function receiveAction(fd: FormData) {
@@ -253,7 +295,7 @@ export async function receiveAction(fd: FormData) {
   }
   const ids = String(fd.get("po_line_ids") || "").split(",").filter(Boolean).map(Number);
   await act(`/pos/${id}/receive`, (ctx) =>
-    mr.receive(ctx, id, { location: fd.get("location"), dn_ref: fd.get("dn_ref"), photo, gps: gpsFrom(fd) }, ids.map((lid) => ({
+    mr.receive(ctx, id, { location: fd.get("location"), dn_ref: fd.get("dn_ref"), photo }, ids.map((lid) => ({
       po_line_id: lid, qty: fd.get(`qty_${lid}`), rejected: fd.get(`rej_${lid}`), reject_reason: fd.get(`rr_${lid}`),
       batch_date: fd.get(`batch_${lid}`), expiry_date: fd.get(`exp_${lid}`),
     }))), () => `/pos/${id}`);
@@ -288,7 +330,7 @@ export async function removeRoleAction(fd: FormData) {
 export async function saveSettingsAction(fd: FormData) {
   const ctx0 = await requireCtx();
   const values: Record<string, unknown> = {};
-  for (const k of ["stale_days", "vat_rate", "tool_approval_threshold", "report_to", "new_request_cc", "signer_title", "default_contact"]) if (fd.has(k)) values[k] = fd.get(k);
+  for (const k of ["stale_days", "vat_rate", "tool_approval_threshold", "report_to", "new_request_cc", "accounts_emails", "signer_title", "default_contact"]) if (fd.has(k)) values[k] = fd.get(k);
   for (const k of fd.keys()) if (k.startsWith("auto_") && k !== "auto_enabled") values[k] = fd.get(k);
   if (fd.has("rules_form")) values.allow_self_approve = fd.get("allow_self_approve") === "1" ? "1" : "0";
   if (fd.has("auto_form")) values.auto_enabled = fd.get("auto_enabled") === "1" ? "1" : "0";
@@ -305,7 +347,7 @@ export async function saveSettingsAction(fd: FormData) {
   await act("/settings", (ctx) => mr.saveSettings(ctx, values));
 }
 export async function saveSiteAction(fd: FormData) {
-  await act("/settings", (ctx) => mr.saveSite(ctx, num(fd, "id") || null, { code: fd.get("code"), name: fd.get("name"), kind: fd.get("kind"), store_name: fd.get("store_name"), project_ref: fd.get("project_ref"), active: fd.get("active") ?? "0", lat: fd.get("lat"), lng: fd.get("lng"), radius_m: fd.get("radius_m") }));
+  await act("/settings", (ctx) => mr.saveSite(ctx, num(fd, "id") || null, { code: fd.get("code"), name: fd.get("name"), kind: fd.get("kind"), store_name: fd.get("store_name"), project_ref: fd.get("project_ref"), active: fd.get("active") ?? "0" }));
 }
 export async function addZoneAction(fd: FormData) {
   await act("/settings", (ctx) => mr.addZone(ctx, fd.get("site_id"), fd.get("name")));
@@ -331,7 +373,10 @@ export async function runAutomationAction() {
 
 // ---------- users ----------
 export async function createUserAction(fd: FormData) {
-  await act("/users", (ctx) => mr.createUser(ctx, { name: fd.get("name"), email: fd.get("email"), password: fd.get("password"), is_admin: fd.get("is_admin"), pages: fd.getAll("pages").map(String) }));
+  await act("/users", (ctx) => mr.createUser(ctx, { name: fd.get("name"), email: fd.get("email"), password: fd.get("password"), is_admin: fd.get("is_admin"), job_title: fd.get("job_title"), pages: fd.getAll("pages").map(String) }));
+}
+export async function setUserTitleAction(fd: FormData) {
+  await act("/users", (ctx) => mr.setUserTitle(ctx, num(fd, "id"), fd.get("job_title")));
 }
 export async function setUserPagesAction(fd: FormData) {
   await act("/users", (ctx) => mr.setUserPages(ctx, num(fd, "id"), fd.getAll("pages").map(String)));

@@ -32,7 +32,7 @@ export function daysAgo(n: number): string {
 
 export function fmtDate(s?: string | null): string {
   if (!s) return "";
-  const [d] = s.split(" ");
+  const [d] = s.split(/[ T]/);
   const [y, m, day] = d.split("-");
   if (!m) return s;
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

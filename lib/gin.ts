@@ -1,7 +1,6 @@
 // The Goods Issue Note (GIN) in the company's form layout: header, items issued, issue status, sign-off, notes.
 // One HTML source for the print page and the PDF.
 import { all, one } from "./db";
-import { gpsPoint, gpsText, mapLink } from "./geo";
 import { esc } from "./mail";
 import { requestRef } from "./queries";
 import { qtyFmt } from "./shared";
@@ -67,10 +66,8 @@ export function ginHtml(id: number, cid: number): string {
     ${sign("Verified By (Site Supervisor, if delivered)", g.verified_by_name || "", g.verified_at ? `<span style="font-size:10px;color:#555">Verified in the app</span>` : "", ddmmyyyy(g.verified_at))}
     ${sign("Authorised By (Store Admin / Manager)", g.authorised_by_name || "", g.authorised_at ? `<span style="font-size:10px;color:#555">Authorised in the app</span>` : "", ddmmyyyy(g.authorised_at))}
   </table>`;
-  const gps = gpsText(g);
   const notes = [
     g.notes ? `<div>${esc(g.notes)}</div>` : "",
-    gps ? `<div>Location check: ${esc(gps)}${g.gps_lat != null ? ` · <a href="${mapLink(g.gps_lat, g.gps_lng)}">${esc(gpsPoint(g))}</a>` : ""}</div>` : "",
     `<div style="font-style:italic;margin-top:6px">File this GIN together with the originating MRF. The store ledger was updated on issue.</div>`,
   ].join("");
   return `<div style="font-family:${FONT};color:#111;max-width:900px">

@@ -1,6 +1,6 @@
 import { requireCtx } from "@/lib/auth";
 import { val } from "@/lib/db";
-import { approvableRequests, canDecidePo, canPage, poCanEdit } from "@/lib/queries";
+import { approvableRequests, canAccounts, canDecidePo, canPage, poCanEdit } from "@/lib/queries";
 import { ROLES } from "@/lib/shared";
 import AppShell, { type NavItem } from "@/components/AppShell";
 import { receivingSites, waitingPos } from "@/lib/receiving";
@@ -21,6 +21,12 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   if (canPage(w, "pos")) {
     const toBuy = poCanEdit(w) ? count("SELECT COUNT(*) FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id WHERE r.company_id=? AND l.status='to_buy'") : 0;
     nav.push({ href: "/pos", label: "Purchase Orders", icon: "pos", count: toBuy });
+  }
+  if (canAccounts(w)) {
+    // Proforma invoices received and not paid yet.
+    const toPay = count(`SELECT COUNT(*) FROM mr_pos WHERE company_id=? AND proforma_at IS NOT NULL AND paid_at IS NULL
+      AND status IN ('sent','confirmed','partially_delivered','fully_delivered','closed')`);
+    nav.push({ href: "/accounts", label: "Accounts", icon: "accounts", count: toPay });
   }
   if (canPage(w, "receiving")) {
     nav.push({ href: "/receiving", label: "Receiving", icon: "receiving", count: waitingPos(ctx.cid, receivingSites(ctx.cid, w).map((s) => s.id)).length });

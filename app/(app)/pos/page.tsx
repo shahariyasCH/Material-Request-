@@ -34,7 +34,7 @@ export default async function PosPage({ searchParams }: { searchParams: Promise<
   );
   return (
     <div>
-      <PageHead title="Purchase Orders" sub="LPOs need the purchase approver's OK before they go to the supplier.">
+      <PageHead title="Purchase Orders" sub="LPOs for approved items are emailed to the supplier, with a copy to Accounts. Only directly bought items need the purchase approver's OK first.">
         {poCanEdit(ctx.who) && <Link href="/pos/new" className="btn btn-primary"><Plus className="size-4" aria-hidden />New PO</Link>}
       </PageHead>
       <Flash sp={sp} />
@@ -47,7 +47,7 @@ export default async function PosPage({ searchParams }: { searchParams: Promise<
           <span className="flex size-9 items-center justify-center rounded-lg bg-indigo-600 text-white"><ShoppingCart className="size-4" aria-hidden /></span>
           <div className="mr-auto">
             <div className="text-sm font-semibold text-slate-900">Waiting to be bought</div>
-            <div className="text-[13px] text-slate-600">Approved lines the store does not have. Raise a PO per site.</div>
+            <div className="text-[13px] text-slate-600">Items not in stock, approved to buy. Raise an LPO per site: it is emailed to the supplier straight away.</div>
           </div>
           {toBuy.map((t) => <Link key={t.id} href={`/pos/new?site=${t.id}`} className="btn btn-sm">{t.name}: {t.n} line(s) → raise PO</Link>)}
         </div>

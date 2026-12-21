@@ -1,11 +1,13 @@
-// The emails of the Material Requests flow. Numbers match the email list in the brief:
-// 1 approval needed · 2 new-request copy · 3 decision to requester · 4 approved, check stock · 5 to buy
-// 6 purchase approval needed · 7 purchase decided · 8 report (lib/report.ts) · 9 tool overdue · 11 stock running low · 12 part delivery.
+// The emails of the Material Requests flow, in the order of the flow:
+// 4 new request, check stock (+ 2 information copy) · 1 low stock, approval to buy needed · 3 decision to requester ·
+// 5 approved to buy, raise LPO · 6 purchase approval needed (direct purchases only) · 7 purchase decided ·
+// 13 LPO to supplier · 14 LPO copy to Accounts · 15 proforma invoice to Accounts · 16 paid, supplier can deliver ·
+// 8 report (lib/report.ts) · 9 tool overdue · 11 stock running low · 12 part delivery.
 // (10, transfers, belongs to a stock-transfer feature this app does not have.)
-import { APP_URL, button, createLink, esc, layout, replaceLinks, sendToMany, table, type PdfFile, type Sender } from "./mail";
+import { APP_URL, button, createLink, emailOffReason, esc, layout, replaceLinks, sendToMany, table, undeliverable, type PdfFile, type Sender } from "./mail";
 import { lpoHtml } from "./lpo";
 import { mrfFooter, mrfHtml } from "./mrf";
-import { getLines, getPo, getPoLines, getRequest, requestRef, setting, toolLimit, usersWithRole, userById, companyHasPurchaseApprover } from "./queries";
+import { getLines, getPo, getPoLines, getRequest, poTotals, requestRef, setting, toolLimit, usersWithRole, userById, companyHasPurchaseApprover } from "./queries";
 import { REQUEST_TYPE, LINE_STATUS, money, qtyFmt } from "./shared";
 import { all, run } from "./db";
 import { fmtDateTime, now } from "./time";
@@ -32,7 +34,34 @@ function addressBox(cid: number, key: string) {
   return setting(cid, key).split(",").map((x) => x.trim()).filter(Boolean).map((email) => ({ email, name: email }));
 }
 
-/** 1 + 2. Request submitted or amended back to approval. */
+/** The Accounts team: everyone with the Accounts role, plus the addresses in Settings → "Accounts team emails". */
+export function accountsTeam(cid: number) {
+  return [...usersWithRole(cid, "accounts"), ...addressBox(cid, "accounts_emails")];
+}
+
+/** 4 + 2. Request submitted (or a line amended back to the start): the site's store keepers and the coordinators check stock first. */
+export function notifyStockCheck(cid: number, requestId: number, amended = false, by?: Sender | null): string {
+  const req = getRequest(requestId, cid);
+  const lines = getLines(requestId);
+  const ref = requestRef(req);
+  const people = [...usersWithRole(cid, "store_keeper", req.site_id), ...usersWithRole(cid, "coordinator")];
+  const subject = `${amended ? "Amended — check stock again" : "New request — check stock"}: ${ref} (${req.site_name})`;
+  const four = sendToMany(cid, people, subject, (p) =>
+    layout(subject, `<p>Dear ${esc(p.name)},</p><p>${amended ? "A line of this request was amended." : `${esc(req.requester_name)} raised a material request.`} Please check stock at <b>${esc(req.store_name)}</b>.
+      What is in stock is ready to issue straight away; only what is not in stock goes to the approver, to buy.</p>
+      ${requestSummary(req, lines, ["approved_stock_check"])}${button(`${APP_URL}/requests/${requestId}#stock-check`, "Check stock")}`),
+    { by, nobody: "no store keeper for this site or coordinator with an email is set", what: "check-stock", files: mrfPdf(cid, req) });
+  // 2. Information copy to the "New requests also go to" box: no buttons.
+  const cc = addressBox(cid, "new_request_cc");
+  const two = cc.length
+    ? sendToMany(cid, cc, `${amended ? "Amended request" : "New request"} (for information): ${ref} (${req.site_name})`, () =>
+        layout(`${amended ? "Amended" : "New"} material request`, `<p>For your information: ${esc(req.requester_name)} ${amended ? "amended" : "raised"} this material request. The store is checking stock.</p>${mrfHtml(requestId, cid)}`),
+      { by, what: "information copy", files: mrfPdf(cid, req) })
+    : "";
+  return [four, two].filter(Boolean).join(" ");
+}
+
+/** 1. The stock check is done and some lines are not (fully) in stock: the one approval, to buy them. */
 export function notifyRequestForApproval(cid: number, requestId: number, amended = false, by?: Sender | null, reminder = false): string {
   const req = getRequest(requestId, cid);
   // The approval clock (automatic reminders) starts again with every new approval email, not with a reminder.
@@ -46,7 +75,7 @@ export function notifyRequestForApproval(cid: number, requestId: number, amended
   const selfOk = setting(cid, "allow_self_approve") === "1";
   const others = approvers.filter((a) => (selfOk || a.id !== req.requested_by) && a.email);
   const ref = requestRef(req);
-  const subject = `${reminder ? "Reminder — approval still needed" : amended ? "Amended — approval needed" : "Approval needed"}: ${ref} (${req.site_name})`;
+  const subject = `${reminder ? "Reminder — approval to buy still needed" : amended ? "Amended — approval to buy needed" : "Low stock — approval to buy needed"}: ${ref} (${req.site_name})`;
   const nobody = !approvers.some((a) => a.email)
     ? "no request approver with an email is set in Settings"
     : !others.length ? "the only request approver is the person who raised it, so nobody else can approve it. Add another request approver in Settings → Access & roles, or switch on “Allow approving your own requests”" : undefined;
@@ -54,61 +83,43 @@ export function notifyRequestForApproval(cid: number, requestId: number, amended
     const t = createLink("request", requestId, p.id!);
     const link = `${APP_URL}/email/request?t=${t}`;
     const own = p.id === req.requested_by ? " You raised this request yourself; Settings allows you to approve it." : "";
-    return layout(subject, `<p>Dear ${esc(p.name)},</p><p>${reminder ? `This material request has been waiting for your approval since <b>${esc(fmtDateTime(req.approval_sent_at || req.submitted_at))}</b>. Your earlier buttons no longer work; use these.` : amended ? "A line was amended and needs your decision again." : "A material request needs your approval."}${own}</p>
-      ${button(`${link}&a=approve`, "Approve all", "#047857")}${button(`${link}&a=reject`, "Reject", "#b91c1c")}${button(`${APP_URL}/requests/${requestId}`, "Open in app", "#374151")}
+    return layout(subject, `<p>Dear ${esc(p.name)},</p><p>${reminder ? `These items have been waiting for your approval to buy since <b>${esc(fmtDateTime(req.approval_sent_at || req.submitted_at))}</b>. Your earlier buttons no longer work; use these.` : amended ? "A line was amended and needs your decision again." : `The store checked stock at ${esc(req.store_name)}. The items below are <b>not (enough) in stock</b>.`}${own}</p>
+      <p>Approve them and the coordinator raises the LPO, which goes straight to the supplier: this is the only approval for these items.</p>
+      ${button(`${link}&a=approve`, "Approve all to buy", "#047857")}${button(`${link}&a=reject`, "Reject", "#b91c1c")}${button(`${APP_URL}/requests/${requestId}`, "Open in app", "#374151")}
       <div style="margin-top:14px">${mrfHtml(requestId, cid, { onlyStatuses: ["pending_approval"] })}</div>
       <p style="color:#6b7280;font-size:12px">These buttons are yours alone, work once and expire in 7 days. To approve less than asked, use the app.</p>`);
   }, { skip: selfOk ? [] : [req.requested_by], by, nobody, what: "approval", files: mrfPdf(cid, req) });
-
-  if (reminder) return one;
-  // 2. Information copy to the "New requests also go to" box: no buttons.
-  const cc = addressBox(cid, "new_request_cc");
-  const two = cc.length
-    ? sendToMany(cid, cc, `${amended ? "Amended request" : "New request"} (for information): ${ref} (${req.site_name})`, () =>
-        layout(`${amended ? "Amended" : "New"} material request`, `<p>For your information: ${esc(req.requester_name)} ${amended ? "amended" : "raised"} this material request. It is waiting for the approver.</p>${mrfHtml(requestId, cid)}`),
-      { by, what: "information copy", files: mrfPdf(cid, req) })
-    : "";
-  return [one, two].filter(Boolean).join(" ");
+  return one;
 }
 
-/** 3 + 4. The approver decided (in the app or by email button). */
+/** 3 + 5. The approver decided (in the app or by email button). */
 export function notifyRequestDecided(cid: number, requestId: number, decisions: string[], by?: Sender | null): string {
   const req = getRequest(requestId, cid);
   const lines = getLines(requestId);
   const ref = requestRef(req);
-  const approved = lines.filter((l) => l.status === "approved_stock_check");
+  const decided = lines.filter((l) => ["to_buy", "rejected"].includes(l.status) || l.approved_at);
+  const approved = lines.filter((l) => l.status === "to_buy");
   const rejected = decisions.some((d) => /reject/i.test(d));
   const outcome = !approved.length ? "Rejected" : rejected || approved.some((l) => Number(l.approved_qty) < Number(l.qty)) ? "Partly approved" : "Approved";
 
   // 3. The person who raised it: each line's decision, with comments.
   const three = sendToMany(cid, [userById(req.requested_by)!], `${outcome}: ${ref} (${req.site_name})`, (p) =>
-    layout(`${outcome}: ${ref}`, `<p>Dear ${esc(p.name)},</p><p>The approver decided on your request:</p><ul>${decisions.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>
-      ${requestSummary(req, lines)}${button(`${APP_URL}/requests/${requestId}`, "Open request")}`),
+    layout(`${outcome}: ${ref}`, `<p>Dear ${esc(p.name)},</p><p>The approver decided on the items that were not in stock:</p><ul>${decisions.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>
+      ${requestSummary(req, decided.length ? decided : lines)}${button(`${APP_URL}/requests/${requestId}`, "Open request")}`),
     { by, nobody: "the person who raised it has no email", what: "decision", files: mrfPdf(cid, req) });
 
-  // 4. Something was approved: the site's store keepers and the coordinators check stock.
-  let four = "";
+  // 5. Approved to buy: the coordinators raise the LPO (the approvers themselves if the company has no coordinator).
+  let five = "";
   if (approved.length) {
-    const people = [...usersWithRole(cid, "store_keeper", req.site_id), ...usersWithRole(cid, "coordinator")];
-    four = sendToMany(cid, people, `Approved — check stock: ${ref} (${req.site_name})`, (p) =>
-      layout(`Approved — check stock: ${ref}`, `<p>Dear ${esc(p.name)},</p><p>These lines are approved. Please check stock at ${esc(req.store_name)}.</p>
-        ${requestSummary(req, lines, ["approved_stock_check"])}${button(`${APP_URL}/requests/${requestId}#stock-check`, "Check stock")}`),
-      { by, nobody: "no store keeper for this site or coordinator with an email is set", what: "check-stock" });
+    let people = usersWithRole(cid, "coordinator");
+    if (!people.some((p) => p.email)) people = usersWithRole(cid, "request_approver");
+    const subject = `Approved to buy — raise LPO: ${ref} (${req.site_name})`;
+    five = sendToMany(cid, people, subject, (p) =>
+      layout(subject, `<p>Dear ${esc(p.name)},</p><p>These items are approved to buy. Raise the LPO: it is emailed to the supplier straight away, with a copy to Accounts. No further approval is needed.</p>
+        ${requestSummary(req, lines, ["to_buy"])}${button(`${APP_URL}/pos/new?site=${req.site_id}`, "Raise LPO")}`),
+      { by, nobody: "no coordinator or approver with an email is set", what: "raise-LPO" });
   }
-  return [three, four].filter(Boolean).join(" ");
-}
-
-/** 5. Stock check found lines to buy: coordinators (or the approvers if there is no coordinator). */
-export function notifyToBuy(cid: number, requestId: number, by?: Sender | null): string {
-  const req = getRequest(requestId, cid);
-  const lines = getLines(requestId);
-  let people = usersWithRole(cid, "coordinator");
-  if (!people.some((p) => p.email)) people = usersWithRole(cid, "request_approver");
-  const subject = `Not in stock — to buy: ${requestRef(req)} (${req.site_name})`;
-  return sendToMany(cid, people, subject, (p) =>
-    layout(subject, `<p>Dear ${esc(p.name)},</p><p>The store checked stock. These lines need a purchase order:</p>
-      ${requestSummary(req, lines, ["to_buy"])}${button(`${APP_URL}/pos/new?site=${req.site_id}`, "Raise PO")}`),
-    { by, nobody: "no coordinator or approver with an email is set", what: "to-buy" });
+  return [three, five].filter(Boolean).join(" ");
 }
 
 /** 6. PO raised, edited, or sent again: each purchase approver (or request approvers if the company has none). */
@@ -133,13 +144,77 @@ export function notifyPoDecided(cid: number, poId: number, by?: Sender | null): 
   const po = getPo(poId, cid);
   const people = [userById(po.created_by)!, ...usersWithRole(cid, "coordinator")];
   const ok = po.status === "approved";
-  const subject = `${ok ? "Purchase approved — send to supplier" : "Purchase rejected"}: ${po.number}`;
+  const subject = `${ok ? "Purchase approved — LPO goes to the supplier" : "Purchase rejected"}: ${po.number}`;
   const lpo = lpoHtml(poId, cid);
   return sendToMany(cid, people, subject, (p) =>
     layout(subject, `<p>Dear ${esc(p.name)},</p><p>${esc(po.decided_by_name || "")} ${ok ? "approved" : "rejected"} ${esc(po.number)}.${!ok && po.reject_reason ? ` Reason: ${esc(po.reject_reason)}` : ""}</p>
-      ${ok ? "<p>The LPO below is signed and stamped, ready for the supplier.</p>" : ""}${button(`${APP_URL}/pos/${poId}`, "Open PO")}
+      ${ok ? "<p>The LPO below is signed and stamped. It is emailed to the supplier now (when the supplier has an email address), with a copy to Accounts.</p>" : ""}${button(`${APP_URL}/pos/${poId}`, "Open PO")}
       ${ok ? `<div style="margin-top:14px;border:1px solid #e5e7eb;padding:12px">${lpo}</div>` : ""}`),
     { by, nobody: "nobody who raised the PO or coordinates has an email", what: "purchase decision", files: ok ? lpoPdf(cid, po) : [] });
+}
+
+/** A short LPO summary for the purchase emails: number, supplier, site, total with VAT. */
+function poSummary(po: any, extra: [string, string][] = []): string {
+  const t = poTotals(getPoLines(po.id), Number(po.vat_rate));
+  return table(["LPO", "Supplier", "Deliver to", "Total incl. VAT", ...extra.map((e) => e[0])],
+    [[`<b>${esc(po.number)}</b>`, esc(po.supplier_name), esc(`${po.site_name} (${po.store_name})`), `AED ${money(t.grand)}`, ...extra.map((e) => e[1])]]);
+}
+
+/**
+ * 13. The LPO to the supplier, with the LPO PDF. Replies go to whoever sent it, so the proforma invoice comes back to them.
+ * `delivered`: the email really goes out (email on, a real address), so the PO can be marked Sent.
+ */
+export function notifyPoToSupplier(cid: number, poId: number, by?: Sender | null, again = false): { notice: string; delivered: boolean } {
+  const po = getPo(poId, cid);
+  const email = String(po.supplier_email || "").trim();
+  const contact = po.contact_person || po.supplier_name;
+  const subject = `${again ? "Copy — " : ""}Local Purchase Order ${po.number}${po.delivery_date ? ` (deliver by ${po.delivery_date})` : ""}`;
+  const notice = sendToMany(cid, [{ email, name: contact }], subject, () =>
+    layout(`Local Purchase Order ${po.number}`, `<p>Dear ${esc(contact)},</p>
+      <p>Please find ${again ? "again " : ""}our Local Purchase Order <b>${esc(po.number)}</b> attached${po.delivery_date ? `, for delivery by <b>${esc(po.delivery_date)}</b>` : ""} to ${esc(po.site_name)} (${esc(po.store_name)}).</p>
+      <p><b>Please send your proforma invoice against this LPO by replying to this email.</b> Payment is made against the proforma invoice; deliver once you have our confirmation of payment${po.payment_terms ? ` (payment terms: ${esc(po.payment_terms)})` : ""}.</p>
+      <div style="margin-top:14px;border:1px solid #e5e7eb;padding:12px">${lpoHtml(poId, cid)}</div>`),
+    { by, nobody: "the supplier has no email address", what: "LPO", files: lpoPdf(cid, po) });
+  return { notice, delivered: !!email && !emailOffReason() && !undeliverable(email) };
+}
+
+/** 14. Copy of the LPO to the Accounts team when it goes to the supplier, so they expect the proforma invoice. */
+export function notifyPoToAccounts(cid: number, poId: number, by?: Sender | null): string {
+  const po = getPo(poId, cid);
+  const subject = `LPO sent to supplier (for Accounts): ${po.number} · ${po.supplier_name}`;
+  return sendToMany(cid, accountsTeam(cid), subject, (p) =>
+    layout(subject, `<p>Dear ${esc(p.name)},</p><p>${esc(po.number)} was sent to <b>${esc(po.supplier_name)}</b>. The supplier's proforma invoice will be uploaded on the LPO when it comes, and you will get it by email for payment.</p>
+      ${poSummary(po, [["Payment terms", esc(po.payment_terms || "—")]])}${button(`${APP_URL}/accounts`, "Open Accounts")}${button(`${APP_URL}/pos/${poId}`, "Open LPO", "#374151")}`),
+    { by, nobody: "no Accounts user or Accounts team email is set (Settings)", what: "Accounts copy", files: lpoPdf(cid, po) });
+}
+
+/** 15. Proforma invoice uploaded on the LPO: to the Accounts team with the file attached, to pay. */
+export function notifyProforma(cid: number, poId: number, docId: number, by?: Sender | null): string {
+  const po = getPo(poId, cid);
+  const doc = all<any>("SELECT * FROM mr_po_docs WHERE id=?", docId)[0];
+  const t = poTotals(getPoLines(poId), Number(po.vat_rate));
+  const ext = (String(doc.file).match(/\.\w+$/) || [".pdf"])[0];
+  const filename = doc.original_name || `${po.number}-proforma${ext}`;
+  const diff = doc.amount != null && Math.abs(Number(doc.amount) - t.grand) > 0.009;
+  const subject = `Proforma invoice to pay: ${po.number} · ${po.supplier_name}${doc.amount != null ? ` · AED ${money(doc.amount)}` : ""}`;
+  return sendToMany(cid, accountsTeam(cid), subject, (p) =>
+    layout(subject, `<p>Dear ${esc(p.name)},</p><p>${esc(po.supplier_name)} sent a proforma invoice against <b>${esc(po.number)}</b>. It is attached. Please pay it and log the payment in the app, so the supplier can be told to deliver.</p>
+      ${poSummary(po, [["Proforma no.", esc(doc.doc_ref || "—")], ["Proforma amount", doc.amount != null ? `AED ${money(doc.amount)}` : "—"]])}
+      ${diff ? `<p style="color:#b45309"><b>Check:</b> the proforma amount (AED ${money(doc.amount)}) is not the LPO total (AED ${money(t.grand)}).</p>` : ""}
+      ${doc.notes ? `<p>Note: ${esc(doc.notes)}</p>` : ""}
+      ${button(`${APP_URL}/accounts`, "Open Accounts to pay")}${button(`${APP_URL}/pos/${poId}`, "Open LPO", "#374151")}`),
+    { by, nobody: "no Accounts user or Accounts team email is set (Settings)", what: "proforma invoice", files: [{ filename, html: "", upload: doc.file }] });
+}
+
+/** 16. Accounts paid: whoever raised the LPO, the coordinators and the site's store keepers, so the delivery is expected. */
+export function notifyPaid(cid: number, poId: number, by?: Sender | null): string {
+  const po = getPo(poId, cid);
+  const people = [userById(po.created_by)!, ...usersWithRole(cid, "coordinator"), ...usersWithRole(cid, "store_keeper", po.site_id)];
+  const subject = `Paid — supplier can deliver: ${po.number} · ${po.supplier_name}`;
+  return sendToMany(cid, people, subject, (p) =>
+    layout(subject, `<p>Dear ${esc(p.name)},</p><p>Accounts paid <b>${esc(po.number)}</b> (reference ${esc(po.payment_ref || "")}). Purchasing: tell ${esc(po.supplier_name)} to deliver. Store: receive the goods against this LPO when the truck arrives.</p>
+      ${poSummary(po, [["Payment ref.", esc(po.payment_ref || "")]])}${button(`${APP_URL}/pos/${poId}`, "Open LPO")}`),
+    { by, nobody: "nobody who raised the LPO, coordinates or keeps this store has an email", what: "paid" });
 }
 
 /** 11. Stock running low: the request approvers, the moment a change takes an item to or below its reorder level. */

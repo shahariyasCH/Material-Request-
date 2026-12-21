@@ -88,7 +88,7 @@ async function main() {
     await step("engineer fills the MRF (2 lines, one with expiry) and submits", async () => {
       await eng.goto(`${BASE}/requests/new`);
       await eng.getByLabel("Required by (date and time) *").fill(`${dubai(3)}T09:30`);
-      await eng.getByLabel("Your role").fill("Site Engineer");
+      // "Your role" comes from the account (Users page), not typed.
       await eng.getByLabel("Delivery location").fill("Gate 2");
       await eng.getByLabel("Vehicle type").fill("3-ton truck");
       await eng.getByLabel("Access checked?").selectOption("yes");
@@ -96,18 +96,16 @@ async function main() {
       await eng.getByText(/Already in stock: Cement OPC 50kg, 120 bag free at JVC Store/).waitFor(); // live stock check
       await eng.locator("#u0").selectOption("bag");
       await eng.locator("#q0").fill("30");
-      await eng.locator("#p0").fill("18");
       await eng.locator("#lu0").fill("GF slab");
       await eng.locator("#pu0").fill("Slab casting");
       await eng.getByRole("button", { name: "+ Add line" }).click();
       await eng.locator("#d1").fill("Bitumen primer");
       await eng.locator("#u1").selectOption("pail");
       await eng.locator("#q1").fill("6");
-      await eng.locator("#p1").fill("30");
       await eng.getByLabel("Has expiry?").nth(1).check();
       await eng.locator("#sl1").fill("12 months");
       await eng.getByText("AED 720.00").waitFor();
-      await eng.getByRole("button", { name: "Save & submit for approval" }).click();
+      await eng.getByRole("button", { name: "Save & submit for stock check" }).click();
       await eng.waitForURL(/\/requests\/\d+\?ok=/);
       const msg = await flash(eng);
       number = /MRF-JVC-\d{4}-\d{4}/.exec(msg)![0];
@@ -287,19 +285,14 @@ async function main() {
       await store.mouse.move(box.x + 20, box.y + 40); await store.mouse.down();
       await store.mouse.move(box.x + 120, box.y + 70, { steps: 5 }); await store.mouse.move(box.x + 200, box.y + 30, { steps: 5 }); await store.mouse.up();
       await store.getByText("Signed.").waitFor();
-      // Opened at one place, saved at another: the GIN must carry where the phone is when Save is pressed.
-      await store.context().grantPermissions(["geolocation"]);
-      await store.context().setGeolocation({ latitude: 25.01, longitude: 55.01, accuracy: 9 });
-      await store.getByTestId("gps").getByRole("button", { name: /Get my location|Check again/ }).click();
-      await store.getByTestId("gps").getByText("25.010000, 55.010000").waitFor();
-      await store.context().setGeolocation({ latitude: 25.061234, longitude: 55.201234, accuracy: 8 });
+      // No GPS: the place is the typed location only.
+      assert.equal(await store.getByTestId("gps").count(), 0, "no GPS box on the issue form");
       await store.getByRole("button", { name: "Issue and create GIN" }).click();
       await store.waitForURL(/ok=Issued/);
       assert.match(await flash(store), /GIN-JVC-\d{4}-0001 created/);
       await store.getByText("Issued – ready to close").first().waitFor();
       await store.getByRole("cell", { name: /GIN-JVC-\d{4}-0001/ }).waitFor();
       await store.getByRole("cell", { name: "Full issue" }).waitFor();
-      await store.getByRole("link", { name: /^25\.061234, 55\.201234 at / }).waitFor();
       const gin = await store.context().newPage();
       await gin.goto(`${BASE}${await store.getByRole("row", { name: /GIN-JVC-/ }).getByRole("link", { name: "Print" }).getAttribute("href")}`);
       await gin.getByText("GOODS ISSUE NOTE (GIN)").waitFor();
@@ -471,14 +464,14 @@ async function main() {
       await eng.getByRole("button", { name: "Change this request to Material + Tools" }).click();
       assert.equal(await eng.getByLabel("Type *").inputValue(), "mixed");
       assert.equal(await eng.getByRole("radiogroup", { name: "Line 1 is a" }).getByRole("radio", { name: "Tool" }).getAttribute("aria-checked"), "true");
-      await eng.locator("#q0").fill("1"); await eng.locator("#p0").fill("900");
+      await eng.locator("#q0").fill("1");
       await eng.getByRole("button", { name: "+ Add line" }).click();
       assert.ok(!(await offered(1)).includes("Concrete vibrator"));
       await eng.getByRole("radiogroup", { name: "Line 2 is a" }).getByRole("radio", { name: "Tool" }).click();
       assert.ok((await offered(1)).includes("Concrete vibrator"), "the line's own switch changes its list");
       await eng.locator("#d1").fill("Cement OPC 50kg"); // a known material switches itself back
       assert.ok((await offered(1)).includes("Cement OPC 50kg"));
-      await eng.locator("#u1").selectOption("bag"); await eng.locator("#q1").fill("2"); await eng.locator("#p1").fill("18");
+      await eng.locator("#u1").selectOption("bag"); await eng.locator("#q1").fill("2");
       await eng.getByLabel("Required by (date and time) *").fill(`${dubai(3)}T09:30`);
       await eng.getByRole("button", { name: "Save draft" }).click();
       await eng.waitForURL(/\/requests\/\d+\?ok=/);
@@ -616,8 +609,8 @@ async function main() {
       await p.goto(`${BASE}/requests`);
       await bar.getByRole("link", { name: "New request" }).tap();
       await p.waitForURL(/requests\/new/);
-      await p.getByRole("button", { name: "Save & submit for approval" }).waitFor();
-      const save = await p.getByRole("button", { name: "Save & submit for approval" }).boundingBox();
+      await p.getByRole("button", { name: "Save & submit for stock check" }).waitFor();
+      const save = await p.getByRole("button", { name: "Save & submit for stock check" }).boundingBox();
       assert.ok(save!.y + save!.height <= 740 - 59, "the submit button stays on screen, above the bar");
       await bar.getByRole("button", { name: "More pages" }).tap();
       await p.getByRole("dialog").getByRole("link", { name: "Stock", exact: true }).tap();
@@ -808,7 +801,6 @@ async function main() {
       await eng.locator("#d0").fill("Gloves");
       await eng.locator("#u0").selectOption("pair");
       await eng.locator("#q0").fill("10");
-      await eng.locator("#p0").fill("5");
       await eng.getByRole("button", { name: "Save draft" }).click();
       await eng.waitForURL(/ok=Draft/);
       await eng.getByRole("button", { name: "Delete" }).click();

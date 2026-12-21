@@ -1,7 +1,7 @@
 import { all, one, run } from "./db";
 import { APP_URL, esc, layout, sendToMany, table, type Sender } from "./mail";
 import { notifyToolOverdue } from "./notify";
-import { requestStatus, setting, usersWithRole, companies } from "./queries";
+import { companyHasPurchaseApprover, requestStatus, setting, usersWithRole, companies } from "./queries";
 import { REQUEST_STATUS, money, qtyFmt } from "./shared";
 import { daysAgo, now, today } from "./time";
 
@@ -47,7 +47,8 @@ export function waitingFor(cid: number, userId: number) {
         WHERE r.company_id=? AND r.is_draft=0 AND r.closed_at IS NULL AND r.cancelled_at IS NULL AND l.status='pending_approval' ${selfOk ? "" : "AND r.requested_by<>?"}`,
         ...(selfOk ? [cid] : [cid, userId]))
     : null;
-  const po = roles.includes("purchase_approver")
+  // POs: the purchase approver, or a request approver when the company has no purchase approver (as canDecidePo).
+  const po = roles.includes("purchase_approver") || (roles.includes("request_approver") && !companyHasPurchaseApprover(cid))
     ? one<any>(`SELECT COUNT(DISTINCT p.id) n, COALESCE(SUM(pl.qty*pl.unit_price*(1+p.vat_rate/100.0)),0) v FROM mr_pos p JOIN mr_po_lines pl ON pl.po_id=p.id
         WHERE p.company_id=? AND p.status='pending_approval'`, cid)
     : null;
@@ -57,11 +58,12 @@ export function waitingFor(cid: number, userId: number) {
 export function tiles(cid: number) {
   const stale = Number(setting(cid, "stale_days", "7")) || 7;
   const reqs = filteredRequests(cid, { from: "2000-01-01", to: "2999-12-31" });
-  const awaiting = reqs.filter((r) => r.status === "pending_approval").length;
-  // Value of the lines still waiting for approval (estimated prices).
-  const awaitingValue = Number(one<any>(
-    `SELECT COALESCE(SUM(l.qty*l.est_price),0) v FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
-     WHERE r.company_id=? AND r.is_draft=0 AND r.closed_at IS NULL AND r.cancelled_at IS NULL AND l.status='pending_approval'`, cid)?.v || 0);
+  // Requests with a line waiting for approval, and the value of those lines (estimated prices). The stock check is per line,
+  // so a request can wait for approval on one line while another is still being checked.
+  const waitingAppr = one<any>(
+    `SELECT COUNT(DISTINCT r.id) n, COALESCE(SUM(l.qty*l.est_price),0) v FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
+     WHERE r.company_id=? AND r.is_draft=0 AND r.closed_at IS NULL AND r.cancelled_at IS NULL AND l.status='pending_approval'`, cid);
+  const awaiting = Number(waitingAppr?.n || 0), awaitingValue = Number(waitingAppr?.v || 0);
   // Open requests by age (days since submitted).
   const open = reqs.filter((r) => !OPEN_EXCLUDE.includes(r.status));
   const ageDays = (r: any) => Math.floor((Date.parse(today()) - Date.parse(String(r.submitted_at).slice(0, 10))) / 86400_000);

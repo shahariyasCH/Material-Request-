@@ -16,7 +16,7 @@ const TONES = {
 
 export function toneOf(status: string): keyof typeof TONES {
   if (["rejected", "cancelled"].includes(status)) return "rose";
-  if (["closed", "issued", "returned", "fully_delivered", "ready_to_close", "approved"].includes(status)) return "emerald";
+  if (["closed", "issued", "returned", "kept_in_store", "fully_delivered", "ready_to_close", "approved"].includes(status)) return "emerald";
   if (["pending_approval"].includes(status)) return "amber";
   if (["draft"].includes(status)) return "slate";
   if (["tools_out"].includes(status)) return "violet";

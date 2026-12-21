@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { createUserAction, deleteUserAction, setPasswordAction, setUserActiveAction, setUserPagesAction } from "@/app/actions";
+import { createUserAction, deleteUserAction, setPasswordAction, setUserActiveAction, setUserPagesAction, setUserTitleAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { userFootprint } from "@/lib/mr";
@@ -46,6 +46,13 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
       </ul>
     );
   };
+  const titleForm = (u: any) => (
+    <form action={setUserTitleAction} className="mt-1.5 flex items-center gap-1.5">
+      <input type="hidden" name="id" value={u.id} />
+      <input name="job_title" defaultValue={u.job_title || ""} maxLength={80} placeholder="Position, e.g. Site Engineer" className="input h-8 w-full text-xs font-normal md:w-48" aria-label={`Position of ${u.name}`} />
+      <button className="btn btn-sm" type="submit" aria-label={`Save position of ${u.name}`}>Save</button>
+    </form>
+  );
   const pwForm = (u: any) => (
     <form action={setPasswordAction} className="flex items-center gap-1.5">
       <input type="hidden" name="id" value={u.id} />
@@ -87,6 +94,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-slate-900">{u.name}{u.is_admin ? <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-600">Owner/Admin</span> : null}</div>
                 <div className="truncate text-sm text-slate-500">{u.email}</div>
+                {titleForm(u)}
               </div>
               {activeForm(u)}
             </div>
@@ -106,6 +114,7 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
                 <td className="font-medium text-slate-900">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">{u.name}{u.is_admin ? <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-600">Owner/Admin</span> : null}</div>
                   <div className="text-xs font-normal text-slate-500">{u.email}</div>
+                  {titleForm(u)}
                 </td>
                 <td className="min-w-44 max-w-60 text-xs leading-5 text-slate-600">{rolesOf(u.id)}</td>
                 <td className="w-[24rem] min-w-[22rem]">{pagesForm(u)}</td>
@@ -118,13 +127,14 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
       </section>
       <section className="card">
         <h2 className="card-title">Add user</h2>
-        <form action={createUserAction} autoComplete="off" className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto_auto]">
+        <form action={createUserAction} autoComplete="off" className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto_auto]">
           <div><label className="label" htmlFor="u_name">Name</label><input id="u_name" name="name" autoComplete="off" className="input" required /></div>
           <div><label className="label" htmlFor="u_email">Email</label><input id="u_email" name="email" type="email" autoComplete="off" className="input" required /></div>
+          <div><label className="label" htmlFor="u_title">Position</label><input id="u_title" name="job_title" maxLength={80} placeholder="e.g. Site Engineer" autoComplete="off" className="input" /></div>
           <div><label className="label" htmlFor="u_pw">Password</label><input id="u_pw" name="password" type="password" minLength={6} autoComplete="new-password" className="input" required /></div>
           <label className="flex h-9 items-center gap-2 text-sm whitespace-nowrap text-slate-700"><input type="checkbox" name="is_admin" value="1" className="size-4 rounded border-slate-300" /> Owner/Admin</label>
           <button className="btn btn-primary" type="submit">Add user</button>
-          <fieldset className="sm:col-span-2 lg:col-span-5">
+          <fieldset className="sm:col-span-2 lg:col-span-6">
             <legend className="label">Page access (ignored for Owner/Admin)</legend>
             <div className="flex flex-wrap gap-x-5 gap-y-2">
               <label className="flex items-center gap-2 text-sm text-slate-400"><input type="checkbox" checked disabled className="size-4" /> My Requests</label>

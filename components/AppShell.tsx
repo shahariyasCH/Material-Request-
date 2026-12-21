@@ -1,16 +1,16 @@
 "use client";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { Select } from "@base-ui/react/select";
 import {
-  BarChart3, Boxes, Ellipsis, Plus, Building2, PackageCheck, Truck, Check, ChevronsUpDown, ClipboardCheck, FileText, Inbox, LogOut, Menu, Settings, ShoppingCart, Users, X,
+  BarChart3, Boxes, Ellipsis, Plus, Building2, PackageCheck, Truck, Check, ChevronsUpDown, ClipboardCheck, FileText, Inbox, LogOut, Menu, Settings, ShoppingCart, Users, Wallet, X,
 } from "lucide-react";
 import { logoutAction, switchCompanyAction } from "@/app/actions";
 import StackLabels from "./StackLabels";
 
-const ICONS = { requests: FileText, approvals: ClipboardCheck, pos: ShoppingCart, receiving: PackageCheck, suppliers: Truck, stock: Boxes, reports: BarChart3, settings: Settings, users: Users, outbox: Inbox };
+const ICONS = { requests: FileText, approvals: ClipboardCheck, pos: ShoppingCart, accounts: Wallet, receiving: PackageCheck, suppliers: Truck, stock: Boxes, reports: BarChart3, settings: Settings, users: Users, outbox: Inbox };
 export type NavItem = { href: string; label: string; icon: keyof typeof ICONS; count?: number; group?: "admin" };
 
 type Props = {
@@ -144,7 +144,7 @@ function SidebarBody({ props, onNavigate }: { props: Props; onNavigate?: () => v
   );
 }
 
-const SHORT: Record<string, string> = { "/requests": "Requests", "/approvals": "Approvals", "/pos": "Orders", "/receiving": "Receiving", "/suppliers": "Suppliers", "/stock": "Stock", "/reports": "Reports" };
+const SHORT: Record<string, string> = { "/requests": "Requests", "/approvals": "Approvals", "/pos": "Orders", "/accounts": "Accounts", "/receiving": "Receiving", "/suppliers": "Suppliers", "/stock": "Stock", "/reports": "Reports" };
 
 /** Phones and tablets: the person's first three pages, New request and the full menu, in thumb reach. */
 function TabBar({ nav }: { nav: NavItem[] }) {
@@ -181,8 +181,24 @@ function TabBar({ nav }: { nav: NavItem[] }) {
   );
 }
 
+/**
+ * Back/Forward must never show an old copy of a page (e.g. a "Close request" button on a request already closed).
+ * In-app Back: ask the server again. A page the browser restored from its own back/forward cache: reload it.
+ */
+function useFreshOnBack() {
+  const router = useRouter();
+  useEffect(() => {
+    const onPop = () => router.refresh();
+    const onShow = (e: PageTransitionEvent) => { if (e.persisted) window.location.reload(); };
+    window.addEventListener("popstate", onPop);
+    window.addEventListener("pageshow", onShow);
+    return () => { window.removeEventListener("popstate", onPop); window.removeEventListener("pageshow", onShow); };
+  }, [router]);
+}
+
 export default function AppShell(props: Props) {
   const [open, setOpen] = useState(false);
+  useFreshOnBack();
   return (
     <div className="min-h-screen lg:pl-64">
       <aside className="no-print fixed inset-y-0 left-0 hidden w-64 border-r border-slate-200/80 bg-slate-50/80 lg:block">

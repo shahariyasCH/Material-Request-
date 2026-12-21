@@ -36,6 +36,7 @@ async function main() {
   const rep = await import("../lib/report");
   const sup = await import("../lib/suppliers");
   const forms = await import("../lib/forms");
+  const notify = await import("../lib/notify");
   const await_recv = await import("../lib/receiving");
   const { year, daysFromToday } = await import("../lib/time");
 
@@ -74,14 +75,14 @@ async function main() {
   await step("draft validation: required-by and line rules", () => {
     refuses(() => mr.saveDraft(eng(), null, header({ required_by: "" }), []), /Required by/);
     refuses(() => mr.saveDraft(eng(), null, header(), [{ description: "Sand", unit: "bag", qty: 0, est_price: 5 }]), /quantity must be above 0/);
-    refuses(() => mr.saveDraft(eng(), null, header(), [{ description: "Sand", unit: "bag", qty: 2, est_price: 0 }]), /price/);
+    refuses(() => mr.saveDraft(eng(), null, header(), [{ description: "Sand", unit: "bag", qty: 2, est_price: -1 }]), /price cannot be negative/);
     refuses(() => mr.saveDraft(eng(), null, header(), [{ description: "Sand", unit: "bucket", qty: 2, est_price: 3 }]), /unit/);
   });
   await step("engineer saves a draft with 3 lines; lines are matched to stock items", () => {
     rid = mr.saveDraft(eng(), null, header({ notes: "Ground floor slab" }), [
       { description: "Cement OPC 50kg", unit: "bag", qty: 50, est_price: 18, location_of_use: "GF slab", purpose: "Slab" },
       { description: "steel rebar 12mm", unit: "ton", qty: 8, est_price: 2600, location_of_use: "GF", purpose: "Columns" },
-      { description: "Bitumen primer", unit: "pail", qty: 20, est_price: 30, has_expiry: "1", shelf_life: "12 months", storage_condition: "Shade", expiry_risk: "Low" },
+      { description: "Bitumen primer", unit: "pail", qty: 22, est_price: 30, has_expiry: "1", shelf_life: "12 months", storage_condition: "Shade", expiry_risk: "Low" },
     ]).id!;
     assert.equal(status(rid), "draft");
     assert.equal(line(rid, 1).item_id, item("Cement OPC 50kg"));
@@ -97,35 +98,138 @@ async function main() {
     refuses(() => mr.submitRequest(eng(), empty), /at least one line/);
     mr.deleteRequest(eng(), empty, "");
   });
-  await step(`submit numbers it MRF-JVC-${Y}-0001 and emails the request approver only (never the requester)`, () => {
+  await step(`submit numbers it MRF-JVC-${Y}-0001 and sends every line to the stock check: no approval yet, no approval email`, () => {
     const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
     const r = mr.submitRequest(eng(), rid);
     assert.match(r.notice!, new RegExp(`MRF-JVC-${Y}-0001`));
     assert.equal(q.getRequest(rid, madar).number, `MRF-JVC-${Y}-0001`);
-    assert.equal(status(rid), "pending_approval");
+    assert.equal(status(rid), "approved_stock_check");
+    assert.ok(lines(rid).every((l) => l.status === "approved_stock_check" && Number(l.approved_qty) === Number(l.qty) && l.approved_by == null), "Waiting for stock check, nothing approved");
+    assert.equal(q.getRequest(rid, madar).approval_sent_at, null, "the approval clock has not started");
     const mails = all<any>("SELECT * FROM mr_mail_log WHERE id>?", before);
-    assert.deepEqual(mails.map((m) => m.intended_to), [T]);
-    assert.match(mails[0].html, /\/email\/request\?t=/);
-    assert.match(r.notice!, /Email is off/);
+    assert.deepEqual(mails.map((m) => m.intended_to), ["store@demo.local", "coordinator@demo.local"], "the store keeper and the coordinator check stock first");
+    assert.ok(mails.every((m) => new RegExp(`^New request — check stock: MRF-JVC-${Y}-0001`).test(m.subject)));
+    assert.ok(!mails.some((m) => /approv/i.test(m.subject) || m.intended_to === T), "no approval email at submit");
+    assert.match(mails[0].html, /#stock-check/);
+    assert.doesNotMatch(mails[0].html, /\/email\/request\?t=/, "no approve buttons");
+    assert.match(r.notice!, /Not sent to Store Keeper \(demo\), Coordinator \(demo\): not a real email address/);
   });
 
-  console.log("\nApproval");
+  console.log("\nStock check (first, before any approval)");
+  const cement = () => item("Cement OPC 50kg");
+  await step("only the store keeper of the site (or a manager) checks stock; nothing can be approved before it", () => {
+    refuses(() => mr.stockCheck(eng(), line(rid, 1).id, { result: "auto" }), /store keeper/);
+    refuses(() => mr.approve(test(), rid, [{ line_id: line(rid, 1).id, action: "approve" }]), /not pending approval/);
+  });
+  await step("cement: enough free stock (120) → In Stock – ready to issue, no approval; nobody emailed while lines still wait", () => {
+    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    const r = mr.stockCheck(store(), line(rid, 1).id, { result: "auto" });
+    assert.match(r.notice!, /In Stock – ready to issue/);
+    assert.equal(line(rid, 1).status, "in_stock");
+    assert.equal(line(rid, 1).stock_qty, 50);
+    assert.equal(line(rid, 1).approved_by, null, "in stock: never approved");
+    assert.equal(q.freeStock(cement(), JVC), 70);
+    assert.equal(Number(val("SELECT COUNT(*) FROM mr_mail_log WHERE id>?", before)), 0);
+    refuses(() => mr.stockCheck(store(), line(rid, 1).id, { result: "auto" }), /not waiting for a stock check/);
+  });
+
+  console.log("\nAmendments");
+  await step("changing only purpose keeps the stock check; reason required; only the requester or a manager", () => {
+    refuses(() => mr.amendLine(eng(), line(rid, 1).id, { purpose: "Slab + stairs" }, ""), /reason/);
+    refuses(() => mr.amendLine(store(), line(rid, 1).id, { purpose: "Slab + stairs" }, "x"), /Only the requester or a manager/);
+    const r = mr.amendLine(eng(), line(rid, 1).id, { purpose: "Slab + stairs" }, "Also stairs");
+    assert.match(r.notice!, /stock check and approval kept/);
+    assert.equal(line(rid, 1).status, "in_stock");
+  });
+  await step("changing quantity sends the line back to the stock check (its stock is freed), logs old/new, the store is asked again", () => {
+    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    const r = mr.amendLine(eng(), line(rid, 1).id, { qty: 40 }, "Recounted");
+    assert.match(r.notice!, /new stock check/);
+    const l = line(rid, 1);
+    assert.equal(l.status, "approved_stock_check");
+    assert.equal(l.approved_qty, 40);
+    assert.equal(l.stock_qty, null);
+    assert.equal(l.stock_checked_at, null);
+    assert.equal(q.freeStock(cement(), JVC), 120, "the 50 it held are free again");
+    const h = all<any>("SELECT * FROM mr_history WHERE entity='request' AND entity_id=? AND field='qty'", rid)[0];
+    assert.equal(h.old_value, "50");
+    assert.equal(h.new_value, "40");
+    assert.equal(status(rid), "approved_stock_check");
+    const m = all<any>("SELECT * FROM mr_mail_log WHERE id>?", before);
+    assert.deepEqual(m.map((x) => x.intended_to), ["store@demo.local", "coordinator@demo.local"]);
+    assert.ok(m.every((x) => /^Amended — check stock again/.test(x.subject)));
+  });
+  await step("cement checked again → In Stock 40 (free 80)", () => {
+    mr.stockCheck(store(), line(rid, 1).id, { result: "auto" });
+    assert.equal(line(rid, 1).status, "in_stock");
+    assert.equal(line(rid, 1).stock_qty, 40);
+    assert.equal(q.freeStock(cement(), JVC), 80);
+  });
+  await step("rebar: “In stock” refused when free stock is short", () => {
+    refuses(() => mr.stockCheck(store(), line(rid, 2).id, { result: "in_stock" }), /Not enough free stock/);
+  });
+  await step("rebar: part in stock (5 of 8) → line splits: 5 In Stock + new line 3 waiting for approval to buy; still no approval email", () => {
+    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    const r = mr.stockCheck(store(), line(rid, 2).id, { result: "auto" });
+    assert.match(r.notice!, /Split/);
+    assert.equal(line(rid, 2).status, "in_stock");
+    assert.equal(line(rid, 2).stock_qty, 5);
+    assert.equal(line(rid, 2).qty, 5);
+    const nl = line(rid, 4);
+    assert.equal(nl.status, "pending_approval");
+    assert.equal(nl.qty, 3);
+    assert.equal(nl.approved_qty, 3);
+    assert.equal(nl.parent_line_id, line(rid, 2).id);
+    assert.equal(Number(val("SELECT COUNT(*) FROM mr_mail_log WHERE id>?", before)), 0, "line 3 is still waiting: no approval email yet");
+  });
+  await step("primer (last line): not linked → waiting approval; ONE approval email to the request approver (not the requester)", () => {
+    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    const r = mr.stockCheck(store(), line(rid, 3).id, { result: "auto" });
+    assert.equal(line(rid, 3).status, "pending_approval");
+    assert.match(r.notice!, /Stock check done: the items not in stock went to the approver/);
+    const m = all<any>("SELECT * FROM mr_mail_log WHERE id>?", before);
+    assert.deepEqual(m.map((x) => x.intended_to), [T]);
+    assert.match(m[0].subject, new RegExp(`^Low stock — approval to buy needed: MRF-JVC-${Y}-0001`));
+    assert.match(m[0].html, /\/email\/request\?t=/);
+    assert.match(m[0].html, /Bitumen primer/);
+    assert.ok(q.getRequest(rid, madar).approval_sent_at, "the approval clock starts with this email");
+    assert.equal(Number(val("SELECT COUNT(*) FROM mr_mail_log WHERE subject LIKE ?", `%approval%MRF-JVC-${Y}-0001 %`)), 1, "one approval email for the whole request");
+    assert.equal(status(rid), "pending_approval", "request shows its least advanced open line");
+  });
+
+  console.log("\nApproval (the only one, for what is not in stock)");
   await step("someone without the Request approver role cannot approve (Admin alone is not enough)", () => {
-    refuses(() => mr.approve(coord(), rid, [{ line_id: line(rid, 1).id, action: "approve" }]), /Request approver role/);
+    refuses(() => mr.approve(coord(), rid, [{ line_id: line(rid, 3).id, action: "approve" }]), /Request approver role/);
     run("INSERT INTO users (name,email,password_hash,is_admin,created_at) VALUES ('Admin only','admin@demo.local','x',1,'2026-01-01')");
-    refuses(() => mr.approve(ctx("admin@demo.local"), rid, [{ line_id: line(rid, 1).id, action: "approve" }]), /Request approver role/);
+    refuses(() => mr.approve(ctx("admin@demo.local"), rid, [{ line_id: line(rid, 3).id, action: "approve" }]), /Request approver role/);
+  });
+  await step("in-stock lines never need approval: approving one is refused, it stays ready to issue", () => {
+    refuses(() => mr.approve(test(), rid, [{ line_id: line(rid, 1).id, action: "approve" }]), /Line 1 is not pending approval/);
+    refuses(() => mr.approve(test(), rid, [{ line_id: line(rid, 2).id, action: "reject", reason: "x" }]), /Line 2 is not pending approval/);
+    assert.deepEqual([line(rid, 1).status, line(rid, 2).status], ["in_stock", "in_stock"]);
   });
   await step("never more than asked, never 0", () => {
-    refuses(() => mr.approve(test(), rid, [{ line_id: line(rid, 1).id, action: "approve", qty: 51 }]), /never more/);
-    refuses(() => mr.approve(test(), rid, [{ line_id: line(rid, 1).id, action: "approve", qty: 0 }]), /above 0/);
+    refuses(() => mr.approve(test(), rid, [{ line_id: line(rid, 3).id, action: "approve", qty: 23 }]), /never more/);
+    refuses(() => mr.approve(test(), rid, [{ line_id: line(rid, 3).id, action: "approve", qty: 0 }]), /above 0/);
   });
-  await step("approver approves all three lines → Approved – stock check; requester + store + coordinator emailed", () => {
+  await step("approver approves the rebar still to buy → Approved – raise LPO; requester + coordinator emailed (store not asked again)", () => {
     const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
-    const r = mr.approve(test(), rid, lines(rid).map((l) => ({ line_id: l.id, action: "approve" as const })));
-    assert.ok(lines(rid).every((l) => l.status === "approved_stock_check"));
-    assert.equal(r.next, "stock-check", "Test is an admin, so is taken straight to the stock check");
-    const to = all<any>("SELECT intended_to FROM mr_mail_log WHERE id>?", before).map((m) => m.intended_to).sort();
-    assert.deepEqual(to, ["coordinator@demo.local", "engineer@demo.local", "store@demo.local"]);
+    const r = mr.approve(test(), rid, [{ line_id: line(rid, 4).id, action: "approve" }]);
+    assert.equal(line(rid, 4).status, "to_buy");
+    assert.equal(line(rid, 3).status, "pending_approval", "the other line still waits");
+    assert.equal(r.next, `po:${JVC}`, "Test is an admin, so is taken straight to the LPO");
+    assert.match(r.notice!, /Next: raise the LPO/);
+    const m = all<any>("SELECT * FROM mr_mail_log WHERE id>?", before);
+    assert.deepEqual(m.map((x) => x.intended_to).sort(), ["coordinator@demo.local", "engineer@demo.local"]);
+    assert.match(m.find((x) => x.intended_to === "coordinator@demo.local").subject, /^Approved to buy — raise LPO/);
+    assert.match(m.find((x) => x.intended_to === "engineer@demo.local").subject, /^Approved:/);
+  });
+  await step("part approval is logged as “Approved to buy X of Y”", () => {
+    mr.approve(test(), rid, [{ line_id: line(rid, 3).id, action: "approve", qty: 20 }]);
+    assert.equal(line(rid, 3).status, "to_buy");
+    assert.equal(line(rid, 3).approved_qty, 20);
+    assert.ok(all<any>("SELECT action FROM mr_history WHERE entity_id=? AND entity='request'", rid).some((h) => /approved to buy 20 of 22/.test(h.action)));
+    refuses(() => mr.approve(test(), rid, [{ line_id: line(rid, 3).id, action: "approve" }]), /not pending approval/);
   });
   await step("page access: Owner/Admin opens everything; others only ticked pages; roles tick their pages", () => {
     assert.ok(q.canPage(test().who, "settings") && q.canPage(test().who, "outbox"), "admin: every page");
@@ -138,7 +242,7 @@ async function main() {
     assert.deepEqual(eng().who.pages, ["stock"]);
     mr.setUserPages(test(), uid("engineer@demo.local"), []);
     const r = mr.addRole(test(), uid("engineer@demo.local"), "accounts");
-    assert.match(r.notice!, /Pages ticked for them: Purchase Orders/);
+    assert.match(r.notice!, /Pages ticked for them: Accounts, Purchase Orders/);
     mr.removeRole(test(), Number(val("SELECT id FROM mr_roles WHERE user_id=? AND role='accounts'", uid("engineer@demo.local"))));
     mr.setUserPages(test(), uid("engineer@demo.local"), []);
     const id = mr.createUser(test(), { name: "Viewer", email: "viewer@demo.local", password: "secret12", pages: ["reports"] }).id!;
@@ -150,88 +254,38 @@ async function main() {
     const req = q.getRequest(rid, madar);
     assert.ok(q.canSeeRequest(eng().who, req), "own request");
     assert.ok(q.canSeeRequest(test().who, req), "admin");
+    assert.ok(q.canSeeRequest(store().who, req), "the store keeper checks its stock");
     assert.ok(!q.canSeeRequest(ctx("accounts@demo.local").who, req), "accounts has no part in it");
     assert.ok(q.canSeeRequest(ctx("viewer@demo.local").who, req), "History & Reports page ticked: may open it");
     mr.cancelRequest(eng(), rid, "test");
   });
-  await step("approval email: the requester is left out, unless approving your own requests is allowed", () => {
-    const mails = (ref: string) => all<any>("SELECT intended_to FROM mr_mail_log WHERE subject LIKE ?", `Approval needed: ${ref}%`).map((m) => m.intended_to);
+  await step("approval email (after the stock check): the requester is left out, unless approving your own requests is allowed", () => {
+    const mails = (ref: string) => all<any>("SELECT intended_to FROM mr_mail_log WHERE subject LIKE ?", `Low stock — approval to buy needed: ${ref} %`).map((m) => m.intended_to);
     const a = mr.saveDraft(test(), null, header(), [{ description: "Sand", unit: "bag", qty: 1, est_price: 3 }]).id!;
     mr.submitRequest(test(), a);
+    mr.stockCheck(store(), line(a, 1).id, { result: "auto" });
+    assert.equal(line(a, 1).status, "pending_approval", "sand is not a stock item: to buy");
     assert.ok(!mails(q.getRequest(a, madar).number).includes(T), "switch off: Test (who raised it) gets no approval email");
     mr.saveSettings(test(), { allow_self_approve: "1" });
     const b = mr.saveDraft(test(), null, header(), [{ description: "Sand", unit: "bag", qty: 1, est_price: 3 }]).id!;
-    const notice = mr.submitRequest(test(), b).notice!;
+    mr.submitRequest(test(), b);
+    const notice = mr.stockCheck(store(), line(b, 1).id, { result: "auto" }).notice!;
     const ref = q.getRequest(b, madar).number;
     assert.ok(mails(ref).includes(T), "switch on: Test gets the approval email with buttons");
     assert.match(notice, /Test/);
-    assert.match(String(val("SELECT html FROM mr_mail_log WHERE subject LIKE ? AND intended_to=?", `Approval needed: ${ref}%`, T)), /You raised this request yourself/);
+    assert.match(String(val("SELECT html FROM mr_mail_log WHERE subject LIKE ? AND intended_to=?", `Low stock — approval to buy needed: ${ref} %`, T)), /You raised this request yourself/);
     mr.saveSettings(test(), { allow_self_approve: "0" });
     for (const id of [a, b]) mr.cancelRequest(test(), id, "test");
   });
   await step("nobody approves their own request unless the testing switch is on", () => {
     const own = mr.saveDraft(test(), null, header(), [{ description: "Sand", unit: "bag", qty: 2, est_price: 3 }]).id!;
     mr.submitRequest(test(), own);
+    mr.stockCheck(test(), line(own, 1).id, { result: "auto" });
     refuses(() => mr.approve(test(), own, [{ line_id: line(own, 1).id, action: "approve" }]), /cannot approve a request you raised/);
     mr.saveSettings(test(), { allow_self_approve: "1" });
     mr.approve(test(), own, [{ line_id: line(own, 1).id, action: "reject", reason: "Testing" }]);
     mr.saveSettings(test(), { allow_self_approve: "0" });
     assert.equal(status(own), "rejected");
-  });
-
-  console.log("\nAmendments");
-  await step("changing only purpose keeps the approval; reason required", () => {
-    refuses(() => mr.amendLine(eng(), line(rid, 1).id, { purpose: "Slab + stairs" }, ""), /reason/);
-    const r = mr.amendLine(eng(), line(rid, 1).id, { purpose: "Slab + stairs" }, "Also stairs");
-    assert.match(r.notice!, /approval kept/);
-    assert.equal(line(rid, 1).status, "approved_stock_check");
-  });
-  await step("changing quantity sends the line back to Pending approval and logs old/new", () => {
-    mr.amendLine(eng(), line(rid, 1).id, { qty: 45 }, "Recounted");
-    const l = line(rid, 1);
-    assert.equal(l.status, "pending_approval");
-    assert.equal(l.approved_qty, null);
-    const h = all<any>("SELECT * FROM mr_history WHERE entity='request' AND entity_id=? AND field='qty'", rid)[0];
-    assert.equal(h.old_value, "50");
-    assert.equal(h.new_value, "45");
-    assert.equal(status(rid), "pending_approval");
-  });
-  await step("part approval is logged as “Approved X of Y”", () => {
-    mr.approve(test(), rid, [{ line_id: line(rid, 1).id, action: "approve", qty: 40 }]);
-    assert.equal(line(rid, 1).approved_qty, 40);
-    assert.ok(all<any>("SELECT action FROM mr_history WHERE entity_id=? AND entity='request'", rid).some((h) => /approved 40 of 45/.test(h.action)));
-  });
-
-  console.log("\nStock check");
-  await step("only the store keeper of the site (or a manager) checks stock", () => {
-    refuses(() => mr.stockCheck(eng(), line(rid, 1).id, { result: "auto" }), /store keeper/);
-  });
-  await step("cement: enough free stock (120) → In Stock – ready to issue", () => {
-    mr.stockCheck(store(), line(rid, 1).id, { result: "auto" });
-    assert.equal(line(rid, 1).status, "in_stock");
-    assert.equal(line(rid, 1).stock_qty, 40);
-    assert.equal(q.freeStock(item("Cement OPC 50kg"), JVC), 80);
-  });
-  await step("rebar: “In stock” refused when free stock is short", () => {
-    refuses(() => mr.stockCheck(store(), line(rid, 2).id, { result: "in_stock" }), /Not enough free stock/);
-  });
-  await step("rebar: part in stock (5 of 8) → line splits: 5 In Stock + new line 3 to buy", () => {
-    const r = mr.stockCheck(store(), line(rid, 2).id, { result: "auto" });
-    assert.match(r.notice!, /Split/);
-    assert.equal(line(rid, 2).status, "in_stock");
-    assert.equal(line(rid, 2).stock_qty, 5);
-    const nl = line(rid, 4);
-    assert.equal(nl.status, "to_buy");
-    assert.equal(nl.approved_qty, 3);
-    assert.equal(nl.parent_line_id, line(rid, 2).id);
-  });
-  await step("primer: not linked → to buy; coordinators get “Not in stock — to buy”", () => {
-    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
-    mr.stockCheck(store(), line(rid, 3).id, { result: "auto" });
-    assert.equal(line(rid, 3).status, "to_buy");
-    const m = all<any>("SELECT * FROM mr_mail_log WHERE id>?", before);
-    assert.ok(m.some((x) => x.intended_to === "coordinator@demo.local" && /to buy/.test(x.subject)));
-    assert.equal(status(rid), "to_buy", "request shows its least advanced open line");
   });
 
   console.log("\nPurchase order (LPO)");
@@ -249,54 +303,81 @@ async function main() {
   });
   const alnoor = () => Number(val("SELECT id FROM co_suppliers WHERE company_id=? AND name='Al Noor Building Materials LLC'", madar));
   const poHeader = (o: Record<string, unknown> = {}) => ({ site_id: JVC, supplier_id: alnoor(), payment_terms: "30 days", delivery_date: daysFromToday(5), contact_person: "Site Eng", ...o });
-  await step("PO rules: only to-buy lines, qty ≤ approved, price required, plain requester cannot raise", () => {
+  await step("PO rules: only approved-to-buy lines, qty ≤ approved, price required, plain requester cannot raise", () => {
     refuses(() => mr.createPo(eng(), poHeader(), [{ request_line_id: line(rid, 4).id, qty: 3, unit_price: 2550 }]), /Only a manager/);
     refuses(() => mr.createPo(coord(), poHeader(), [{ request_line_id: line(rid, 1).id, qty: 3, unit_price: 20 }]), /only “Approved – to buy”/);
     refuses(() => mr.createPo(coord(), poHeader(), [{ request_line_id: line(rid, 4).id, qty: 4, unit_price: 2550 }]), /cannot be more than the approved/);
+    refuses(() => mr.createPo(coord(), poHeader(), [{ request_line_id: line(rid, 3).id, qty: 22, unit_price: 28 }]), /cannot be more than the approved 20/);
     refuses(() => mr.createPo(coord(), poHeader(), [{ request_line_id: line(rid, 4).id, qty: 3, unit_price: "" }]), /unit price/);
     refuses(() => mr.createPo(coord(), poHeader({ site_id: site("AYL") }), [{ request_line_id: line(rid, 4).id, qty: 3, unit_price: 1 }]), /one PO delivers to one site/);
   });
-  await step(`coordinator raises LPO-${Y}-0001 → Waiting for purchase approval; lines PO Raised; purchase approver emailed`, () => {
+  await step(`coordinator raises LPO-${Y}-0001 from approved lines → no second approval: Ready – email to supplier; lines LPO raised`, () => {
     const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
-    poId = mr.createPo(coord(), poHeader(), [
+    const r = mr.createPo(coord(), poHeader(), [
       { request_line_id: line(rid, 4).id, qty: 3, unit_price: 2550 },
       { request_line_id: line(rid, 3).id, qty: 20, unit_price: 28 },
-    ]).id!;
+    ]);
+    poId = r.id!;
     const po = q.getPo(poId, madar);
     assert.equal(po.number, `LPO-${Y}-0001`);
-    assert.equal(po.status, "pending_approval");
+    assert.equal(po.status, "approved", "request-only PO skips purchase approval");
     assert.equal(po.vat_rate, 5);
-    assert.equal(line(rid, 3).status, "po_raised");
+    assert.deepEqual([line(rid, 3).status, line(rid, 4).status], ["po_raised", "po_raised"]);
     const m = all<any>("SELECT * FROM mr_mail_log WHERE id>?", before);
-    assert.deepEqual(m.map((x) => x.intended_to), ["purchase@demo.local"]);
+    assert.deepEqual(m.map((x) => x.intended_to), ["sales@alnoor.example"], "straight to the supplier; no purchase approver emailed");
+    assert.match(m[0].subject, new RegExp(`^Local Purchase Order LPO-${Y}-0001`));
     assert.match(m[0].html, /LOCAL PURCHASE ORDER/);
-    assert.match(m[0].html, /NOT APPROVED/);
+    assert.doesNotMatch(m[0].html, /NOT APPROVED/);
+    assert.equal(m[0].reply_to, "coordinator@demo.local", "the proforma invoice comes back to whoever sent it");
+    assert.match(r.notice!, /Mark sent to supplier/, "fake supplier address: stays Ready until marked sent");
     const t = q.poTotals(q.getPoLines(poId), 5);
     assert.equal(t.total, 8210);
     assert.equal(t.grand, 8620.5);
   });
-  await step("“Sent” refused before approval; coordinator and request approver cannot decide when a purchase approver exists", () => {
-    refuses(() => mr.poTransition(coord(), poId, "sent"), /refused until the purchase is approved/);
-    refuses(() => mr.decidePo(coord(), poId, true, ""), /Only a purchase approver/);
-    refuses(() => mr.decidePo(test(), poId, true, ""), /Only a purchase approver/);
-  });
-  await step("reject needs a reason; rejected PO can be edited and goes back for approval; lines taken off go back to to-buy", () => {
-    refuses(() => mr.decidePo(buyer(), poId, false, ""), /reason/);
-    mr.decidePo(buyer(), poId, false, "Price too high");
-    assert.equal(q.getPo(poId, madar).status, "rejected");
+  await step("a request-only LPO cannot be decided or re-sent for approval; it can be edited until sent (a line taken off goes back to Approved – raise LPO)", () => {
+    refuses(() => mr.decidePo(buyer(), poId, true, ""), /not waiting for purchase approval/);
+    refuses(() => mr.resendPoEmail(coord(), poId), /Only a PO waiting for purchase approval/);
     mr.updatePo(coord(), poId, poHeader(), [{ request_line_id: line(rid, 4).id, qty: 3, unit_price: 2500 }]);
-    assert.equal(q.getPo(poId, madar).status, "pending_approval");
+    assert.equal(q.getPo(poId, madar).status, "approved");
     assert.equal(line(rid, 3).status, "to_buy");
     mr.updatePo(coord(), poId, poHeader(), [
       { request_line_id: line(rid, 4).id, qty: 3, unit_price: 2500 },
       { request_line_id: line(rid, 3).id, qty: 20, unit_price: 28 },
     ]);
     assert.equal(line(rid, 3).status, "po_raised");
+    assert.equal(q.getPo(poId, madar).status, "approved");
+  });
+  let poD = 0;
+  const helmets = (price = 30) => [{ description: "Safety helmets", unit: "pcs", qty: 5, unit_price: price }];
+  await step(`a direct-purchase LPO keeps ONE purchase approval: LPO-${Y}-0002 waits, purchase approver emailed (NOT APPROVED)`, () => {
+    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    poD = mr.createPo(coord(), poHeader(), helmets()).id!;
+    const po = q.getPo(poD, madar);
+    assert.equal(po.number, `LPO-${Y}-0002`);
+    assert.equal(po.status, "pending_approval");
+    const m = all<any>("SELECT * FROM mr_mail_log WHERE id>?", before);
+    assert.deepEqual(m.map((x) => x.intended_to), ["purchase@demo.local"], "not the supplier yet");
+    assert.match(m[0].subject, /^Purchase approval needed/);
+    assert.match(m[0].html, /LOCAL PURCHASE ORDER/);
+    assert.match(m[0].html, /NOT APPROVED/);
+  });
+  await step("“Sent” refused before approval; coordinator and request approver cannot decide when a purchase approver exists", () => {
+    refuses(() => mr.poTransition(coord(), poD, "sent"), /refused until the purchase is approved/);
+    refuses(() => mr.decidePo(coord(), poD, true, ""), /Only a purchase approver/);
+    refuses(() => mr.decidePo(test(), poD, true, ""), /Only a purchase approver/);
+    refuses(() => mr.uploadProforma(coord(), poD, { file: "x.pdf" }), /once the LPO has been sent/);
+  });
+  await step("reject needs a reason; rejected PO can be edited and goes back for approval", () => {
+    refuses(() => mr.decidePo(buyer(), poD, false, ""), /reason/);
+    mr.decidePo(buyer(), poD, false, "Price too high");
+    assert.equal(q.getPo(poD, madar).status, "rejected");
+    mr.updatePo(coord(), poD, poHeader(), helmets(28));
+    assert.equal(q.getPo(poD, madar).status, "pending_approval");
   });
   await step("“Send again” (email 6) re-sends with new links, sent as the coordinator; only for a PO waiting for approval", () => {
-    refuses(() => mr.resendPoEmail(eng(), poId), /cannot send PO emails/);
+    refuses(() => mr.resendPoEmail(eng(), poD), /cannot send PO emails/);
     const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
-    const r = mr.resendPoEmail(coord(), poId);
+    const r = mr.resendPoEmail(coord(), poD);
     const m = all<any>("SELECT * FROM mr_mail_log WHERE id>?", before);
     assert.deepEqual(m.map((x) => x.intended_to), ["purchase@demo.local"]);
     assert.match(m[0].subject, /^Reminder — Purchase approval needed/);
@@ -304,7 +385,7 @@ async function main() {
     assert.equal(m[0].reply_to, "coordinator@demo.local");
     assert.match(r.notice!, /Purchase Approver \(demo\)/);
   });
-  await step("one-click email link: older links replaced, link acts as that approver, works once", () => {
+  await step("one-click email link: older links replaced, link acts as that approver, works once; approved LPO goes to the supplier", () => {
     const mails = all<any>("SELECT html FROM mr_mail_log WHERE intended_to='purchase@demo.local' AND subject LIKE '%Purchase approval needed%' ORDER BY id");
     const tokenOf = (html: string) => /\/email\/po\?t=([A-Za-z0-9_-]+)/.exec(html)![1];
     const old = tokenOf(mails[0].html);
@@ -315,22 +396,94 @@ async function main() {
     const c = mail.checkLink(latest, "po");
     assert.ok(c.ok);
     const who = q.loadWho((c as any).row.user_id, madar)!;
-    mr.decidePo({ cid: madar, who }, poId, true, "", "email link");
+    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    const r = mr.decidePo({ cid: madar, who }, poD, true, "", "email link");
     mail.markLinkUsed((c as any).row.id, "approve");
-    assert.equal(q.getPo(poId, madar).status, "approved");
+    assert.equal(q.getPo(poD, madar).status, "approved", "supplier address is fake: Ready – email to supplier");
+    assert.match(r.notice!, /Mark sent to supplier/);
     const again = mail.checkLink(latest, "po");
     assert.equal(again.ok, false);
-    const lastMail = all<any>("SELECT * FROM mr_mail_log ORDER BY id DESC LIMIT 1")[0];
-    assert.match(lastMail.subject, /Purchase approved/);
-    assert.doesNotMatch(lastMail.html, /NOT APPROVED/);
+    const m = all<any>("SELECT * FROM mr_mail_log WHERE id>? ORDER BY id", before);
+    const decided = m.find((x) => /Purchase approved/.test(x.subject))!;
+    assert.ok(decided, "the raiser hears it was approved");
+    assert.doesNotMatch(decided.html, /NOT APPROVED/);
+    assert.ok(m.some((x) => x.intended_to === "sales@alnoor.example" && /^Local Purchase Order/.test(x.subject)), "then it is emailed to the supplier");
+    mr.poTransition(coord(), poD, "cancelled");
+    assert.equal(q.getPo(poD, madar).status, "cancelled");
   });
-  await step("payment only after sent; only Accounts/admin", () => {
+
+  console.log("\nLPO sent, Accounts copy, proforma invoice, payment");
+  const pfFile = "pf-test.pdf";
+  await step("before the LPO is sent: no proforma invoice, no payment", () => {
+    refuses(() => mr.uploadProforma(coord(), poId, { file: pfFile }), /once the LPO has been sent/);
     refuses(() => mr.logPayment(acc(), poId, "CHQ-1"), /only after the PO was sent/);
-    mr.poTransition(coord(), poId, "sent");
+  });
+  await step("Accounts team = the Accounts role + the fixed addresses in Settings", () => {
+    refuses(() => mr.saveSettings(test(), { accounts_emails: "not-an-email" }), /Not an email address/);
+    mr.saveSettings(test(), { accounts_emails: "accounts.team@example.com" });
+    assert.deepEqual(notify.accountsTeam(madar).map((p: any) => p.email), ["accounts@demo.local", "accounts.team@example.com"]);
+  });
+  await step("“Mark sent to supplier” → Sent; Accounts get their copy of the LPO; supplier confirms", () => {
+    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    const r = mr.poTransition(coord(), poId, "sent");
+    assert.equal(q.getPo(poId, madar).status, "sent");
+    assert.ok(q.getPo(poId, madar).sent_at);
+    const m = all<any>("SELECT * FROM mr_mail_log WHERE id>? ORDER BY id", before);
+    assert.deepEqual(m.map((x) => x.intended_to), ["accounts@demo.local", "accounts.team@example.com"]);
+    assert.ok(m.every((x) => new RegExp(`^LPO sent to supplier \\(for Accounts\\): LPO-${Y}-0001`).test(x.subject)));
+    assert.match(JSON.parse(m[0].attachments)[0].filename, new RegExp(`^LPO-${Y}-0001\\.pdf$`));
+    assert.match(r.notice!, /Sent to supplier/);
+    refuses(() => mr.poTransition(coord(), poId, "sent"), /refused/);
     mr.poTransition(coord(), poId, "confirmed");
+    assert.equal(q.getPo(poId, madar).status, "confirmed");
+  });
+  await step("proforma upload rules: only whoever raises LPOs or Accounts (store keeper refused); file required; amount above 0", () => {
+    fs.mkdirSync(path.join(dir, "uploads"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "uploads", pfFile), "%PDF-1.4 proforma test");
+    refuses(() => mr.uploadProforma(store(), poId, { file: pfFile }), /Only whoever raises LPOs, or Accounts/);
+    refuses(() => mr.uploadProforma(eng(), poId, { file: pfFile }), /Only whoever raises LPOs, or Accounts/);
+    refuses(() => mr.uploadProforma(coord(), poId, { file: "" }), /Choose the proforma invoice file/);
+    refuses(() => mr.uploadProforma(coord(), poId, { file: pfFile, amount: "-5" }), /above 0/);
+    assert.equal(q.poDocs(poId).length, 0);
+  });
+  await step("proforma invoice uploaded on the LPO → saved, emailed to Accounts (role + fixed address) with the file attached", () => {
+    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    const r = mr.uploadProforma(coord(), poId, { file: pfFile, original_name: "Proforma PI-77.pdf", doc_ref: "PI-77", amount: "8463", notes: "Bank transfer" });
+    assert.match(r.notice!, new RegExp(`Proforma invoice saved on LPO-${Y}-0001`));
+    const docs = q.poDocs(poId);
+    assert.equal(docs.length, 1);
+    assert.deepEqual([docs[0].kind, docs[0].doc_ref, docs[0].amount, docs[0].uploaded_by], ["proforma", "PI-77", 8463, uid("coordinator@demo.local")]);
+    assert.ok(q.getPo(poId, madar).proforma_at);
+    const m = all<any>("SELECT * FROM mr_mail_log WHERE id>? ORDER BY id", before);
+    assert.deepEqual(m.map((x) => x.intended_to), ["accounts@demo.local", "accounts.team@example.com"]);
+    assert.equal(m[0].subject, `Proforma invoice to pay: LPO-${Y}-0001 · Al Noor Building Materials LLC · AED 8,463.00`);
+    assert.deepEqual(JSON.parse(m[0].attachments).map((f: any) => [f.filename, f.upload]), [["Proforma PI-77.pdf", pfFile]]);
+    assert.doesNotMatch(m[0].html, /is not the LPO total/, "amount matches the LPO");
+    // Accounts can upload a revised one; a different amount is flagged
+    mr.uploadProforma(acc(), poId, { file: pfFile, doc_ref: "PI-77/R1", amount: "8000" });
+    assert.equal(q.poDocs(poId).length, 2);
+    assert.ok(q.history("po", poId).some((h: any) => h.action === "Revised proforma invoice uploaded"));
+    assert.match(String(val("SELECT html FROM mr_mail_log WHERE subject LIKE 'Proforma invoice to pay:%' ORDER BY id DESC LIMIT 1")), /is not the LPO total/);
+  });
+  await step("payment only by Accounts (or admin), reference required; the first payment tells the raiser, coordinators and store to expect delivery", () => {
     refuses(() => mr.logPayment(eng(), poId, "CHQ-1"), /Only Accounts/);
+    refuses(() => mr.logPayment(coord(), poId, "CHQ-1"), /Only Accounts/);
+    refuses(() => mr.logPayment(buyer(), poId, "CHQ-1"), /Only Accounts/);
+    refuses(() => mr.logPayment(store(), poId, "CHQ-1"), /Only Accounts/);
+    refuses(() => mr.logPayment(acc(), poId, ""), /reference is required/);
+    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
     mr.logPayment(acc(), poId, "CHQ-000123");
-    assert.equal(q.getPo(poId, madar).payment_ref, "CHQ-000123");
+    const po = q.getPo(poId, madar);
+    assert.equal(po.payment_ref, "CHQ-000123");
+    assert.ok(po.paid_at);
+    assert.equal(po.paid_by, uid("accounts@demo.local"));
+    const m = all<any>("SELECT * FROM mr_mail_log WHERE id>? ORDER BY id", before);
+    assert.deepEqual(m.map((x) => x.intended_to), ["coordinator@demo.local", "store@demo.local"]);
+    assert.ok(m.every((x) => new RegExp(`^Paid — supplier can deliver: LPO-${Y}-0001`).test(x.subject)));
+    const b2 = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    mr.logPayment(test(), poId, "CHQ-000123");
+    assert.equal(Number(val("SELECT COUNT(*) FROM mr_mail_log WHERE id>?", b2)), 0, "first payment only");
+    assert.ok(q.history("po", poId).some((h: any) => h.action === "Payment updated"));
   });
 
   console.log("\nReceiving (GRN)");
@@ -369,39 +522,62 @@ async function main() {
     assert.equal(line(rid, 4).received_qty, 2);
   });
 
-  console.log("\nIssue and close");
+  console.log("\nIssue (optional) and close");
   await step("issue rules: store keeper only, exact location required", () => {
     refuses(() => mr.issueLine(eng(), line(rid, 1).id, { location: "GF" }), /store keeper/);
     refuses(() => mr.issueLine(store(), line(rid, 1).id, { location: "" }), /exact unit/);
   });
-  await step("issue every line → ledger “out”, lines Issued, request ready to close", () => {
-    for (const no of [1, 2, 3, 4]) mr.issueLine(store(), line(rid, no).id, { location: `GF slab, grid ${no}` });
-    assert.ok(lines(rid).every((l) => l.status === "issued"));
+  await step("issue lines 1–3 → ledger “out”, lines Issued; the delivered rebar (line 4) stays in the store", () => {
+    for (const no of [1, 2, 3]) mr.issueLine(store(), line(rid, no).id, { location: `GF slab, grid ${no}` });
+    assert.deepEqual(lines(rid).map((l) => l.status), ["issued", "issued", "issued", "delivered"]);
     assert.equal(line(rid, 1).issued_qty, 40);
-    assert.equal(line(rid, 4).issued_qty, 2);
-    assert.equal(q.balance(item("Cement OPC 50kg"), JVC), 80);
-    assert.equal(q.balance(item("Steel rebar 12mm"), JVC), 0);
-    assert.equal(status(rid), "ready_to_close");
+    assert.equal(line(rid, 2).issued_qty, 5);
+    assert.equal(q.balance(cement(), JVC), 80);
+    assert.equal(q.balance(item("Steel rebar 12mm"), JVC), 2);
+    assert.equal(status(rid), "delivered");
+    assert.ok(q.closable(q.getRequest(rid, madar), lines(rid)), "issuing is optional: it can be closed now");
   });
-  await step("close the request → Closed", () => {
+  await step("close without issuing the rest → Closed; the delivered line is Kept in store and its stock is free again", () => {
     refuses(() => mr.closeRequest(eng(), rid), /store keeper/);
-    mr.closeRequest(store(), rid);
+    const r = mr.closeRequest(store(), rid);
+    assert.match(r.notice!, /1 line\(s\) not issued stay in JVC Store/);
     assert.equal(status(rid), "closed");
+    assert.equal(line(rid, 4).status, "kept_in_store");
+    assert.equal(q.balance(item("Steel rebar 12mm"), JVC), 2, "the goods stay in the store");
+    assert.equal(q.freeStock(item("Steel rebar 12mm"), JVC), 2, "free for other requests");
+    assert.ok(q.history("request", rid).some((h: any) => h.action === "Line 4 kept in store"));
+    refuses(() => mr.closeRequest(store(), rid), /Already closed/);
+  });
+  await step("close with nothing issued: blocked while a line waits for the stock check; in stock → Kept in store, stock free again", () => {
+    const r = mr.saveDraft(eng(), null, header(), [{ description: "Cement OPC 50kg", unit: "bag", qty: 10, est_price: 18 }]).id!;
+    mr.submitRequest(eng(), r);
+    refuses(() => mr.closeRequest(store(), r), /Line 1 is still on its way/);
+    mr.stockCheck(store(), line(r, 1).id, { result: "auto" });
+    assert.equal(line(r, 1).status, "in_stock");
+    assert.equal(q.freeStock(cement(), JVC), 70);
+    mr.closeRequest(store(), r);
+    assert.equal(status(r), "closed");
+    assert.equal(line(r, 1).status, "kept_in_store");
+    assert.equal(line(r, 1).issued_qty ?? 0, 0);
+    assert.equal(q.balance(cement(), JVC), 80, "nothing left the store");
+    assert.equal(q.freeStock(cement(), JVC), 80, "and it is free again");
+    refuses(() => mr.issueLine(store(), line(r, 1).id, { location: "GF" }), /closed/);
   });
 
   console.log("\nTools: issue, overdue alert, late return");
   let tid = 0;
-  await step("tool request → approve → in stock → issue needs a future return date → Tools Out", () => {
+  await step("tool request → stock check: in stock, no approval → issue needs a future return date → Tools Out; close blocked while out", () => {
     tid = mr.saveDraft(eng(), null, header({ type: "tool" }), [{ description: "Concrete vibrator", unit: "pcs", qty: 1, est_price: 900 }]).id!;
     mr.submitRequest(eng(), tid);
-    mr.approve(test(), tid, [{ line_id: line(tid, 1).id, action: "approve" }]);
     mr.stockCheck(store(), line(tid, 1).id, { result: "auto" });
     assert.equal(line(tid, 1).status, "in_stock");
+    assert.equal(line(tid, 1).approved_by, null, "no approval for a tool in stock");
     refuses(() => mr.issueLine(store(), line(tid, 1).id, { location: "Roof" }), /expected return date/);
     refuses(() => mr.issueLine(store(), line(tid, 1).id, { location: "Roof", expected_return: "2020-01-01" }), /past/);
     mr.issueLine(store(), line(tid, 1).id, { location: "Roof", expected_return: daysFromToday(2) });
     assert.equal(line(tid, 1).status, "tools_out");
     assert.equal(q.balance(item("Concrete vibrator"), JVC), 1);
+    refuses(() => mr.closeRequest(store(), tid), /Line 1 is still on its way/);
   });
   await step("daily cron sends one overdue alert per tool (coordinators + approvers), logged in history", () => {
     run("UPDATE mr_request_lines SET expected_return=? WHERE id=?", daysFromToday(-1), line(tid, 1).id);
@@ -427,15 +603,14 @@ async function main() {
   await step("free stock counts stock promised to other open lines", () => {
     const a = mr.saveDraft(eng(), null, header(), [{ description: "Cement OPC 50kg", unit: "bag", qty: 50, est_price: 18 }]).id!;
     const b = mr.saveDraft(eng(), null, header(), [{ description: "Cement OPC 50kg", unit: "bag", qty: 50, est_price: 18 }]).id!;
-    for (const r of [a, b]) {
-      mr.submitRequest(eng(), r);
-      mr.approve(test(), r, [{ line_id: line(r, 1).id, action: "approve" }]);
-    }
+    for (const r of [a, b]) mr.submitRequest(eng(), r);
+    assert.equal(q.freeStock(item("Cement OPC 50kg"), JVC), 80, "waiting for the stock check promises nothing yet");
     mr.stockCheck(store(), line(a, 1).id, { result: "auto" });
     assert.equal(line(a, 1).status, "in_stock");
     mr.stockCheck(store(), line(b, 1).id, { result: "auto" });
     assert.equal(line(b, 1).stock_qty, 30, "80 on hand − 50 promised = 30 free");
     assert.equal(line(b, 2).qty, 20);
+    assert.equal(line(b, 2).status, "pending_approval", "only the missing 20 wait for approval");
     mr.cancelRequest(eng(), a, "Plan changed");
     assert.equal(line(a, 1).status, "cancelled");
     assert.equal(status(a), "cancelled");
@@ -444,7 +619,9 @@ async function main() {
     const d = mr.saveDraft(eng(), null, header(), [{ description: "Gloves", unit: "pair", qty: 10, est_price: 5 }]).id!;
     mr.submitRequest(eng(), d);
     const num = q.getRequest(d, madar).number;
+    mr.stockCheck(store(), line(d, 1).id, { result: "auto" });
     mr.approve(test(), d, [{ line_id: line(d, 1).id, action: "approve" }]);
+    assert.equal(line(d, 1).status, "to_buy");
     refuses(() => mr.deleteRequest(eng(), d, "oops"), /only while it is a draft or waiting/);
     refuses(() => mr.deleteRequest(coord(), d, ""), /reason is required/);
     mr.deleteRequest(coord(), d, "Duplicate");
@@ -573,26 +750,40 @@ async function main() {
     return id;
   };
   let mailRid = 0;
-  await step("email 1 + 2: approver gets the MRF layout with buttons; the “New requests also go to” box gets a copy without buttons", () => {
+  await step("email 4 + 2: submit → store keeper and coordinator get “check stock” (no buttons to approve); the “New requests also go to” box gets the MRF copy", () => {
     mr.saveSettings(test(), { new_request_cc: "site.office@example.com" });
     refuses(() => mr.saveSettings(test(), { new_request_cc: "not-an-email" }), /Not an email address/);
     mailRid = raise();
     const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
     const r = mr.submitRequest(eng(), mailRid);
     const m = newMails(before);
-    assert.deepEqual(m.map((x) => x.intended_to), [T, "site.office@example.com"]);
-    assert.match(m[0].html, /Material Request Form \(MRF\) — JVC School Project/);
-    assert.match(m[0].html, /Delivery &amp; Offloading[\s\S]*Shelf Life \/ Expiry Check[\s\S]*Approval/);
-    assert.match(m[0].html, /\/email\/request\?t=.*a=approve/);
-    assert.match(m[1].subject, /for information/);
-    assert.doesNotMatch(m[1].html, /\/email\/request\?t=/);
+    assert.deepEqual(m.map((x) => x.intended_to), ["store@demo.local", "coordinator@demo.local", "site.office@example.com"]);
+    assert.match(m[0].subject, /^New request — check stock:/);
+    assert.match(m[0].html, /Check stock/);
+    assert.ok(!m.some((x) => /\/email\/request\?t=/.test(x.html)), "nobody can approve yet");
+    assert.match(m[2].subject, /for information/);
+    assert.match(m[2].html, /Material Request Form \(MRF\) — JVC School Project/);
+    assert.match(m[2].html, /Delivery &amp; Offloading[\s\S]*Shelf Life \/ Expiry Check[\s\S]*Approval/);
     assert.equal(m[0].from_name, "Site Engineer (demo) via Material Requests");
     assert.equal(m[0].reply_to, "engineer@demo.local");
-    assert.match(r.notice!, /Email is off .*Test/);
+    assert.match(r.notice!, /Not sent to Store Keeper \(demo\), Coordinator \(demo\)/);
     mr.saveSettings(test(), { new_request_cc: "" });
   });
+  await step("email 1: after the last stock check the approver gets the MRF layout of the low-stock items with buttons, sent as the store keeper", () => {
+    mr.stockCheck(store(), line(mailRid, 1).id, { result: "auto" });
+    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    const r = mr.stockCheck(store(), line(mailRid, 2).id, { result: "auto" });
+    const m = newMails(before);
+    assert.deepEqual(m.map((x) => x.intended_to), [T]);
+    assert.match(m[0].subject, /^Low stock — approval to buy needed:/);
+    assert.match(m[0].html, /Material Request Form \(MRF\) — JVC School Project/);
+    assert.match(m[0].html, /\/email\/request\?t=.*a=approve/);
+    assert.equal(m[0].from_name, "Store Keeper (demo) via Material Requests");
+    assert.equal(m[0].reply_to, "store@demo.local");
+    assert.match(r.notice!, /Email is off .*Test/);
+  });
   await step("PDFs: approval and copy emails carry the MRF as a PDF; Chrome turns it into a real PDF; emails stack on a phone", async () => {
-    const m = all<any>("SELECT * FROM mr_mail_log WHERE subject LIKE 'Approval needed%' ORDER BY id DESC LIMIT 1")[0];
+    const m = all<any>("SELECT * FROM mr_mail_log WHERE subject LIKE 'Low stock — approval to buy needed%' ORDER BY id DESC LIMIT 1")[0];
     const files = JSON.parse(m.attachments);
     assert.equal(files.length, 1);
     assert.match(files[0].filename, new RegExp(`^MRF-JVC-${Y}-\\d{4}\\.pdf$`));
@@ -606,10 +797,12 @@ async function main() {
       assert.ok(pdf && pdf.subarray(0, 5).toString() === "%PDF-", "a real PDF");
       assert.ok(pdf!.length > 20_000);
     }
+    const cs = all<any>("SELECT attachments FROM mr_mail_log WHERE subject LIKE 'New request — check stock%' ORDER BY id DESC LIMIT 1")[0];
+    assert.match(JSON.parse(cs.attachments)[0].filename, new RegExp(`^MRF-JVC-${Y}-\\d{4}\\.pdf$`), "the check-stock email carries the MRF too");
     const lpo = all<any>("SELECT attachments FROM mr_mail_log WHERE subject LIKE '%Purchase approval needed%' ORDER BY id DESC LIMIT 1")[0];
     assert.match(JSON.parse(lpo.attachments)[0].filename, new RegExp(`^LPO-${Y}-\\d{4}\\.pdf$`));
   });
-  await step("email 3 + 4: partly approved → requester gets the decision with comments; store keeper and coordinator get “check stock”", () => {
+  await step("email 3 + 5: partly approved → requester gets the decision with comments; the coordinator gets “Approved to buy — raise LPO”", () => {
     const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
     mr.approve(test(), mailRid, [{ line_id: line(mailRid, 1).id, action: "approve", qty: 8 }, { line_id: line(mailRid, 2).id, action: "reject", reason: "Use stock nails" }]);
     const m = newMails(before);
@@ -617,13 +810,15 @@ async function main() {
     assert.equal(toEng.length, 1);
     assert.match(toEng[0].subject, /^Partly approved:/);
     assert.match(toEng[0].html, /Use stock nails/);
-    const check = m.filter((x) => /^Approved — check stock/.test(x.subject)).map((x) => x.intended_to).sort();
-    assert.deepEqual(check, ["coordinator@demo.local", "store@demo.local"]);
+    const lpo = m.filter((x) => /^Approved to buy — raise LPO/.test(x.subject)).map((x) => x.intended_to).sort();
+    assert.deepEqual(lpo, ["coordinator@demo.local"]);
+    assert.ok(!m.some((x) => x.intended_to === "store@demo.local"), "the store already checked: not emailed again");
     assert.equal(m[0].from_name, "Test via Material Requests");
   });
-  await step("all rejected → only the requester is emailed (no check-stock email)", () => {
+  await step("all rejected → only the requester is emailed (no raise-LPO email)", () => {
     const id = raise();
     mr.submitRequest(eng(), id);
+    for (const l of lines(id)) mr.stockCheck(store(), l.id, { result: "auto" });
     const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
     mr.approve(test(), id, lines(id).map((l) => ({ line_id: l.id, action: "reject" as const, reason: "Not needed" })));
     const m = newMails(before);
@@ -637,24 +832,31 @@ async function main() {
     assert.equal(mail.undeliverable("shahariyaschatheri10@gmail.com"), false);
     const id = raise();
     mr.submitRequest(eng(), id);
+    for (const l of lines(id)) mr.stockCheck(store(), l.id, { result: "auto" });
     const r = mr.approve(test(), id, lines(id).map((l) => ({ line_id: l.id, action: "approve" as const })));
     assert.match(r.notice!, /Not sent to Site Engineer \(demo\): not a real email address/);
     assert.equal(one<any>("SELECT status FROM mr_mail_log WHERE intended_to='engineer@demo.local' ORDER BY id DESC LIMIT 1")!.status, "skipped");
   });
   await step("the page says why nobody was emailed (raiser is the only approver)", () => {
     const own = mr.saveDraft(test(), null, header(), [{ description: "Tape", unit: "pcs", qty: 1, est_price: 1 }]).id!;
-    const r = mr.submitRequest(test(), own);
+    mr.submitRequest(test(), own);
+    const r = mr.stockCheck(test(), line(own, 1).id, { result: "auto" });
     assert.match(r.notice!, /No approval email sent: the only request approver is the person who raised it/);
   });
   await step("master switch off: the step still saves, the message says email is turned off; sender name is used", () => {
     mail.saveEmailSettings(uid(T), false, "Ain Alreem Properties");
     assert.equal(mail.emailEnabled(), false);
     const id = raise();
-    const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
-    const r = mr.submitRequest(eng(), id);
+    let before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    mr.submitRequest(eng(), id);
+    assert.equal(status(id), "approved_stock_check");
+    assert.equal(newMails(before)[0].from_name, "Site Engineer (demo) via Ain Alreem Properties");
+    mr.stockCheck(store(), line(id, 1).id, { result: "auto" });
+    before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
+    const r = mr.stockCheck(store(), line(id, 2).id, { result: "auto" });
     assert.equal(status(id), "pending_approval");
     assert.match(r.notice!, /turned off in Settings → Email/);
-    assert.equal(newMails(before)[0].from_name, "Site Engineer (demo) via Ain Alreem Properties");
+    assert.equal(newMails(before)[0].from_name, "Store Keeper (demo) via Ain Alreem Properties");
     assert.equal(newMails(before)[0].status, "off");
     mail.saveEmailSettings(uid(T), true, "Material Requests");
   });
@@ -668,18 +870,22 @@ async function main() {
     const mat = mr.saveDraft(eng(), null, header(), [{ description: "Waterproof membrane", unit: "roll", qty: 1, est_price: 5000 }]).id!;
     const before = Number(val("SELECT COUNT(*) FROM mr_mail_log"));
     mr.submitRequest(eng(), big);
-    const to = all<any>("SELECT intended_to FROM mr_mail_log WHERE id>? AND subject LIKE 'Approval needed%'", before).map((m) => m.intended_to);
+    mr.stockCheck(store(), line(big, 1).id, { result: "auto" });
+    const to = all<any>("SELECT intended_to FROM mr_mail_log WHERE id>? AND subject LIKE 'Low stock — approval to buy needed%'", before).map((m) => m.intended_to);
     assert.deepEqual(to, ["purchase@demo.local"], "over-limit tool request goes to the purchase approver");
-    mr.submitRequest(eng(), small);
-    mr.submitRequest(eng(), mat);
+    for (const r of [small, mat]) {
+      mr.submitRequest(eng(), r);
+      mr.stockCheck(store(), line(r, 1).id, { result: "auto" });
+    }
     refuses(() => mr.approve(test(), big, [{ line_id: line(big, 1).id, action: "approve" }]), /purchase approver/);
     assert.ok(!q.approvableRequests(madar, test().who).some((r: any) => r.id === big), "not in the request approver's queue");
     assert.ok(q.approvableRequests(madar, buyer().who).some((r: any) => r.id === big), "in the purchase approver's queue");
     mr.approve(buyer(), big, [{ line_id: line(big, 1).id, action: "approve" }]);
-    assert.equal(line(big, 1).status, "approved_stock_check");
+    assert.equal(line(big, 1).status, "to_buy");
     refuses(() => mr.approve(buyer(), small, [{ line_id: line(small, 1).id, action: "approve" }]), /Request approver role/);
     mr.approve(test(), small, [{ line_id: line(small, 1).id, action: "approve" }]);
     mr.approve(test(), mat, [{ line_id: line(mat, 1).id, action: "approve" }]); // materials are not affected by the tool limit
+    assert.deepEqual([line(small, 1).status, line(mat, 1).status], ["to_buy", "to_buy"]);
     mr.saveSettings(test(), { tool_approval_threshold: "0" });
   });
   await step("one request with materials and tools: each line follows its own rules, start to finish", () => {
@@ -700,12 +906,12 @@ async function main() {
     assert.ok(q.toolLimit(madar, q.getRequest(r, madar), q.getLines(r)).needs);
     mr.saveSettings(test(), { tool_approval_threshold: "0" });
     mr.submitRequest(eng(), r);
-    mr.approve(test(), r, q.getLines(r).map((l: any) => ({ line_id: l.id, action: "approve" as const })));
     refuses(() => mr.stockCheck(store(), line(r, 1).id, { item_id: item("Poker vibrator"), result: "auto" }), /is a tool, but line 1 asks for a material/);
     for (const no of [1, 2]) mr.stockCheck(store(), line(r, no).id, { result: "auto" });
     mr.stockCheck(store(), line(r, 3).id, { new_item_name: "Laser measure", result: "buy" });
     mr.stockCheck(store(), line(r, 4).id, { new_item_name: "Tile spacers", result: "buy" });
     assert.deepEqual(["Laser measure", "Tile spacers"].map((n) => Number(val("SELECT is_tool FROM mr_items WHERE id=?", item(n)))), [1, 0], "new items go to the right Stock tab");
+    assert.deepEqual(q.getLines(r).map((l: any) => l.status), ["in_stock", "in_stock", "pending_approval", "pending_approval"], "only what is bought waits for approval");
     const both = (ret?: string) => mr.issueGin(store(), { request_id: r, location: "Roof", lines: [{ line_id: line(r, 1).id }, { line_id: line(r, 2).id, expected_return: ret }] });
     refuses(() => both(), /expected return date/);
     both(daysFromToday(2));
@@ -777,9 +983,14 @@ async function main() {
     assert.equal(pl[1].description, "Cement OPC 50kg");
     assert.equal(pl[1].unit, "bag");
     assert.match(String(val("SELECT note FROM mr_history WHERE entity='po' AND entity_id=? AND action='PO raised'", poId)), /2 bought directly/);
+    assert.equal(q.getPo(poId, madar).status, "pending_approval", "bought directly: the one purchase approval");
+    assert.match(r.notice!, /Waiting for purchase approval/);
     mr.decidePo(buyer(), poId, true, "");
+    assert.equal(q.getPo(poId, madar).status, "approved");
     mr.poTransition(coord(), poId, "sent");
+    assert.equal(q.getPo(poId, madar).paid_at, null, "not paid yet");
     const lid = (d: string) => pl.find((l: any) => l.description === d).id;
+    // The store can receive before Accounts paid (the app warns, the rules allow it)
     mr.receive(store(), poId, { location: "Store room A" }, [{ po_line_id: lid("Safety gloves"), qty: 6 }, { po_line_id: lid("Cement OPC 50kg"), qty: 4 }]);
     assert.equal(q.getPo(poId, madar).status, "partially_delivered");
     assert.equal(q.balance(cem, JVC), cemBefore + 4, "cement went into the JVC store");
@@ -872,18 +1083,21 @@ async function main() {
     arid = mr.saveDraft(eng(), null, header(), [{ description: "Waterproofing membrane", unit: "roll", qty: 4, est_price: 150 }]).id!;
     mr.submitRequest(eng(), arid);
     const ref = q.requestRef(q.getRequest(arid, madar));
-    assert.ok(q.getRequest(arid, madar).approval_sent_at, "the approval clock starts with the email");
+    assert.equal(q.getRequest(arid, madar).approval_sent_at, null, "no approval clock while waiting for the stock check");
+    mr.stockCheck(store(), line(arid, 1).id, { result: "auto" });
+    assert.equal(line(arid, 1).status, "pending_approval");
+    assert.ok(q.getRequest(arid, madar).approval_sent_at, "the approval clock starts with the approval email after the stock check");
     let m = lastMail();
     runAuto();
-    assert.deepEqual(mailsLike(`Reminder — approval still needed: ${ref}%`, m), [], "nothing before 24 hours");
+    assert.deepEqual(mailsLike(`Reminder — approval to buy still needed: ${ref}%`, m), [], "nothing before 24 hours");
     run("UPDATE mr_requests SET approval_sent_at=? WHERE id=?", ago(25), arid);
     m = lastMail();
     runAuto();
-    assert.deepEqual(mailsLike(`Reminder — approval still needed: ${ref}%`, m), [T], "the approver is reminded, never the requester");
+    assert.deepEqual(mailsLike(`Reminder — approval to buy still needed: ${ref}%`, m), [T], "the approver is reminded, never the requester");
     assert.ok(q.history("request", arid).some((h: any) => h.action === "Approval reminder sent"));
     m = lastMail();
     runAuto();
-    assert.deepEqual(mailsLike(`Reminder — approval still needed: ${ref}%`, m), [], "only once");
+    assert.deepEqual(mailsLike(`Reminder — approval to buy still needed: ${ref}%`, m), [], "only once");
     run("UPDATE mr_requests SET approval_sent_at=? WHERE id=?", ago(49), arid);
     m = lastMail();
     runAuto();
@@ -894,7 +1108,6 @@ async function main() {
   });
   await step("“to buy” with no PO: coordinators reminded after 2 days, once; raising the PO stops it", () => {
     mr.approve(test(), arid, [{ line_id: line(arid, 1).id, action: "approve" }]);
-    mr.stockCheck(store(), line(arid, 1).id, { result: "auto" });
     assert.equal(line(arid, 1).status, "to_buy");
     const ref = q.requestRef(q.getRequest(arid, madar));
     let m = lastMail();
@@ -909,7 +1122,7 @@ async function main() {
     runAuto();
     assert.deepEqual(mailsLike(`Reminder — still no PO: ${ref}%`, m), [], "once");
   });
-  await step("PO draft: saved without emails, not decidable, then submitted for purchase approval", () => {
+  await step("PO draft: saved without emails, not decidable; submitted, a request-only LPO goes to the supplier with no purchase approval", () => {
     const d = mr.createPo(coord(), poHeader(), [{ request_line_id: line(arid, 1).id, qty: 4, unit_price: 140 }], true);
     const po = q.getPo(d.id!, madar);
     assert.equal(po.status, "draft");
@@ -918,17 +1131,19 @@ async function main() {
     refuses(() => mr.decidePo(buyer(), po.id, true, ""), /not waiting/);
     mr.updatePo(coord(), po.id, poHeader({ notes: "Check price" }), [{ request_line_id: line(arid, 1).id, qty: 4, unit_price: 135 }], true);
     assert.equal(q.getPo(po.id, madar).status, "draft");
-    assert.match(mr.submitPoDraft(coord(), po.id).notice!, /submitted for purchase approval/);
-    assert.equal(q.getPo(po.id, madar).status, "pending_approval");
-    assert.ok(Number(val("SELECT COUNT(*) FROM mr_mail_log WHERE subject LIKE ?", `Purchase approval needed: ${po.number}%`)) > 0);
+    assert.match(mr.submitPoDraft(coord(), po.id).notice!, new RegExp(`${po.number} submitted\\..*Mark sent to supplier`));
+    assert.equal(q.getPo(po.id, madar).status, "approved");
+    assert.equal(Number(val("SELECT COUNT(*) FROM mr_mail_log WHERE subject LIKE ?", `%Purchase approval needed: ${po.number}%`)), 0, "no purchase approval");
+    assert.ok(Number(val("SELECT COUNT(*) FROM mr_mail_log WHERE subject LIKE ?", `Local Purchase Order ${po.number}%`)) > 0, "LPO emailed to the supplier");
+    refuses(() => mr.decidePo(buyer(), po.id, true, ""), /not waiting/);
     refuses(() => mr.updatePo(coord(), po.id, poHeader(), [{ request_line_id: line(arid, 1).id, qty: 4, unit_price: 135 }], true), /Only a draft/);
     refuses(() => mr.submitPoDraft(coord(), po.id), /Only a draft/);
     mr.poTransition(coord(), po.id, "cancelled");
+    assert.equal(line(arid, 1).status, "to_buy", "cancelling the LPO puts the line back to Approved – raise LPO");
   });
   await step("“Ready to close”: store keeper and coordinators reminded after 24 h; closing stops it", () => {
     const r = mr.saveDraft(eng(), null, header(), [{ description: "Cement OPC 50kg", unit: "bag", qty: 1, est_price: 18 }]).id!;
     mr.submitRequest(eng(), r);
-    mr.approve(test(), r, [{ line_id: line(r, 1).id, action: "approve" }]);
     mr.stockCheck(store(), line(r, 1).id, { result: "auto" });
     mr.issueLine(store(), line(r, 1).id, { location: "GF slab" });
     assert.equal(status(r), "ready_to_close");
@@ -974,7 +1189,6 @@ async function main() {
     mr.stockMove(store(), { item_id: drill, site_id: JVC, kind: "adjust", qty: 1, reason: "Opening stock" });
     const t = mr.saveDraft(eng(), null, header({ type: "tool" }), [{ description: "Core drill", unit: "pcs", qty: 1, est_price: 900 }]).id!;
     mr.submitRequest(eng(), t);
-    mr.approve(test(), t, [{ line_id: line(t, 1).id, action: "approve" }]);
     mr.stockCheck(store(), line(t, 1).id, { result: "auto" });
     mr.issueLine(store(), line(t, 1).id, { location: "Roof", expected_return: daysFromToday(2) });
     const lid = line(t, 1).id;
@@ -1016,6 +1230,8 @@ async function main() {
   await step("weekly report: value awaiting approval, what waits for this person, requests by age", () => {
     const r = mr.saveDraft(eng(), null, header(), [{ description: "Sand", unit: "bag", qty: 10, est_price: 7 }]).id!;
     mr.submitRequest(eng(), r);
+    mr.stockCheck(store(), line(r, 1).id, { result: "auto" });
+    assert.equal(line(r, 1).status, "pending_approval");
     const html = rep.reportHtml(madar, uid(T));
     assert.match(html, /Waiting for your approval: <b>\d+<\/b> request/);
     assert.match(html, /Awaiting approval: <b>\d+<\/b> requests? worth <b>AED [\d,.]+<\/b>/);
@@ -1039,7 +1255,6 @@ async function main() {
       { description: "Grout white", unit: "bag", qty: 5, est_price: 12 },
     ]).id!;
     mr.submitRequest(eng(), r);
-    mr.approve(test(), r, [{ line_id: line(r, 1).id, action: "approve" }, { line_id: line(r, 2).id, action: "approve" }]);
     mr.stockCheck(store(), line(r, 1).id, { result: "auto" });
     mr.stockCheck(store(), line(r, 2).id, { result: "auto" });
     refuses(() => mr.issueGin(store(), { request_id: r, lines: [], location: "L2" }), /Tick at least one/);
@@ -1098,7 +1313,6 @@ async function main() {
     const sil = item("Silicone sealant");
     const r = mr.saveDraft(eng(), null, header(), [{ description: "Silicone sealant", unit: "pcs", qty: 2, est_price: 9 }]).id!;
     mr.submitRequest(eng(), r);
-    mr.approve(test(), r, [{ line_id: line(r, 1).id, action: "approve" }]);
     mr.stockCheck(store(), line(r, 1).id, { result: "auto" });
     assert.ok(sil);
     mr.issueGin(store(), { request_id: r, location: "Kitchen", gps: near, lines: [{ line_id: line(r, 1).id }] });
@@ -1143,20 +1357,26 @@ async function main() {
     assert.equal(movements(madar, false, { from: "2020-02-03", to: "2020-02-04" }).total, 0);
   });
 
-  await step("progress: each status points at its step; buying steps only when something is bought; stopped requests have none", () => {
-    const at = (status: string, bought = false, poWaiting = false) => { const p = q.requestProgress(status, { bought, poWaiting })!; return [p.at, p.steps.length, p.next]; };
-    assert.deepEqual(at("draft"), [0, 5, "Send for approval"]);
-    assert.deepEqual(at("pending_approval"), [1, 5, "Approval"]);
-    assert.deepEqual(at("approved_stock_check"), [2, 5, "Stock check"]);
-    assert.deepEqual(at("in_stock"), [3, 5, "Issue to site"]);
-    assert.deepEqual(at("to_buy", true), [3, 7, "Purchase"]);
-    assert.deepEqual(at("po_raised", true, true), [3, 7, "Purchase"], "the order still waits for purchase approval");
-    assert.deepEqual(at("po_raised", true), [4, 7, "Delivery"]);
-    assert.deepEqual(at("partially_delivered", true), [4, 7, "Delivery"]);
-    assert.deepEqual(at("delivered", true), [5, 7, "Issue to site"]);
-    assert.deepEqual(at("tools_out"), [4, 5, "Tool return"]);
-    assert.deepEqual(at("ready_to_close", true), [6, 7, "Close request"]);
-    assert.deepEqual(at("closed", true), [7, 7, ""]);
+  await step("progress: each status points at its step; buying steps (approve, LPO, pay, receive) only when something is bought; stopped requests have none", () => {
+    const at = (status: string, bought = false, poWaiting = false, unpaid = false) => { const p = q.requestProgress(status, { bought, poWaiting, unpaid })!; return [p.at, p.steps.length, p.next]; };
+    assert.deepEqual(q.requestProgress("draft", { bought: true, poWaiting: false })!.steps.map((s) => s.key), ["submit", "stock", "approve", "buy", "pay", "receive", "issue", "close"]);
+    assert.deepEqual(q.requestProgress("draft", { bought: false, poWaiting: false })!.steps.map((s) => s.key), ["submit", "stock", "issue", "close"], "all in stock: no approval, LPO, payment or receiving");
+    assert.deepEqual(q.requestProgress("draft", { bought: true, poWaiting: false })!.steps.map((s) => s.label),
+      ["Submitted", "Stock checked", "Approved to buy", "LPO sent to supplier", "Paid", "Received", "Issued to site (optional)", "Closed"]);
+    assert.deepEqual(at("draft"), [0, 4, "Submit for stock check"]);
+    assert.deepEqual(at("approved_stock_check"), [1, 4, "Stock check"]);
+    assert.deepEqual(at("in_stock"), [2, 4, "Issue to site or close"]);
+    assert.deepEqual(at("pending_approval", true), [2, 8, "Approval to buy"]);
+    assert.deepEqual(at("to_buy", true), [3, 8, "Raise LPO"]);
+    assert.deepEqual(at("po_raised", true, true), [3, 8, "Raise LPO"], "the LPO still waits for approval or for being sent");
+    assert.deepEqual(at("po_raised", true, false, true), [4, 8, "Proforma invoice & payment"], "sent, Accounts has not paid");
+    assert.deepEqual(at("po_raised", true), [5, 8, "Delivery"], "paid: waiting for the goods");
+    assert.deepEqual(at("partially_delivered", true), [5, 8, "Delivery"]);
+    assert.deepEqual(at("delivered", true), [6, 8, "Issue to site or close"]);
+    assert.deepEqual(at("tools_out"), [3, 4, "Tool return"]);
+    assert.deepEqual(at("ready_to_close", true), [7, 8, "Close request"]);
+    assert.deepEqual(at("closed", true), [8, 8, ""]);
+    assert.deepEqual(at("closed"), [4, 4, ""]);
     assert.equal(q.requestProgress("rejected", { bought: false, poWaiting: false }), null);
     assert.equal(q.requestProgress("cancelled", { bought: true, poWaiting: false }), null);
   });
@@ -1184,7 +1404,9 @@ async function main() {
     refuses(() => mr.setPassword(test(), b, "secret12"), /not found/);
     refuses(() => mr.deleteUser(test(), b), /not found/);
     mr.submitRequest(test(), r); // a manager can still finish their request
+    mr.stockCheck(test(), line(r, 1).id, { result: "auto" });
     mr.approve(test(), r, [{ line_id: line(r, 1).id, action: "approve" }]);
+    assert.equal(line(r, 1).status, "to_buy");
     mr.deleteUser(test(), make("Leaver Three"));
   });
 

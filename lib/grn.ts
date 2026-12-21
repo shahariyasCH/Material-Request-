@@ -1,6 +1,5 @@
 // The Goods Received Note (GRN) as a document, in the same look as the GIN.
 import { all, one } from "./db";
-import { gpsPoint, gpsText, mapLink } from "./geo";
 import { esc } from "./mail";
 import { qtyFmt } from "./shared";
 
@@ -33,7 +32,6 @@ export function grnHtml(id: number, cid: number): string {
     td(String(i + 1), i, "right"), td(esc(l.description), i), td(esc(l.req_number || "Direct purchase"), i), td(`${qtyFmt(l.ordered)} ${esc(l.unit)}`, i, "right"),
     td(`<b>${qtyFmt(l.qty_received)}</b>`, i, "right"), td(l.qty_rejected > 0 ? `<b style="color:#b91c1c">${qtyFmt(l.qty_rejected)}</b>` : "0", i, "right"),
     td(esc(l.reject_reason || ""), i), td(dmy(l.batch_date), i), td(dmy(l.expiry_date), i)].join("")}</tr>`).join("");
-  const gps = gpsText(g);
   return `<div style="font-family:${FONT};color:#111;max-width:900px">
     <div style="background:${NAVY};color:#fff;text-align:center;font:bold 20px ${FONT};padding:9px">GOODS RECEIVED NOTE (GRN)</div>
     <div style="text-align:center;font:bold 13px ${FONT};padding:8px">${esc(g.company)}</div>
@@ -48,7 +46,6 @@ export function grnHtml(id: number, cid: number): string {
       <thead><tr>${["#", "Item", "MRF", "Ordered", "Accepted", "Rejected", "Reason", "Batch date", "Expiry date"].map(th).join("")}</tr></thead><tbody>${rows}</tbody></table>
     ${bar("NOTES")}
     <div style="font:12px ${FONT};padding:8px 4px;line-height:1.6">
-      ${gps ? `<div>Location check: ${esc(gps)}${g.gps_lat != null ? ` · <a href="${mapLink(g.gps_lat, g.gps_lng)}">${esc(gpsPoint(g))}</a>` : ""}</div>` : ""}
       <div>${g.photo ? "A photo of the delivery note is kept in the app." : "No photo of the delivery note."}</div>
     </div></div>`;
 }

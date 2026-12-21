@@ -80,7 +80,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
   const rows: ReqRow[] = reqs.map((r) => {
     const ls = by.get(r.id) || [];
     const status = requestStatus(r, ls);
-    const bought = orders.has(r.id) || ls.some((l) => ["to_buy", "po_raised", "partially_delivered", "delivered"].includes(l.status));
+    const bought = orders.has(r.id) || ls.some((l) => ["pending_approval", "to_buy", "po_raised", "partially_delivered", "delivered"].includes(l.status));
     const p = requestProgress(status, { bought, poWaiting: !!orders.get(r.id) });
     return {
       id: r.id, ref: requestRef(r), site_name: r.site_name, type: r.type, items: ls.map((l) => l.description).join(", "), lines: ls.length,
@@ -149,8 +149,8 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
         </section>
       )}
       {!scope && <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Tile label="Waiting for approval" value={n("pending_approval")} href="/requests?status=pending_approval" />
         <Tile label="Waiting for stock check" value={n("approved_stock_check")} href="/requests?status=approved_stock_check" />
+        <Tile label="Waiting for approval to buy" value={n("pending_approval")} href="/requests?status=pending_approval" />
         <Tile label="To buy or on order" value={n("to_buy", "po_raised", "partially_delivered")} href="/requests?status=to_buy" />
         <Tile label="Ready to issue" value={n("in_stock", "delivered")} href="/requests?status=in_stock" note={n("tools_out") ? `${n("tools_out")} tool request(s) out on site` : undefined} />
       </div>}

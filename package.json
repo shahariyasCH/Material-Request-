@@ -6,12 +6,13 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "test:unit": "tsx --test tests/unit/*.test.ts",
     "test:flow": "tsx tests/flow.test.ts",
     "cron:weekly": "tsx scripts/cron.ts weekly",
     "cron:overdue": "tsx scripts/cron.ts overdue",
     "cron:auto": "tsx scripts/cron.ts auto",
     "test:ui": "tsx tests/ui.e2e.ts",
-    "test": "npm run test:flow && npm run build && npm run test:ui"
+    "test": "npm run test:unit && npm run test:flow && npm run build && npm run test:ui"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",

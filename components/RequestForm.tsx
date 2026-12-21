@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { saveRequestAction } from "@/app/actions";
 import Combo from "@/components/Combo";
-import { UNITS, money, qtyFmt } from "@/lib/shared";
+import { UNITS, qtyFmt } from "@/lib/shared";
 
 type Line = {
   description: string; unit: string; qty: string; est_price: string; location_of_use: string; purpose: string;
@@ -15,6 +15,8 @@ export default function RequestForm(props: {
   id?: number; sites: { id: number; name: string; code: string; store: string }[]; zones: Record<number, string[]>; items: { name: string; tool: boolean }[];
   stock: { name: string; unit: string; free: Record<number, number> }[];
   header?: Record<string, any>; lines?: Partial<Line>[];
+  /** The requester's position, from their account (Users page). Shown, not typed. */
+  role?: string;
 }) {
   const h = props.header || {};
   const [site, setSite] = useState<number>(h.site_id || props.sites[0]?.id);
@@ -45,7 +47,6 @@ export default function RequestForm(props: {
       </p>
     );
   };
-  const total = lines.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.est_price) || 0), 0);
   const zones = props.zones[site] || [];
   const storeOf = (id: number) => props.sites.find((x) => x.id === id)?.store || "store";
   /** Live stock check: is what's being typed already in stock? */
@@ -95,8 +96,8 @@ export default function RequestForm(props: {
             <input id="required_by" name="required_by" type="datetime-local" className="input" required defaultValue={h.required_by ? String(h.required_by).replace(" ", "T").slice(0, 16) : ""} />
           </div>
           <div>
-            <label className="label" htmlFor="requester_role">Your role</label>
-            <input id="requester_role" name="requester_role" className="input" placeholder="e.g. Site Engineer" defaultValue={h.requester_role || ""} />
+            <span className="label" id="requester_role">Your role</span>
+            <div aria-labelledby="requester_role" className="input flex items-center bg-slate-50 text-slate-700" title="From your account. Owner/Admin sets it on the Users page.">{props.role || <span className="text-slate-400">Not set — ask Owner/Admin</span>}</div>
           </div>
           <div className="sm:col-span-2">
             <label className="label" htmlFor="delivery_location">Delivery location</label>
@@ -126,14 +127,13 @@ export default function RequestForm(props: {
       <section className="card">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="card-title mb-0">Items</h2>
-          <div className="text-sm text-slate-600">Estimated value: <b className="tabular-nums">AED {money(total)}</b></div>
         </div>
         <div className="space-y-3">
           {lines.map((l, i) => (
             <fieldset key={i} className="rounded-lg bg-slate-50/70 p-4 ring-1 ring-slate-900/5">
               <legend className="px-1 text-xs font-semibold text-slate-500">Line {i + 1}</legend>
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-12">
-                <div className="col-span-2 lg:col-span-4">
+                <div className="col-span-2 lg:col-span-6">
                   <div className="flex flex-wrap items-baseline justify-between gap-x-2">
                     <label className="label" htmlFor={`d${i}`}>Item description *</label>
                     {type === "mixed" && (
@@ -158,10 +158,6 @@ export default function RequestForm(props: {
                 <div className="lg:col-span-2">
                   <label className="label" htmlFor={`q${i}`}>Quantity *</label>
                   <input id={`q${i}`} type="number" min="0" step="any" className="input" value={l.qty} onChange={(e) => set(i, "qty", e.target.value)} />
-                </div>
-                <div className="lg:col-span-2">
-                  <label className="label" htmlFor={`p${i}`}>Est. unit price (AED) *</label>
-                  <input id={`p${i}`} type="number" min="0" step="any" className="input" value={l.est_price} onChange={(e) => set(i, "est_price", e.target.value)} />
                 </div>
                 <div className="flex items-end lg:col-span-2">
                   <button type="button" className="btn btn-sm w-full" disabled={lines.length === 1} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>Remove line</button>
@@ -199,7 +195,7 @@ export default function RequestForm(props: {
 
       <div className="form-actions flex flex-wrap justify-end gap-2">
         <button className="btn" type="submit" name="intent" value="draft">Save draft</button>
-        <button className="btn btn-primary" type="submit" name="intent" value="submit">Save &amp; submit for approval</button>
+        <button className="btn btn-primary" type="submit" name="intent" value="submit">Save &amp; submit for stock check</button>
       </div>
     </form>
   );

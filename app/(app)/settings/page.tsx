@@ -11,7 +11,6 @@ import { ROLES } from "@/lib/shared";
 import { Flash, PageHead } from "@/components/ui";
 import Tabs from "@/components/Tabs";
 import Toggle from "@/components/Toggle";
-import SitePin from "@/components/SitePin";
 import { CheckCircle2, CircleAlert, Mail, Send, X } from "lucide-react";
 
 function RoleCard({ role, help, rows, users, stores }: { role: string; help: string; rows: any[]; users: any[]; stores?: any[] }) {
@@ -144,7 +143,6 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                     <label><span className="label lg:hidden">Construction project ref</span><input name="project_ref" defaultValue={s?.project_ref || ""} placeholder="optional" className="input" aria-label="Project reference" /></label>
                     <label className="flex items-center gap-1 text-sm"><input type="checkbox" name="active" value="1" defaultChecked={s ? !!s.active : true} /> Active</label>
                     <button className="btn btn-sm max-lg:order-last max-lg:col-span-2" type="submit">{s ? "Save" : "Add"}</button>
-                    <div className="col-span-2 lg:col-span-7"><SitePin lat={s?.lat ?? null} lng={s?.lng ?? null} radius={s?.radius_m ?? 300} label={s?.name || "the new site"} /></div>
                   </form>
                 </td>
               </tr>
@@ -200,6 +198,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <form action={saveSettingsAction} className="space-y-3">
             <div><label className="label" htmlFor="new_request_cc">New requests also go to</label><input id="new_request_cc" name="new_request_cc" defaultValue={st.new_request_cc || ""} className="input" placeholder="name@company.com, other@company.com" />
               <p className="hint">An information copy of each new or amended request, without Approve / Reject buttons. Comma-separated.</p></div>
+            <div><label className="label" htmlFor="accounts_emails">Accounts team emails</label><input id="accounts_emails" name="accounts_emails" defaultValue={st.accounts_emails || ""} className="input" placeholder="accounts@company.com" />
+              <p className="hint">Get the copy of each LPO sent to a supplier and every proforma invoice to pay, together with the people who have the Accounts role. Comma-separated.</p></div>
             <div><label className="label" htmlFor="report_to">Weekly report goes to</label><input id="report_to" name="report_to" defaultValue={st.report_to} className="input" />
               <p className="hint">Comma-separated. Empty = the approvers and coordinators.</p></div>
             <button className="btn btn-primary" type="submit">Save</button>

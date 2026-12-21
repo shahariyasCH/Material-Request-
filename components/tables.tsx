@@ -93,7 +93,7 @@ const reqColumns = [
 ];
 const REQ_FACET: Facet = {
   column: "status", label: "status",
-  options: ["draft", "pending_approval", "approved_stock_check", "to_buy", "po_raised", "partially_delivered", "delivered", "in_stock", "tools_out", "ready_to_close", "closed", "rejected", "cancelled"].map((v) => ({ value: v, label: REQUEST_STATUS[v] })),
+  options: ["draft", "approved_stock_check", "pending_approval", "to_buy", "po_raised", "partially_delivered", "delivered", "in_stock", "tools_out", "ready_to_close", "closed", "rejected", "cancelled"].map((v) => ({ value: v, label: REQUEST_STATUS[v] })),
 };
 
 export function RequestsTable({ rows, initialStatus }: { rows: ReqRow[]; initialStatus?: string }) {

@@ -1,12 +1,12 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { decidePoAction, paymentAction, poTransitionAction, resendPoEmailAction, submitPoDraftAction } from "@/app/actions";
+import { decidePoAction, emailPoToSupplierAction, paymentAction, poTransitionAction, resendPoEmailAction, submitPoDraftAction, uploadProformaAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import PdfButton from "@/components/PdfButton";
 import { lpoHtml } from "@/lib/lpo";
-import { canDecidePo, canLogPayment, canReports, canSeePos, companyHasPurchaseApprover, getPo, getPoLines, history, keepsSite, poCanEdit, usersWithRole, canPage, NO_PAGE } from "@/lib/queries";
-import { qtyFmt } from "@/lib/shared";
+import { canAccounts, canDecidePo, canLogPayment, canReports, canSeePos, canUploadProforma, companyHasPurchaseApprover, getPo, getPoLines, history, keepsSite, poCanEdit, poDocs, poTotals, usersWithRole, canPage, NO_PAGE, PO_OUT } from "@/lib/queries";
+import { money, qtyFmt } from "@/lib/shared";
 import { fmtDateTime } from "@/lib/time";
 import { Badge, Dl, Flash, HistoryTable, PageHead } from "@/components/ui";
 
@@ -21,7 +21,7 @@ function Transition({ id, to, label, confirm, tone, reason }: { id: number; to: 
 
 export default async function PoPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
-  if (!canPage(ctx.who, "pos") && !(canPage(ctx.who, "approvals") && canDecidePo(ctx.cid, ctx.who))) redirect(NO_PAGE);
+  if (!canPage(ctx.who, "pos") && !canAccounts(ctx.who) && !(canPage(ctx.who, "approvals") && canDecidePo(ctx.cid, ctx.who))) redirect(NO_PAGE);
   const { id } = await params;
   const sp = await searchParams;
   const po = getPo(Number(id), ctx.cid);
@@ -35,6 +35,10 @@ export default async function PoPage({ params, searchParams }: { params: Promise
   const requests = [...new Map(lines.filter((l: any) => l.request_id).map((l: any) => [l.request_id, l.req_number])).entries()];
   const directLines = lines.filter((l: any) => !l.request_line_id).length;
   const s = po.status;
+  const docs = poDocs(po.id);
+  const out = PO_OUT.includes(s);
+  const totals = poTotals(lines, Number(po.vat_rate));
+  const hasEmail = !!String(po.supplier_email || "").trim();
   // Who decides this purchase, so someone without the button knows who it is waiting for
   const deciders = s === "pending_approval" && !canDecidePo(ctx.cid, w)
     ? usersWithRole(ctx.cid, companyHasPurchaseApprover(ctx.cid) ? "purchase_approver" : "request_approver") : [];
@@ -47,7 +51,15 @@ export default async function PoPage({ params, searchParams }: { params: Promise
         <a href={`/api/pdf/po/${po.id}`} target="_blank" className="btn">PDF</a>
         {edit && ["draft", "pending_approval", "rejected", "approved"].includes(s) && <Link href={`/pos/${po.id}/edit`} className="btn">{s === "draft" ? "Edit draft" : "Edit PO"}</Link>}
         {edit && s === "draft" && (
-          <form action={submitPoDraftAction}><input type="hidden" name="id" value={po.id} /><button className="btn btn-primary" type="submit">Submit for purchase approval</button></form>
+          <form action={submitPoDraftAction}><input type="hidden" name="id" value={po.id} /><button className="btn btn-primary" type="submit">{directLines ? "Submit for purchase approval" : "Submit and email to supplier"}</button></form>
+        )}
+        {edit && s === "approved" && (
+          <form action={emailPoToSupplierAction}><input type="hidden" name="id" value={po.id} /><button className="btn btn-primary" type="submit" disabled={!hasEmail} title={hasEmail ? undefined : "Add the supplier's email on the supplier page first"}>Email LPO to supplier</button></form>
+        )}
+        {edit && ["sent", "confirmed", "partially_delivered"].includes(s) && hasEmail && (
+          <form action={emailPoToSupplierAction} data-confirm={`Email ${po.number} to ${po.supplier_email} again?`} data-confirm-title="Email LPO again" data-confirm-ok="Email again">
+            <input type="hidden" name="id" value={po.id} /><button className="btn" type="submit">Email LPO again</button>
+          </form>
         )}
         {edit && s === "pending_approval" && (
           <form action={resendPoEmailAction} data-confirm="Email the purchase approvers again with new Approve / Reject buttons. The buttons in older emails stop working." data-confirm-title="Send approval email again" data-confirm-ok="Send again">
@@ -61,7 +73,11 @@ export default async function PoPage({ params, searchParams }: { params: Promise
               <input type="hidden" name="id" value={po.id} /><input type="hidden" name="decision" value="reject" /><button className="btn" type="submit">Reject purchase</button></form>
           </>
         )}
-        {edit && s === "approved" && <Transition id={po.id} to="sent" label="Mark sent to supplier" />}
+        {edit && s === "approved" && (
+          <form action={poTransitionAction} data-confirm="Only if you sent the LPO yourself (not by the app's email). Accounts get their copy." data-confirm-title="Mark sent to supplier" data-confirm-ok="Mark sent">
+            <input type="hidden" name="id" value={po.id} /><input type="hidden" name="to" value="sent" /><button className="btn" type="submit">Mark sent to supplier</button>
+          </form>
+        )}
         {edit && s === "sent" && <Transition id={po.id} to="confirmed" label="Supplier confirmed" />}
         {keepsSite(w, po.site_id) && ["approved", "sent", "confirmed", "partially_delivered"].includes(s) && <Link href={`/pos/${po.id}/receive`} className="btn btn-primary">Receive goods (GRN)</Link>}
         {edit && ["partially_delivered", "fully_delivered"].includes(s) && (
@@ -74,7 +90,19 @@ export default async function PoPage({ params, searchParams }: { params: Promise
       <Flash sp={sp} />
       {s === "draft" && (
         <div role="note" className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-700 ring-1 ring-slate-900/10">
-          This PO is a <b>draft</b>. Nobody has been emailed. Check it, then press <b>Submit for purchase approval</b>.
+          This PO is a <b>draft</b>. Nobody has been emailed. Check it, then press <b>{directLines ? "Submit for purchase approval" : "Submit and email to supplier"}</b>.
+        </div>
+      )}
+      {s === "approved" && (
+        <div role="note" className="rounded-lg bg-sky-50 px-4 py-3 text-sm text-sky-900 ring-1 ring-sky-600/20">
+          Ready to go to the supplier, but <b>not emailed yet</b>{hasEmail ? " (email was off or the address is not a real one)" : `: ${po.supplier_name} has no email address`}.
+          {" "}{hasEmail ? <>Press <b>Email LPO to supplier</b>.</> : <>Add it on the <Link className="link" href={`/suppliers/${po.supplier_id}`}>supplier page</Link>, or send the LPO yourself and press <b>Mark sent to supplier</b>.</>}
+        </div>
+      )}
+      {out && s !== "closed" && !po.paid_at && (
+        <div role="note" className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-600/20">
+          <b>Not paid yet.</b> {docs.length ? "The proforma invoice is with Accounts for payment." : "Waiting for the supplier's proforma invoice: upload it below when it comes, and Accounts are emailed."}
+          {" "}The supplier delivers after payment (receiving is still possible if the goods come first).
         </div>
       )}
       {s === "pending_approval" && !canDecidePo(ctx.cid, w) && (
@@ -91,9 +119,42 @@ export default async function PoPage({ params, searchParams }: { params: Promise
           ["Payment terms", po.payment_terms], ["Delivery date", po.delivery_date], ["Contact person", po.contact_person],
           ["Quotation", po.quotation_ref ? `${po.quotation_ref}${po.quotation_date ? ` (${po.quotation_date})` : ""}` : ""], ["Notes", po.notes],
           ["Purchase decision", po.decided_at ? `${s === "rejected" ? "Rejected" : "Approved"} by ${po.decided_by_name} ${fmtDateTime(po.decided_at)}` : "Waiting"],
-          ["Rejection reason", po.reject_reason], ["Sent", fmtDateTime(po.sent_at)], ["Payment", po.payment_ref ? `${po.payment_ref} (${fmtDateTime(po.paid_at)})` : ""],
+          ["Rejection reason", po.reject_reason], ["Sent", fmtDateTime(po.sent_at)], ["Supplier email", po.supplier_email],
+          ["Total incl. VAT", `AED ${money(totals.grand)}`],
+          ["Proforma invoice", docs.length ? `${docs[0].doc_ref ? `No. ${docs[0].doc_ref} · ` : ""}${docs[0].amount != null ? `AED ${money(docs[0].amount)} · ` : ""}uploaded ${fmtDateTime(docs[0].uploaded_at)}` : out ? "Not received yet" : ""],
+          ["Payment", po.payment_ref ? `${po.payment_ref} (${fmtDateTime(po.paid_at)})` : out ? "Not paid yet" : ""],
         ]} />
       </section>
+
+      {out && (docs.length > 0 || canUploadProforma(w)) && (
+        <section className="card" id="proforma">
+          <h2 className="card-title">Proforma invoice</h2>
+          <p className="mb-4 text-sm text-slate-600">The supplier sends a proforma invoice against this LPO. Upload it here: it is saved on the LPO and emailed to the Accounts team, who pay it.</p>
+          {docs.length > 0 && (
+            <ul className="mb-4 divide-y divide-slate-100 rounded-lg ring-1 ring-slate-900/5">
+              {docs.map((d: any, i: number) => (
+                <li key={d.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-sm">
+                  <a className="link font-medium" href={`/api/file/${d.file}`} target="_blank" rel="noreferrer">{d.original_name || `Proforma ${d.id}`}</a>
+                  {d.doc_ref && <span>No. {d.doc_ref}</span>}
+                  {d.amount != null && <span className={Math.abs(Number(d.amount) - totals.grand) > 0.009 ? "font-medium text-amber-700" : ""}>AED {money(d.amount)}{Math.abs(Number(d.amount) - totals.grand) > 0.009 ? ` (LPO total AED ${money(totals.grand)})` : ""}</span>}
+                  <span className="text-slate-500">{d.uploaded_by_name} · {fmtDateTime(d.uploaded_at)}{i === 0 && docs.length > 1 ? " · latest" : ""}</span>
+                  {d.notes && <span className="w-full text-xs text-slate-500">{d.notes}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {canUploadProforma(w) && s !== "closed" && (
+            <form action={uploadProformaAction} encType="multipart/form-data" className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
+              <input type="hidden" name="id" value={po.id} />
+              <div className="sm:col-span-4"><label className="label" htmlFor="pi_file">{docs.length ? "Revised proforma (PDF or photo) *" : "Proforma invoice (PDF or photo) *"}</label><input id="pi_file" name="file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required className="input" /></div>
+              <div className="sm:col-span-2"><label className="label" htmlFor="pi_ref">Proforma no.</label><input id="pi_ref" name="doc_ref" className="input" /></div>
+              <div className="sm:col-span-2"><label className="label" htmlFor="pi_amt">Amount (AED)</label><input id="pi_amt" name="amount" type="number" step="any" min="0" className="input" placeholder={money(totals.grand)} /></div>
+              <div className="sm:col-span-2"><label className="label" htmlFor="pi_notes">Note</label><input id="pi_notes" name="notes" className="input" /></div>
+              <div className="sm:col-span-2"><button className="btn btn-primary w-full" type="submit">Upload &amp; email Accounts</button></div>
+            </form>
+          )}
+        </section>
+      )}
 
       <section className="card overflow-x-auto">
         <h2 className="card-title">Delivery progress</h2>
@@ -113,9 +174,10 @@ export default async function PoPage({ params, searchParams }: { params: Promise
         </table>
       </section>
 
-      {canLogPayment(w) && ["sent", "confirmed", "partially_delivered", "fully_delivered", "closed"].includes(s) && (
+      {canLogPayment(w) && out && (
         <section className="card">
           <h2 className="card-title">Payment</h2>
+          {!docs.length && !po.paid_at && <p className="mb-3 text-sm text-amber-800">No proforma invoice uploaded yet. You can still log a payment.</p>}
           <form action={paymentAction} className="flex flex-wrap items-end gap-2">
             <input type="hidden" name="id" value={po.id} />
             <div><label className="label" htmlFor="payment_ref">Payment reference *</label><input id="payment_ref" name="payment_ref" defaultValue={po.payment_ref || ""} className="input w-64" required placeholder="Cheque / transfer no." /></div>
