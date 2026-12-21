@@ -8,7 +8,7 @@ import {
   getRequest, getLines, getLine, getPo, getPoLines, requestStatus, requestRef, freeStock, balance, setting, toolLimit, COMMITTED_LINE, FINAL_LINE,
 } from "./queries";
 import { replaceLinks } from "./mail";
-import { notifyLowStock, notifyPoDecided, notifyPoForApproval, notifyRequestDecided, notifyRequestForApproval, notifyToBuy } from "./notify";
+import { notifyLowStock, notifyPartDelivery, notifyPoDecided, notifyPoForApproval, notifyRequestDecided, notifyRequestForApproval, notifyToBuy } from "./notify";
 import { PAGES, ROLE_PAGES, UNITS, money, qtyFmt, ROLES } from "./shared";
 import { now, today, year } from "./time";
 
@@ -707,7 +707,14 @@ export function receive(ctx: Ctx, poId: number, head: { location: unknown; dn_re
     const allIn = after.every((l: any) => Number(l.received_qty) >= Number(l.qty) - 1e-9);
     run("UPDATE mr_pos SET status=? WHERE id=?", allIn ? "fully_delivered" : "partially_delivered", poId);
     log(ctx, "po", poId, po.number, `Goods received (${number})`, { note: `${notes.join("; ")} · placed at ${location}${s(head.dn_ref) ? ` · DN ${s(head.dn_ref)}` : ""}` });
-    return { id: grnId, notice: `${number} saved. PO is now ${allIn ? "Fully" : "Partially"} Delivered.` };
+    if (allIn) return { id: grnId, notice: `${number} saved. PO is now Fully Delivered.` };
+    // Part delivery: say what is still to come, here and by email, so the next truck is expected.
+    const rest = after.filter((l: any) => Number(l.received_qty) < Number(l.qty) - 1e-9)
+      .map((l: any) => `${qtyFmt(Number(l.qty) - Number(l.received_qty))} ${l.unit} ${l.description}`).join(", ");
+    const arrived = new Map(work.filter((w) => w.qty > 0).map((w) => [n(w.li.po_line_id), w.qty] as [number, number]));
+    const mail = notifyPartDelivery(ctx.cid, poId, number, arrived, ctx.who);
+    log(ctx, "po", poId, po.number, "Part delivery: more to come", { note: `Still to come: ${rest}. ${mail}` });
+    return { id: grnId, notice: `${number} saved. PART delivery: still to come ${rest}. ${mail}` };
   });
 }
 

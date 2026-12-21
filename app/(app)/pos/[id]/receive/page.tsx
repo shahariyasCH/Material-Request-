@@ -3,15 +3,16 @@ import { receiveAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { zonesFor } from "@/lib/forms";
 import { getPo, getPoLines, keepsSite } from "@/lib/queries";
-import { qtyFmt } from "@/lib/shared";
-import { today } from "@/lib/time";
+import { fmtDateTime, today } from "@/lib/time";
 import { Flash, PageHead } from "@/components/ui";
 import { REJECT_REASONS } from "@/lib/receiving";
+import ReceiveLines from "@/components/ReceiveLines";
+import { History } from "lucide-react";
 import Link from "next/link";
 import DeliveryNoteReader from "@/components/DeliveryNoteReader";
 import Combo from "@/components/Combo";
 import GpsCapture from "@/components/GpsCapture";
-import { one } from "@/lib/db";
+import { all, one } from "@/lib/db";
 import { dnReaderReady } from "@/lib/dnreader";
 
 export default async function ReceivePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
@@ -25,11 +26,27 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
   const lines = getPoLines(po.id).filter((l: any) => Number(l.received_qty) < Number(l.qty));
   const zones = zonesFor(po.site_id);
   const site = one<any>("SELECT lat, lng, radius_m FROM mr_sites WHERE id=?", po.site_id);
+  // Deliveries already received on this LPO, so the store keeper sees that this truck is the rest of the order.
+  const earlier = all<any>(
+    `SELECT g.id, g.number, g.created_at, g.dn_ref, u.name received_by_name,
+       GROUP_CONCAT(printf('%g', gl.qty_received) || ' ' || pl.unit || ' ' || pl.description, ', ') items
+     FROM mr_grns g JOIN users u ON u.id=g.received_by JOIN mr_grn_lines gl ON gl.grn_id=g.id JOIN mr_po_lines pl ON pl.id=gl.po_line_id
+     WHERE g.po_id=? AND gl.qty_received > 0 GROUP BY g.id ORDER BY g.id`, po.id);
   return (
     <div>
       <PageHead eyebrow={<Link href="/receiving" className="hover:text-slate-700">Receiving</Link>} title={`Receive goods — ${po.number}`}
-        sub={`${po.supplier_name} → ${po.store_name}. Count what arrived, reject anything wet, torn or damaged with a reason, and say exactly where it was placed.`} />
+        sub={`${po.supplier_name} → ${po.store_name}. Count what is on the truck and type only what arrived, reject anything wet, torn or damaged with a reason, and say exactly where it was placed.`} />
       <Flash sp={sp} />
+      {earlier.length > 0 && (
+        <div className="mb-4 flex items-start gap-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-950 ring-1 ring-amber-200" data-testid="earlier-deliveries">
+          <History className="mt-0.5 size-4 shrink-0" aria-hidden />
+          <div>
+            <b>Part of this LPO already arrived</b> in {earlier.length} earlier deliver{earlier.length === 1 ? "y" : "ies"}:
+            <ul className="mt-1 list-disc pl-5">{earlier.map((g) => <li key={g.id}>{g.number} on {fmtDateTime(g.created_at)} by {g.received_by_name}{g.dn_ref ? ` · DN ${g.dn_ref}` : ""}: {g.items}</li>)}</ul>
+            <p className="mt-1">This truck should bring only what is listed under “Still to come”.</p>
+          </div>
+        </div>
+      )}
       <form action={receiveAction} encType="multipart/form-data" className="space-y-4">
         <input type="hidden" name="po_id" value={po.id} />
         <input type="hidden" name="po_line_ids" value={lines.map((l: any) => l.id).join(",")} />
@@ -40,27 +57,10 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
           <DeliveryNoteReader poId={po.id} ready={dnReaderReady()} />
           <GpsCapture site={{ name: po.site_name, lat: site?.lat ?? null, lng: site?.lng ?? null, radius: site?.radius_m ?? 300 }} secureUrl={process.env.APP_HTTPS_URL || ""} />
         </section>
-        <section className="card overflow-x-auto">
-          <table className="tbl tbl-stack">
-            <thead><tr><th>Item</th><th>Still to come</th><th>Accepted now</th><th>Rejected / damaged</th><th>Reason</th><th>Batch / mfg date</th><th>Expiry date</th></tr></thead>
-            <tbody>
-              {lines.map((l: any) => {
-                const rest = Number(l.qty) - Number(l.received_qty);
-                return (
-                  <tr key={l.id}>
-                    <td>{l.description}<div className="text-xs text-slate-500">{l.req_number || "Direct purchase · goes into stock"}{l.has_expiry ? " · shelf-life item: batch or expiry date required" : ""}</div></td>
-                    <td className="whitespace-nowrap">{qtyFmt(rest)} {l.unit}</td>
-                    <td><input name={`qty_${l.id}`} type="number" step="any" min="0" max={rest} defaultValue={rest} className="input w-24" aria-label="Accepted now" /></td>
-                    <td><input name={`rej_${l.id}`} type="number" step="any" min="0" className="input w-20" aria-label="Rejected" /></td>
-                    <td><Combo name={`rr_${l.id}`} options={[...REJECT_REASONS]} inline placeholder="Pick or type, e.g. wet bags" aria-label="Reject reason" /></td>
-                    <td><input name={`batch_${l.id}`} type="date" className="input" aria-label="Batch date" disabled={!l.has_expiry} /></td>
-                    <td><input name={`exp_${l.id}`} type="date" min={today()} className="input" aria-label="Expiry date" disabled={!l.has_expiry} /></td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </section>
+        <ReceiveLines today={today()} reasons={[...REJECT_REASONS]} lines={lines.map((l: any) => ({
+          id: l.id, description: l.description, unit: l.unit, qty: Number(l.qty), received: Number(l.received_qty),
+          rest: Number(l.qty) - Number(l.received_qty), has_expiry: l.has_expiry ? 1 : 0, note: l.req_number || "Direct purchase · goes into stock",
+        }))} />
         <div className="form-actions flex justify-end"><button className="btn btn-primary" type="submit">Save GRN</button></div>
       </form>
     </div>

@@ -1,13 +1,13 @@
 // The emails of the Material Requests flow. Numbers match the email list in the brief:
 // 1 approval needed · 2 new-request copy · 3 decision to requester · 4 approved, check stock · 5 to buy
-// 6 purchase approval needed · 7 purchase decided · 8 report (lib/report.ts) · 9 tool overdue · 11 stock running low.
+// 6 purchase approval needed · 7 purchase decided · 8 report (lib/report.ts) · 9 tool overdue · 11 stock running low · 12 part delivery.
 // (10, transfers, belongs to a stock-transfer feature this app does not have.)
 import { APP_URL, button, createLink, esc, layout, replaceLinks, sendToMany, table, type PdfFile, type Sender } from "./mail";
 import { lpoHtml } from "./lpo";
 import { mrfFooter, mrfHtml } from "./mrf";
-import { getLines, getPo, getRequest, requestRef, setting, toolLimit, usersWithRole, userById, companyHasPurchaseApprover } from "./queries";
+import { getLines, getPo, getPoLines, getRequest, requestRef, setting, toolLimit, usersWithRole, userById, companyHasPurchaseApprover } from "./queries";
 import { REQUEST_TYPE, LINE_STATUS, money, qtyFmt } from "./shared";
-import { run } from "./db";
+import { all, run } from "./db";
 import { fmtDateTime, now } from "./time";
 
 /** Short summary (used where the full form is not needed). */
@@ -168,4 +168,31 @@ export function notifyToolOverdue(cid: number, line: any): string {
       ${table(["Tool", "Qty", "Request", "Site", "Who has it", "Issued to", "Due"], [[esc(line.description), qtyFmt(line.issued_qty), esc(line.req_number), esc(line.site_name), esc(line.requester_name), esc(line.issue_location), esc(line.expected_return)]])}
       ${button(`${APP_URL}/requests/${line.request_id}`, "Open request")}`),
     { nobody: "no coordinator or approver with an email is set", what: "overdue-tool" });
+}
+
+/** 12. Part delivery: a GRN left goods still to come on the LPO. Whoever raised the LPO, the coordinators, the store keepers
+ *  of the site and the people whose requests are on it are told what arrived and what is still expected, so the next truck
+ *  is not a surprise. `arrived` = what this GRN accepted, by PO line id. */
+export function notifyPartDelivery(cid: number, poId: number, grnNumber: string, arrived: Map<number, number>, by?: Sender | null): string {
+  const po = getPo(poId, cid);
+  const lines = getPoLines(poId);
+  const rest = lines.filter((l: any) => Number(l.received_qty) < Number(l.qty) - 1e-9);
+  const requesters = all<any>(
+    `SELECT DISTINCT r.requested_by id FROM mr_po_lines pl JOIN mr_request_lines l ON l.id=pl.request_line_id JOIN mr_requests r ON r.id=l.request_id
+     WHERE pl.po_id=?`, poId).map((r) => userById(r.id)!);
+  const people = [userById(po.created_by)!, ...usersWithRole(cid, "coordinator"), ...usersWithRole(cid, "store_keeper", po.site_id), ...requesters]
+    .filter((p, i, a) => p && a.findIndex((x) => x && x.id === p.id) === i);
+  const restText = rest.map((l: any) => `${qtyFmt(Number(l.qty) - Number(l.received_qty))} ${l.unit} ${l.description}`).join(", ");
+  const subject = `Part delivery — more to come: ${po.number} · ${po.supplier_name}`;
+  return sendToMany(cid, people, subject, (p) => layout(subject, `<p>Dear ${esc(p.name)},</p>
+    <p><b>${esc(po.supplier_name)}</b> delivered only <b>part</b> of ${esc(po.number)} to ${esc(po.store_name)} (${esc(grnNumber)}).
+    <b>Another delivery is still expected:</b> ${esc(restText)}.</p>
+    ${table(["Item", "Ordered", "Arrived now", "Received so far", "Still to come"], lines.map((l: any) => {
+      const left = Math.max(0, Number(l.qty) - Number(l.received_qty));
+      return [esc(l.description), `${qtyFmt(l.qty)} ${esc(l.unit)}`, arrived.get(l.id) ? `${qtyFmt(arrived.get(l.id)!)} ${esc(l.unit)}` : "—",
+        `${qtyFmt(l.received_qty)} ${esc(l.unit)}`, left > 0 ? `<b style="color:#b45309">${qtyFmt(left)} ${esc(l.unit)}</b>` : "Complete"];
+    }))}
+    <p style="color:#4b5563">When the next truck for ${esc(po.number)} arrives, it is expected: receive it against this LPO. Purchasing: please confirm with the supplier when the rest will come.</p>
+    ${button(`${APP_URL}/receiving?gate=${encodeURIComponent(po.number)}`, "What is still expected")}${button(`${APP_URL}/pos/${poId}`, "Open LPO", "#374151")}`),
+    { by, nobody: "nobody who raised the LPO, coordinates or keeps this store has an email", what: "part-delivery" });
 }

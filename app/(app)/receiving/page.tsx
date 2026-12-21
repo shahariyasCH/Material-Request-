@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { gpsPoint, gpsText, mapLink } from "@/lib/geo";
 import { redirect } from "next/navigation";
-import { AlertTriangle, PackageCheck } from "lucide-react";
+import { AlertTriangle, CircleCheck, CircleX, PackageCheck, Search, Truck } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
 import { canManage, canSeePos, isStoreKeeper, canPage, NO_PAGE } from "@/lib/queries";
-import { grnLog, receivingSites, waitingPos } from "@/lib/receiving";
+import { gateCheck, grnLog, receivingSites, waitingPos } from "@/lib/receiving";
 import { qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
 import PdfButton from "@/components/PdfButton";
@@ -19,13 +19,15 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
   const store = Number(sp.store) || 0;
   const ids = store && stores.some((s) => s.id === store) ? [store] : stores.map((s) => s.id);
   const waiting = waitingPos(ctx.cid, ids);
+  const gateText = String(sp.gate || "").trim();
+  const gate = gateText ? gateCheck(ctx.cid, ids, gateText) : null;
   const rejectedOnly = sp.show === "rejected";
   const log = grnLog(ctx.cid, ids, { days: 60, rejectedOnly });
   const rejected30 = grnLog(ctx.cid, ids, { days: 30, rejectedOnly: true });
   const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
   const grnsWeek = new Set(log.filter((l) => l.created_at.slice(0, 10) >= weekAgo).map((l) => l.grn_id)).size;
   const q = (o: Record<string, string>) => {
-    const p = new URLSearchParams({ ...(store ? { store: String(store) } : {}), ...(rejectedOnly ? { show: "rejected" } : {}), ...o });
+    const p = new URLSearchParams({ ...(store ? { store: String(store) } : {}), ...(rejectedOnly ? { show: "rejected" } : {}), ...(gateText ? { gate: gateText } : {}), ...o });
     for (const [k, v] of [...p]) if (!v) p.delete(k);
     return `/receiving${p.size ? `?${p}` : ""}`;
   };
@@ -40,6 +42,56 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
           {stores.map((s) => <Link key={s.id} href={q({ store: String(s.id) })} aria-current={store === s.id ? "page" : undefined} className={`btn btn-sm ${store === s.id ? "btn-primary" : ""}`}>{s.store_name}</Link>)}
         </nav>
       )}
+      <section className="card space-y-3" aria-labelledby="gate-h" data-testid="gate-check">
+        <div className="flex items-start gap-3">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-600"><Truck className="size-5" aria-hidden /></span>
+          <div>
+            <h2 id="gate-h" className="text-[15px] font-semibold text-slate-900">Truck at the gate?</h2>
+            <p className="text-sm text-slate-500">Before unloading, type the LPO number or the supplier name from the delivery note to see what we are still expecting.</p>
+          </div>
+        </div>
+        <form action="/receiving" className="flex gap-2">
+          {store ? <input type="hidden" name="store" value={store} /> : null}
+          <label htmlFor="gate" className="sr-only">LPO number or supplier</label>
+          <input id="gate" name="gate" defaultValue={gateText} placeholder="e.g. 021 or Hard Block" className="input flex-1" autoComplete="off" enterKeyHint="search" />
+          <button className="btn btn-primary" type="submit"><Search className="size-4" aria-hidden />Check</button>
+        </form>
+        {gate && (
+          <div className="space-y-3" role="status">
+            {gate.open.map((p) => (
+              <div key={p.id} className="rounded-xl bg-emerald-50 p-4 ring-1 ring-emerald-200">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CircleCheck className="size-5 text-emerald-600" aria-hidden />
+                  <b className="text-slate-900">{p.number}</b><span className="text-slate-600">· {p.supplier_name} · {p.store_name}</span><Badge status={p.status} kind="po" />
+                </div>
+                <p className="mt-2 text-sm font-medium text-emerald-900">Expected. Still to come on this LPO:</p>
+                <ul className="mt-1 space-y-0.5 text-base font-semibold text-slate-900">
+                  {p.open.map((l: any, i: number) => <li key={i}>{qtyFmt(l.rest)} {l.unit} {l.description}<span className="ml-1 text-xs font-normal text-slate-500">of {qtyFmt(l.qty)} ordered</span></li>)}
+                </ul>
+                {p.deliveries > 0 && <p className="mt-2 text-sm text-amber-900"><b>Part already arrived</b> ({p.deliveries} deliver{p.deliveries === 1 ? "y" : "ies"}, last on {fmtDateTime(p.lastDelivery)}): {p.got.map((l: any) => `${qtyFmt(l.received_qty)} ${l.unit} ${l.description}`).join(", ")}. This truck should bring the rest.</p>}
+                <p className="mt-2 text-xs text-slate-600">Check the truck carries only these items and no more than these quantities.</p>
+                <Link href={`/pos/${p.id}/receive`} className="btn btn-primary mt-3"><PackageCheck className="size-4" aria-hidden />Receive this delivery</Link>
+              </div>
+            ))}
+            {gate.done.map((p) => (
+              <div key={p.id} className="rounded-xl bg-rose-50 p-4 ring-1 ring-rose-200">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CircleX className="size-5 text-rose-600" aria-hidden />
+                  <b className="text-slate-900">{p.number}</b><span className="text-slate-600">· {p.supplier_name} · {p.store_name}</span><Badge status={p.status} kind="po" />
+                </div>
+                <p className="mt-2 text-sm text-rose-900"><b>Already fully received{p.lastDelivery ? ` (last delivery ${fmtDateTime(p.lastDelivery)})` : ""}.</b> Nothing more is expected on this LPO: do not unload without asking purchasing.</p>
+              </div>
+            ))}
+            {!gate.open.length && !gate.done.length && (
+              <p className="flex items-start gap-2 rounded-xl bg-amber-50 p-4 text-sm text-amber-950 ring-1 ring-amber-200">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <span>No LPO for your store matches “{gateText}”. <b>This truck is not expected.</b> Do not unload: check the LPO number on the delivery note, or call purchasing.</span>
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Tile label="Waiting to be received" value={waiting.length} note="Approved LPOs with goods still to come" />
         <Tile label="Delivery overdue" value={waiting.filter((p) => p.overdue).length} warn={waiting.some((p) => p.overdue)} note="Past the LPO's delivery date" />
@@ -63,7 +115,8 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
                     <td>{p.supplier_name}{p.supplier_phone ? <div className="text-xs text-slate-500">{p.supplier_phone}</div> : null}</td>
                     <td>{p.store_name}</td>
                     <td className="whitespace-nowrap">{p.delivery_date ? <span className={p.overdue ? "inline-flex items-center gap-1 font-semibold text-rose-700" : ""}>{p.overdue && <AlertTriangle className="size-3.5" aria-hidden />}{fmtDate(p.delivery_date)}{p.overdue ? " · overdue" : ""}</span> : <span className="text-slate-400">Not set</span>}</td>
-                    <td className="text-[13px]">{p.open.map((l: any, i: number) => <div key={i}>{qtyFmt(Number(l.qty) - Number(l.received_qty))} {l.unit} {l.description}</div>)}</td>
+                    <td className="text-[13px]">{p.open.map((l: any, i: number) => <div key={i}>{qtyFmt(l.rest)} {l.unit} {l.description}{Number(l.received_qty) > 0 ? <span className="text-xs text-amber-700"> · {qtyFmt(l.received_qty)} of {qtyFmt(l.qty)} already in</span> : null}</div>)}
+                      {p.deliveries > 0 && <div className="mt-0.5 text-xs font-medium text-amber-800">Part delivered · last {fmtDateTime(p.lastDelivery)}</div>}</td>
                     <td><Badge status={p.status} kind="po" /></td>
                     <td className="text-right"><Link href={`/pos/${p.id}/receive`} className="btn btn-primary btn-sm"><PackageCheck className="size-4" aria-hidden />Receive</Link></td>
                   </tr>

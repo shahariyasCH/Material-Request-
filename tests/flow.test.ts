@@ -793,6 +793,69 @@ async function main() {
     assert.match(mr.poTransition(coord(), poId, "closed").notice!, /PO closed/);
   });
 
+  console.log("\nPart deliveries (a truck brings half the order)");
+  await step("LPO 021 case: 756 of 1,512 arrive → PART delivery, everyone emailed, gate check says the next truck is expected", async () => {
+    const recv = await import("../lib/receiving");
+    const autoLib = await import("../lib/automation");
+    const hdr = { site_id: JVC, supplier_id: alnoor(), payment_terms: "Bank transfer", vat_rate: 5, delivery_date: daysFromToday(-1) };
+    const poId = mr.createPo(coord(), hdr, [
+      { description: "10\" Solid Block", unit: "pcs", qty: 630, unit_price: 7.7 },
+      { description: "8\" Solid Block", unit: "pcs", qty: 1512, unit_price: 6.2 },
+    ]).id!;
+    mr.decidePo(buyer(), poId, true, "");
+    mr.poTransition(coord(), poId, "sent");
+    const po = q.getPo(poId, madar);
+    const lid = (d: string) => q.getPoLines(poId).find((l: any) => l.description === d).id;
+    refuses(() => mr.receive(store(), poId, { location: "Block yard" }, [{ po_line_id: lid("8\" Solid Block"), qty: "" }, { po_line_id: lid("10\" Solid Block"), qty: "" }]), /at least one line/);
+
+    // Saturday: the first truck, 756 pcs of 8" only
+    const before = Number(val("SELECT MAX(id) FROM mr_mail_log"));
+    const r = mr.receive(store(), poId, { location: "Block yard", dn_ref: "626012114" }, [{ po_line_id: lid("8\" Solid Block"), qty: 756 }, { po_line_id: lid("10\" Solid Block"), qty: "" }]);
+    assert.equal(q.getPo(poId, madar).status, "partially_delivered");
+    assert.match(r.notice!, /PART delivery: still to come 630 pcs 10" Solid Block, 756 pcs 8" Solid Block/);
+    const mails = all<any>("SELECT * FROM mr_mail_log WHERE id>? AND subject LIKE 'Part delivery%'", before);
+    assert.ok(mails.length >= 2, "part-delivery email went out");
+    const to = mails.map((m) => m.intended_to);
+    assert.ok(to.includes("coordinator@demo.local") && to.includes("store@demo.local"), `raised-by/coordinator and store keeper told: ${to}`);
+    assert.match(mails[0].subject, new RegExp(po.number));
+    assert.match(mails[0].html, /Still to come/);
+    assert.match(mails[0].html, /756 pcs/);
+    assert.match(String(val("SELECT action FROM mr_history WHERE entity='po' AND entity_id=? ORDER BY id DESC LIMIT 1", poId)), /Part delivery/);
+
+    // Today: the second truck at the gate. By LPO number, by its last digits and by supplier name, it is expected.
+    const digits = po.number.split("-").pop()!;
+    for (const text of [po.number, digits, `LPO No. ${digits}`, "Al Noor"]) {
+      const g = recv.gateCheck(madar, [JVC], text);
+      const hit = g.open.find((p: any) => p.id === poId);
+      assert.ok(hit, `gate check finds it by “${text}”`);
+      assert.equal(hit.deliveries, 1);
+      assert.deepEqual(hit.open.map((l: any) => l.rest).sort(), [630, 756]);
+    }
+    assert.deepEqual(recv.gateCheck(madar, [JVC], "Nobody Trading"), { open: [], done: [] }, "an unknown truck is not expected");
+    const expect = autoLib.deliveriesToExpect(madar, JVC).find((p: any) => p.id === poId);
+    assert.equal(expect?.why, "Part delivered, rest to come");
+
+    // Morning list of deliveries to expect
+    const b2 = Number(val("SELECT MAX(id) FROM mr_mail_log"));
+    autoLib.deliveryList(madar, [], true);
+    const list = all<any>("SELECT * FROM mr_mail_log WHERE id>? AND subject LIKE 'Deliveries to expect%'", b2);
+    assert.ok(list.some((m) => m.intended_to === "store@demo.local" && m.html.includes(po.number) && /Part delivered/.test(m.html)), "store keeper gets the morning list");
+    const b3 = Number(val("SELECT MAX(id) FROM mr_mail_log"));
+    autoLib.deliveryList(madar, []);
+    assert.equal(Number(val("SELECT COUNT(*) FROM mr_mail_log WHERE id>? AND subject LIKE 'Deliveries to expect%'", b3)), 0, "sent once a day only");
+
+    // The rest arrives: more than expected is refused, the right amount completes the LPO with no new part-delivery email
+    refuses(() => mr.receive(store(), poId, { location: "Block yard" }, [{ po_line_id: lid("8\" Solid Block"), qty: 800 }]), /only 756 pcs is still to come/);
+    const b4 = Number(val("SELECT MAX(id) FROM mr_mail_log"));
+    const r2 = mr.receive(store(), poId, { location: "Block yard" }, [{ po_line_id: lid("8\" Solid Block"), qty: 756 }, { po_line_id: lid("10\" Solid Block"), qty: 630 }]);
+    assert.match(r2.notice!, /Fully Delivered/);
+    assert.equal(Number(val("SELECT COUNT(*) FROM mr_mail_log WHERE id>? AND subject LIKE 'Part delivery%'", b4)), 0);
+    const after = recv.gateCheck(madar, [JVC], po.number);
+    assert.ok(!after.open.some((p: any) => p.id === poId) && after.done.some((p: any) => p.id === poId), "a third truck: already fully received");
+    assert.ok(!autoLib.deliveriesToExpect(madar, JVC).some((p: any) => p.id === poId));
+    mr.poTransition(coord(), poId, "closed");
+  });
+
   console.log("\nAutomatic reminders");
   const auto = await import("../lib/automation");
   const expiryLib = await import("../lib/expiry");

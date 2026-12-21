@@ -1,5 +1,8 @@
 import Link from "next/link";
-import { Plus } from "lucide-react";
+import { Plus, Truck } from "lucide-react";
+import { deliveriesToExpect } from "@/lib/automation";
+import { receivingSites } from "@/lib/receiving";
+import { qtyFmt } from "@/lib/shared";
 import { requireCtx } from "@/lib/auth";
 import { all, one } from "@/lib/db";
 import { filteredRequests, reportFilterFrom } from "@/lib/report";
@@ -90,6 +93,8 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
     };
   }).filter((r) => !(all_ && sp.open === "1") || r.open);
   const n = (...st: string[]) => rows.filter((r) => st.includes(r.status)).length;
+  // Deliveries the site should expect (part delivered, overdue, due today or tomorrow), for people who receive goods.
+  const expect = !scope && canPage(w, "receiving") ? receivingSites(ctx.cid, w).flatMap((s) => deliveriesToExpect(ctx.cid, s.id)) : [];
   const notClosed = rows.filter((r) => r.open).length;
 
   return (
@@ -121,6 +126,27 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
           </span>
           {notClosed > 0 && <span className="ml-auto text-sm font-medium text-rose-700">{sp.open === "1" ? "Show all requests" : "Show only these"} →</span>}
         </Link>
+      )}
+      {expect.length > 0 && (
+        <section className="card mb-4 space-y-2" aria-labelledby="expect-h" data-testid="deliveries-to-expect">
+          <div className="flex items-center gap-2">
+            <Truck className="size-5 text-amber-600" aria-hidden />
+            <h2 id="expect-h" className="text-[15px] font-semibold text-slate-900">Deliveries to expect</h2>
+            <Link href="/receiving" className="ml-auto text-sm font-medium text-indigo-600 hover:text-indigo-800">Receiving →</Link>
+          </div>
+          <ul className="divide-y divide-slate-100 text-sm">
+            {expect.slice(0, 6).map((p) => (
+              <li key={p.id} className="py-2">
+                <Link href={`/receiving?gate=${encodeURIComponent(p.number)}`} className="block hover:bg-slate-50">
+                  <span className="font-semibold text-slate-900">{p.number}</span> · {p.supplier_name}
+                  <span className={`ml-2 rounded-full px-2 py-0.5 text-xs font-medium ${p.deliveries > 0 || p.overdue ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"}`}>{p.why}</span>
+                  <span className="block text-slate-600">Still to come: {p.open.map((l: any) => `${qtyFmt(l.rest)} ${l.unit} ${l.description}`).join(", ")}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {expect.length > 6 && <p className="text-xs text-slate-500">And {expect.length - 6} more on the Receiving page.</p>}
+        </section>
       )}
       {!scope && <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Tile label="Waiting for approval" value={n("pending_approval")} href="/requests?status=pending_approval" />

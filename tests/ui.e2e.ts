@@ -208,6 +208,7 @@ async function main() {
     });
 
     console.log("\nSend, receive, pay");
+    let poNumber = "";
     await step("coordinator marks it sent and confirmed; signature area now approved (no watermark)", async () => {
       await coord.goto(poUrl);
       assert.equal(await coord.getByText("NOT APPROVED").count(), 0);
@@ -219,14 +220,32 @@ async function main() {
     await step("store keeper receives from the Receiving screen with a GRN (shelf-life item needs a date)", async () => {
       await store.goto(`${BASE}/receiving`);
       await store.getByRole("heading", { name: "Waiting to be received" }).waitFor();
-      await store.getByRole("link", { name: "Receive" }).first().click();
+      // Truck at the gate: the LPO number from the delivery note shows what is still expected
+      poNumber = (await store.locator('main table a[href^="/pos/"]').first().innerText()).trim();
+      await store.getByLabel("LPO number or supplier").fill(poNumber.split("-").pop()!);
+      await store.getByRole("button", { name: "Check" }).click();
+      await store.getByText("Expected. Still to come on this LPO:").waitFor();
+      await store.getByRole("link", { name: "Receive this delivery" }).click();
       await store.waitForURL(/\/pos\/\d+\/receive/);
+      // The count starts empty; the note below says part delivery / too many / whole order while typing
+      const count = store.locator('input[name^="qty_"]').first();
+      assert.equal(await count.inputValue(), "", "the count is not pre-filled with the order");
+      const rest = Number(await count.getAttribute("data-rest"));
+      const note = store.getByTestId("receive-check");
+      await note.getByText(/Count the goods/).waitFor();
+      await count.fill(String(rest / 2));
+      await note.getByText(/This is a PART delivery/).waitFor();
+      await count.fill(String(rest + 5));
+      await note.getByText(/More than this LPO still expects/).waitFor();
+      await count.fill(String(rest));
+      await note.getByText(/Whole order/).waitFor();
       await store.getByLabel(/Exact unit, area or location where the goods were placed/).fill("Store room B");
       await store.getByLabel("Delivery note reference").fill("DN-5512");
       await store.getByRole("button", { name: "Save GRN" }).click();
       await store.waitForURL(/err=/);
       assert.match(await flash(store), /batch\/manufacture date or an expiry date/);
       await store.getByLabel(/Exact unit, area or location where the goods were placed/).fill("Store room B");
+      await store.locator('input[name^="qty_"]').first().fill(String(Number(await store.locator('input[name^="qty_"]').first().getAttribute("data-rest"))));
       await store.getByLabel("Expiry date").fill(dubai(365));
       await store.getByLabel("Rejected").fill("1");
       await store.getByLabel("Reject reason").fill("Damaged");
@@ -237,6 +256,11 @@ async function main() {
     await step("Receiving screen: the PO left the waiting list; the damaged pail is flagged in the goods-received log", async () => {
       await store.goto(`${BASE}/receiving`);
       await store.getByText("Nothing on its way").waitFor();
+      await store.goto(`${BASE}/receiving?gate=${encodeURIComponent(poNumber)}`);
+      await store.getByText(/Already fully received/).waitFor();
+      await store.goto(`${BASE}/receiving?gate=Nobody%20Trading`);
+      await store.getByText(/This truck is not expected/).waitFor();
+      await store.goto(`${BASE}/receiving`);
       await store.getByText("1 pail: Damaged").waitFor();
       await store.goto(`${BASE}/receiving?show=rejected`);
       await store.getByRole("heading", { name: "Rejected and damaged goods" }).waitFor();
@@ -579,6 +603,7 @@ async function main() {
       await why.getByRole("option").first().tap();
       assert.equal(await p.getByLabel("Reject reason").first().inputValue(), reason);
       await p.getByLabel(/Exact unit, area or location/).fill("Store room A");
+      for (const box of await p.locator('input[name^="qty_"]').all()) await box.fill(String(await box.getAttribute("data-rest")));
       await p.getByRole("button", { name: "Save GRN" }).tap();
       await p.getByText(/GRN-\d{4}-\d{4} saved/).waitFor({ timeout: 45000 });
       await p.goto(`${BASE}/outbox`);

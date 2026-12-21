@@ -8,12 +8,14 @@
 //  d. Batches expiring      → store keepers and coordinators, N days before the expiry date on the GRN.
 //  e. Tools not returned    → whoever has it on the due date, then the coordinator, then the admins.
 //  f. Weekly report         → Fridays from 08:00.
+//  g. Deliveries to come    → every morning, store keepers and coordinators: LPOs partly delivered, overdue, due today or tomorrow.
 import { all, one, run, val } from "./db";
 import { expiringBatches } from "./expiry";
 import { APP_URL, button, esc, layout, sendToMany, table } from "./mail";
 import { notifyRequestForApproval } from "./notify";
 import { companies, getLines, getRequest, requestRef, requestStatus, setting, userById, usersWithRole } from "./queries";
 import { emailReport } from "./report";
+import { waitingPos } from "./receiving";
 import { LINE_STATUS, qtyFmt } from "./shared";
 import { fmtDate, fmtDateTime, now, today } from "./time";
 
@@ -26,6 +28,7 @@ export const AUTO_SETTINGS = [
   { key: "auto_expiry_days", label: "Warn about batches expiring within (days)", def: 30 },
   { key: "auto_tool_supervisor_days", label: "Overdue tool: tell the coordinator after (days past due)", def: 3 },
   { key: "auto_tool_admin_days", label: "Overdue tool: tell the admins after (days past due)", def: 7 },
+  { key: "auto_delivery_list_hour", label: "Morning list of deliveries still to come, sent from (hour, Dubai time)", def: 7 },
 ] as const;
 export type AutoKey = (typeof AUTO_SETTINGS)[number]["key"];
 
@@ -210,6 +213,40 @@ function weeklyReport(cid: number, out: string[], force = false) {
   out.push(`weekly report — ${msg}`);
 }
 
+// ---------- g. deliveries still to come ----------
+/** The LPOs of one store that the site should expect: partly delivered, overdue, due today or due tomorrow. */
+export function deliveriesToExpect(cid: number, siteId: number) {
+  const tomorrow = dayPlus(today(), 1);
+  return waitingPos(cid, [siteId]).filter((p) => p.deliveries > 0 || p.overdue || p.dueToday || p.delivery_date === tomorrow)
+    .map((p) => ({ ...p, why: p.deliveries > 0 ? "Part delivered, rest to come" : p.overdue ? "Overdue, nothing received" : p.dueToday ? "Due today" : "Due tomorrow" }));
+}
+export function deliveryList(cid: number, out: string[], force = false) {
+  const hour = autoSetting(cid, "auto_delivery_list_hour");
+  const key = `delivery_list:${cid}`;
+  const last = val<string>("SELECT ran_at FROM mr_jobs WHERE key=?", key);
+  if (!force && (hour <= 0 || dubaiClock().hour < hour || (last && last.slice(0, 10) === today()))) return;
+  run("INSERT INTO mr_jobs (key, ran_at) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET ran_at=excluded.ran_at", key, now());
+  for (const site of all<any>("SELECT id, name, store_name FROM mr_sites WHERE company_id=? ORDER BY name", cid)) {
+    const list = deliveriesToExpect(cid, site.id);
+    if (!list.length) continue;
+    const people = uniq([...usersWithRole(cid, "store_keeper", site.id), ...usersWithRole(cid, "coordinator")]);
+    const parts = list.filter((p) => p.deliveries > 0).length;
+    const subject = `Deliveries to expect at ${site.store_name || site.name}: ${list.length} LPO${list.length === 1 ? "" : "s"}${parts ? ` (${parts} part delivered)` : ""}`;
+    const msg = sendToMany(cid, people, subject, (p) => layout(subject, `<p>Dear ${esc(p.name)},</p>
+      <p>Goods still expected at <b>${esc(site.store_name || site.name)}</b>. When a truck comes, check it against this list before unloading.</p>
+      ${table(["LPO", "Supplier", "Expected", "Already received", "Still to come", "Note"], list.map((x) => [
+        esc(x.number), esc(x.supplier_name), x.delivery_date ? esc(fmtDate(x.delivery_date)) : "Not set",
+        x.got.length ? esc(x.got.map((l: any) => `${qtyFmt(l.received_qty)} ${l.unit} ${l.description}`).join(", ")) : "—",
+        `<b>${esc(x.open.map((l: any) => `${qtyFmt(l.rest)} ${l.unit} ${l.description}`).join(", "))}</b>`,
+        x.deliveries > 0 || x.overdue ? `<b style="color:#b45309">${esc(x.why)}</b>` : esc(x.why),
+      ]))}
+      ${button(`${APP_URL}/receiving`, "Open Receiving")}`),
+      { nobody: "no store keeper or coordinator has an email", what: "deliveries list" });
+    history(cid, "po", null, site.store_name || site.name, "Deliveries list sent", `${list.map((x) => `${x.number} (${x.why})`).join(", ")}. ${msg}`);
+    out.push(`${site.name}: deliveries list — ${msg}`);
+  }
+}
+
 /** One pass of every automatic reminder. Emails go out only between 07:00 and 21:00 Dubai time unless `anyHour`. */
 export function runAutomation(opts: { anyHour?: boolean } = {}): string[] {
   const out: string[] = [];
@@ -223,7 +260,7 @@ export function runAutomation(opts: { anyHour?: boolean } = {}): string[] {
       run(`UPDATE mr_request_lines SET to_buy_at=COALESCE(stock_checked_at, ?) WHERE status='to_buy' AND to_buy_at IS NULL AND request_id IN (SELECT id FROM mr_requests WHERE company_id=?)`, now(), c.id);
       continue;
     }
-    for (const step of [approvals, toBuy, readyToClose, expiry, tools, weeklyReport]) {
+    for (const step of [approvals, toBuy, readyToClose, expiry, tools, weeklyReport, deliveryList]) {
       try { step(c.id, lines); } catch (e) { console.error(`[automation] ${c.name} ${step.name}:`, e); }
     }
     out.push(...lines.map((l) => `${c.name}: ${l}`));

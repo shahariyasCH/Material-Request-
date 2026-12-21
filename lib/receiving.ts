@@ -23,14 +23,46 @@ export function waitingPos(cid: number, siteIds: number[]) {
      ORDER BY CASE WHEN p.delivery_date IS NULL OR p.delivery_date='' THEN 1 ELSE 0 END, p.delivery_date, p.id`,
     cid, ...RECEIVABLE, ...siteIds,
   );
-  const lines = pos.length
-    ? all<any>(`SELECT po_id, description, unit, qty, received_qty FROM mr_po_lines WHERE po_id IN (${pos.map(() => "?").join(",")}) ORDER BY id`, ...pos.map((p) => p.id))
-    : [];
+  return withBalance(pos);
+}
+
+/** Adds to each PO: its lines still to come (`open`), what already arrived (`got`), its deliveries so far, and overdue / due today. */
+function withBalance(pos: any[]) {
+  const ids = pos.map((p) => p.id);
+  const marks = ids.map(() => "?").join(",");
+  const lines = ids.length ? all<any>(`SELECT po_id, description, unit, qty, received_qty FROM mr_po_lines WHERE po_id IN (${marks}) ORDER BY id`, ...ids) : [];
+  const grns = ids.length ? all<any>(`SELECT po_id, COUNT(*) n, MAX(created_at) last FROM mr_grns WHERE po_id IN (${marks}) GROUP BY po_id`, ...ids) : [];
   const t = today();
   return pos.map((p) => {
-    const open = lines.filter((l) => l.po_id === p.id && Number(l.received_qty) < Number(l.qty));
-    return { ...p, open, overdue: !!p.delivery_date && p.delivery_date < t };
+    const mine = lines.filter((l) => l.po_id === p.id);
+    const open = mine.filter((l) => Number(l.received_qty) < Number(l.qty) - 1e-9).map((l) => ({ ...l, rest: Number(l.qty) - Number(l.received_qty) }));
+    const got = mine.filter((l) => Number(l.received_qty) > 0);
+    const g = grns.find((x) => x.po_id === p.id);
+    return {
+      ...p, open, got, deliveries: Number(g?.n || 0), lastDelivery: (g?.last as string | undefined) || null,
+      overdue: !!p.delivery_date && p.delivery_date < t, dueToday: p.delivery_date === t,
+    };
   });
+}
+
+/** Letters and digits only, lower case: "LPO No. 021" → "lpono021". */
+const squash = (x: unknown) => String(x ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/** Truck at the gate: the LPOs of these stores that match what is on the delivery note (LPO number or supplier name).
+ *  `open` = goods still expected (receive them), `done` = already fully delivered or closed (the truck is not expected). */
+export function gateCheck(cid: number, siteIds: number[], text: string) {
+  const key = squash(text);
+  if (!siteIds.length || key.length < 2) return { open: [], done: [] };
+  const digits = key.replace(/\D/g, "").replace(/^0+/, "");
+  const hit = (p: any) => squash(p.number).includes(key) || squash(p.supplier_name).includes(key)
+    || (digits.length > 0 && /^\D*\d+$/.test(key) && squash(p.number).replace(/\D/g, "").replace(/^0+/, "").endsWith(digits));
+  const done = all<any>(
+    `SELECT p.*, s.name site_name, s.store_name, sp.name supplier_name, sp.phone supplier_phone
+     FROM mr_pos p JOIN mr_sites s ON s.id=p.site_id JOIN co_suppliers sp ON sp.id=p.supplier_id
+     WHERE p.company_id=? AND p.status IN ('fully_delivered','closed') AND p.site_id IN (${siteIds.map(() => "?").join(",")})
+     ORDER BY p.id DESC LIMIT 500`, cid, ...siteIds,
+  ).filter(hit).slice(0, 5);
+  return { open: waitingPos(cid, siteIds).filter(hit), done: withBalance(done) };
 }
 
 /** Goods-received log for these stores: one row per GRN line, newest first. Rejected/damaged quantities are flagged. */
