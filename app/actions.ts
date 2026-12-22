@@ -59,7 +59,7 @@ async function saveUpload(file: FormDataEntryValue | null, prefix: string, docs 
   if (ext === ".pdf" && bytes.subarray(0, 5).toString("latin1") !== "%PDF-") throw new MrError("That file is not a real PDF.");
   const name = `${prefix}-${crypto.randomBytes(8).toString("hex")}${ext}`;
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-  fs.writeFileSync(path.join(UPLOAD_DIR, name), bytes);
+  fs.writeFileSync(path.join(/*turbopackIgnore: true*/ UPLOAD_DIR, name), bytes);
   return name;
 }
 
@@ -279,7 +279,7 @@ export async function uploadProformaAction(fd: FormData) {
     await act(back, (ctx) => mr.uploadProforma(ctx, id, { file: saved || "", original_name: original, doc_ref: fd.get("doc_ref"), amount: fd.get("amount"), notes: fd.get("notes") }), () => `/pos/${id}#proforma`);
   } finally {
     // act() always ends in a redirect (thrown); a refused upload leaves no record, so its file goes too.
-    if (saved && !one("SELECT 1 FROM mr_po_docs WHERE file=?", saved)) fs.rmSync(path.join(UPLOAD_DIR, saved), { force: true });
+    if (saved && !one("SELECT 1 FROM mr_po_docs WHERE file=?", saved)) fs.rmSync(path.join(/*turbopackIgnore: true*/ UPLOAD_DIR, saved), { force: true });
   }
 }
 

@@ -15,6 +15,8 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     serverActions: { bodySizeLimit: "10mb" },
+    // Hosting build sandboxes (e.g. Hostinger) block the loopback sockets that loader child processes use.
+    turbopackPluginRuntimeStrategy: "workerThreads",
   },
   turbopack: {
     rules: {
