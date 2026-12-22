@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { redirect as nextRedirect, RedirectType } from "next/navigation";
-import { login, logout, requireCtx, setCompany, type AppCtx } from "@/lib/auth";
+import { login, loginLocked, logout, requireCtx, setCompany, type AppCtx } from "@/lib/auth";
 import { UPLOAD_DIR, one } from "@/lib/db";
 import { checkLink, markLinkUsed, resendMail, saveEmailSettings, sendTestMail } from "@/lib/mail";
 import * as mr from "@/lib/mr";
@@ -66,7 +66,7 @@ async function saveUpload(file: FormDataEntryValue | null, prefix: string, docs 
 // ---------- session ----------
 export async function loginAction(fd: FormData) {
   const ok = await login(str(fd, "email"), str(fd, "password"));
-  if (!ok) redirect(withMsg("/login", "err", "Wrong email or password."));
+  if (!ok) redirect(withMsg("/login", "err", loginLocked(str(fd, "email")) ? "Too many wrong passwords. Wait 15 minutes, then try again." : "Wrong email or password."));
   const next = str(fd, "next");
   redirect(next.startsWith("/") && !next.startsWith("//") ? next : "/requests");
 }

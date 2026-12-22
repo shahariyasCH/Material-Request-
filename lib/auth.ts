@@ -13,9 +13,27 @@ const SESSION_DAYS = 14;
 
 const hash = (t: string) => crypto.createHash("sha256").update(t).digest("hex");
 
+/** Wrong passwords per email: after LOCK_AFTER in LOCK_MINUTES, that email is locked for LOCK_MINUTES (kept in memory). */
+const LOCK_AFTER = 8;
+const LOCK_MINUTES = 15;
+const failures = new Map<string, number[]>();
+export function loginLocked(email: string): boolean {
+  const key = email.trim().toLowerCase();
+  const since = Date.now() - LOCK_MINUTES * 60_000;
+  const recent = (failures.get(key) || []).filter((t) => t > since);
+  if (recent.length) failures.set(key, recent); else failures.delete(key);
+  return recent.length >= LOCK_AFTER;
+}
+
 export async function login(email: string, password: string): Promise<boolean> {
+  const key = email.trim().toLowerCase();
+  if (loginLocked(key)) return false;
   const u = one<any>("SELECT * FROM users WHERE email=? AND active=1", email.trim());
-  if (!u || !checkPassword(password, u.password_hash)) return false;
+  if (!u || !checkPassword(password, u.password_hash)) {
+    failures.set(key, [...(failures.get(key) || []), Date.now()]);
+    return false;
+  }
+  failures.delete(key);
   const token = crypto.randomBytes(32).toString("base64url");
   const exp = new Date(Date.now() + SESSION_DAYS * 86400000);
   run("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?,?,?,?)", hash(token), u.id, now(exp), now());

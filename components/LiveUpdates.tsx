@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { RefreshCw, X } from "lucide-react";
 
-const EVERY = 4000;
+const EVERY = 10000; // ms: light enough for shared hosting
 
 /**
  * Keeps an open page up to date without reloading: when something changed on the server (someone approved

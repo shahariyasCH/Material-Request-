@@ -64,7 +64,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ kind: st
     o = { landscape: file.landscape, footer: file.footer };
   } else return new Response("Not found", { status: 404 });
   const pdf = await htmlToPdf(html, name, o);
-  if (!pdf) return new Response("PDF could not be made: no Chrome or Edge was found on the server (set MR_CHROME_PATH).", { status: 503 });
+  if (!pdf) {
+    // No Chrome on the server (e.g. shared hosting): open the same document as a page that prints itself, so "Save as PDF" still works.
+    if (!html) return new Response("PDF could not be made: no Chrome or Edge was found on the server (set MR_CHROME_PATH).", { status: 503 });
+    const page = `${html}<script>addEventListener("load",()=>setTimeout(()=>print(),300))</script>`;
+    return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
+  }
   return new Response(new Uint8Array(pdf), {
     headers: { "Content-Type": "application/pdf", "Content-Disposition": `${new URL(req.url).searchParams.get("dl") === "1" ? "attachment" : "inline"}; filename="${name}"`, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
   });
