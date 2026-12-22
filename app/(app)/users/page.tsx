@@ -47,9 +47,9 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
     );
   };
   const titleForm = (u: any) => (
-    <form action={setUserTitleAction} className="mt-1.5 flex items-center gap-1.5">
+    <form action={setUserTitleAction} className="mt-1 flex max-w-sm items-center gap-1.5">
       <input type="hidden" name="id" value={u.id} />
-      <input name="job_title" defaultValue={u.job_title || ""} maxLength={80} placeholder="Position, e.g. Site Engineer" className="input h-8 w-full text-xs font-normal md:w-48" aria-label={`Position of ${u.name}`} />
+      <input name="job_title" defaultValue={u.job_title || ""} maxLength={80} placeholder="Position, e.g. Site Engineer" className="input h-8 w-full text-xs font-normal" aria-label={`Position of ${u.name}`} />
       <button className="btn btn-sm" type="submit" aria-label={`Save position of ${u.name}`}>Save</button>
     </form>
   );
@@ -86,45 +86,40 @@ export default async function UsersPage({ searchParams }: { searchParams: Promis
     <div className="space-y-6">
       <PageHead title="Users" sub="Owner/Admin opens every page. Everyone else sees My Requests plus the pages you tick here. Roles (what they may do on those pages) are given per company in Settings." />
       <Flash sp={sp} />
-      {/* phone: one card per user */}
-      <ul className="space-y-3 md:hidden">
+      {/* One card per user at every width: name and position | roles | page access, then account actions underneath. Nothing scrolls sideways. */}
+      <ul className="space-y-3">
         {users.map((u) => (
-          <li key={u.id} className={`card space-y-3 ${u.active ? "" : "opacity-50"}`}>
-            <div className="flex items-start justify-between gap-3">
+          <li key={u.id} className={`card p-0 ${u.active ? "" : "opacity-50"}`}>
+            <div className="grid grid-cols-1 gap-x-6 gap-y-4 p-4 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,1.2fr)]">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-slate-900">{u.name}{u.is_admin ? <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-600">Owner/Admin</span> : null}</div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-slate-900">
+                  {u.name}
+                  {u.is_admin ? <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-600">Owner/Admin</span> : null}
+                  {!u.active ? <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">Inactive</span> : null}
+                </div>
                 <div className="truncate text-sm text-slate-500">{u.email}</div>
+                <div className="mt-3 text-xs font-medium text-slate-700">Position</div>
                 {titleForm(u)}
               </div>
-              {activeForm(u)}
+              <div className="min-w-0">
+                <div className="mb-1.5 text-xs font-medium text-slate-700">Roles</div>
+                <div className="text-xs leading-5 text-slate-600">{rolesOf(u.id)}</div>
+              </div>
+              <div className="min-w-0 md:col-span-2 xl:col-span-1">
+                <div className="mb-1.5 text-xs font-medium text-slate-700">Page access</div>
+                {pagesForm(u)}
+              </div>
             </div>
-            <div className="text-xs leading-5 text-slate-600">{rolesOf(u.id)}</div>
-            <div><div className="mb-1.5 text-xs font-medium text-slate-700">Page access</div>{pagesForm(u)}</div>
-            {pwForm(u)}
-            {deleteForm(u)}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-900/5 bg-slate-50/60 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-slate-700">Reset password</span>
+                {pwForm(u)}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">{activeForm(u)}{deleteForm(u)}</div>
+            </div>
           </li>
         ))}
       </ul>
-      <section className="card-flush hidden overflow-x-auto md:block">
-        <table className="tbl tbl-stack [&_td]:align-middle">
-          <thead><tr><th>Name</th><th>Roles</th><th>Page access</th><th>Reset password</th><th><span className="sr-only">Active</span></th></tr></thead>
-          <tbody>
-            {users.map((u) => (
-              <tr key={u.id} className={u.active ? "" : "opacity-50"}>
-                <td className="font-medium text-slate-900">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">{u.name}{u.is_admin ? <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-600">Owner/Admin</span> : null}</div>
-                  <div className="text-xs font-normal text-slate-500">{u.email}</div>
-                  {titleForm(u)}
-                </td>
-                <td className="min-w-44 max-w-60 text-xs leading-5 text-slate-600">{rolesOf(u.id)}</td>
-                <td className="w-[24rem] min-w-[22rem]">{pagesForm(u)}</td>
-                <td>{pwForm(u)}</td>
-                <td><div className="flex flex-col items-end gap-1.5">{activeForm(u)}{deleteForm(u)}</div></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
       <section className="card">
         <h2 className="card-title">Add user</h2>
         <form action={createUserAction} autoComplete="off" className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto_auto]">
