@@ -1,8 +1,10 @@
 import { redirect } from "next/navigation";
-import { addRoleAction, addZoneAction, emailReportAction, removeRoleAction, removeZoneAction, runAutomationAction, saveEmailSettingsAction, saveSettingsAction, saveSiteAction, testEmailAction } from "@/app/actions";
+import { addRoleAction, addZoneAction, emailReportAction, removeRoleAction, removeZoneAction, runAutomationAction, saveEmailSettingsAction, saveSettingsAction, saveSiteAction, saveWaSettingsAction, testEmailAction, testWhatsAppAction } from "@/app/actions";
 import { AUTO_SETTINGS, autoSetting, automationOn, lastAutomationRun } from "@/lib/automation";
+import { AGENTS, agentOn } from "@/lib/agents";
 import { fmtDateTime } from "@/lib/time";
-import { emailOffReason, emailSettings, smtpReady } from "@/lib/mail";
+import { APP_URL, emailOffReason, emailSettings, smtpReady } from "@/lib/mail";
+import { WA_PHONE_ID, WINDOW_MS, listenerReady, waLog, waOffReason, waReady, waSettings } from "@/lib/whatsapp";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import { imageData } from "@/lib/lpo";
@@ -48,9 +50,9 @@ function RoleCard({ role, help, rows, users, stores }: { role: string; help: str
 }
 
 /** System-wide email settings (app_email_settings): master switch, sender name, server status, test. */
-function EmailTab() {
-  const es = emailSettings();
-  const off = emailOffReason();
+async function EmailTab() {
+  const es = await emailSettings();
+  const off = await emailOffReason();
   const box = process.env.SMTP_FROM || process.env.SMTP_USER || "";
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -58,7 +60,7 @@ function EmailTab() {
         <h2 className="card-title">Email for all companies</h2>
         <p className="card-sub">If email is off, every step still saves. The on-screen message then says the email was not sent, and it is kept in the Outbox.</p>
         <form action={saveEmailSettingsAction} className="space-y-4">
-          <Toggle name="enabled" defaultChecked={es.enabled} label="Send emails" hint="Master switch for every Material Requests email." />
+          <Toggle name="enabled" defaultChecked={es.enabled} label="Send emails" hint="Master switch for every Procurement email." />
           <div>
             <label className="label" htmlFor="from_name">Sender name</label>
             <input id="from_name" name="from_name" defaultValue={es.from_name} className="input" required maxLength={80} />
@@ -85,18 +87,102 @@ function EmailTab() {
   );
 }
 
+/** Settings → WhatsApp: on/off, the reply listener, a test message and the latest messages. Free messages, no templates. */
+async function WhatsAppTab() {
+  const st = await waSettings();
+  const off = await waOffReason();
+  const log = await waLog(25);
+  const withPhone = Number((await all<any>("SELECT COUNT(*) n FROM users WHERE active=1 AND phone_whatsapp=1 AND phone IS NOT NULL"))[0]?.n || 0);
+  const open = Number((await all<any>("SELECT COUNT(*) n FROM mr_wa_contacts WHERE last_in_ms > ?", Date.now() - WINDOW_MS))[0]?.n || 0);
+  const hook = `${APP_URL}/api/whatsapp/webhook`;
+  const label: Record<string, [string, string]> = {
+    sent: ["Sent", "bg-emerald-50 text-emerald-700"], delivered: ["Delivered", "bg-emerald-50 text-emerald-700"], read: ["Read", "bg-emerald-100 text-emerald-800"],
+    failed: ["Failed", "bg-rose-50 text-rose-700"], waiting: ["Waiting for hi", "bg-amber-50 text-amber-800"], off: ["Not sent (off)", "bg-slate-100 text-slate-600"],
+    received: ["Received", "bg-indigo-50 text-indigo-700"], queued: ["Sending", "bg-slate-100 text-slate-600"],
+  };
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <section className="card space-y-4">
+        <div>
+          <h2 className="card-title">WhatsApp (free messages)</h2>
+          <p className="card-sub">Every email the app sends to a person also goes to their WhatsApp, with buttons: <b>Approve</b> and <b>Reject</b> on approvals (they decide straight away),
+            <b> Open</b> on everything else. Only people whose phone has the <b>WhatsApp</b> tick on the Users page get it ({withPhone} now).</p>
+        </div>
+        <div className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-600/15">
+          <b>WhatsApp's 24-hour rule:</b> free messages only reach someone who wrote to the business number in the last 24 hours.
+          Ask everyone to send <b>hi</b> to the number each morning: they get everything waiting for them, with buttons, and messages reach them all day.
+          A message to someone whose 24 hours ran out shows as “Waiting for hi” below; they see it when they send hi. ({open} {open === 1 ? "person has" : "people have"} the 24 hours open now.)
+        </div>
+        <form action={saveWaSettingsAction} className="space-y-4">
+          <Toggle name="enabled" defaultChecked={st.enabled} label="Send WhatsApp messages" hint="Master switch. Emails go out either way." />
+          <button className="btn btn-primary" type="submit">Save</button>
+        </form>
+        <details className="rounded-xl bg-slate-50 p-4 text-sm ring-1 ring-slate-900/5" open={!listenerReady()}>
+          <summary className="cursor-pointer font-semibold text-slate-900">Set up the reply listener (once)</summary>
+          <ol className="mt-3 list-decimal space-y-2 pl-5 text-slate-700">
+            <li>In hPanel → Websites → this site → Node.js → Environment variables, add:
+              <ul className="mt-1 list-disc space-y-1 pl-5">
+                <li><span className="kbd">WHATSAPP_TOKEN</span> (to send; the number +971 56 508 2783 is built in)</li>
+                <li><span className="kbd">WHATSAPP_VERIFY_TOKEN</span>: any long word you make up, for example <span className="kbd">mr-listen-2027</span></li>
+                <li><span className="kbd">WHATSAPP_APP_SECRET</span>: from developers.facebook.com → your app → App settings → Basic → App secret</li>
+              </ul>Then restart the app.</li>
+            <li>In developers.facebook.com → your app → WhatsApp → Configuration → Webhook → Edit:
+              Callback URL <code className="kbd break-all">{hook}</code>, Verify token = the same word as WHATSAPP_VERIFY_TOKEN → Verify and save.</li>
+            <li>Under Webhook fields, press <b>Subscribe</b> next to <b>messages</b>.</li>
+            <li>Send <b>hi</b> from your phone to the business number. The app answers with what is waiting for you.</li>
+          </ol>
+        </details>
+      </section>
+      <section className="card space-y-4">
+        <h2 className="card-title">Status</h2>
+        <div className={`flex items-start gap-2 rounded-lg p-3 text-sm ${off ? "bg-amber-50 text-amber-900" : "bg-emerald-50 text-emerald-900"}`}>
+          {off ? <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden /> : <CheckCircle2 className="mt-0.5 size-4 shrink-0" aria-hidden />}
+          <span>{off ? <>WhatsApp is <b>off</b>: {off}.</> : <>WhatsApp is <b>on</b>.{listenerReady() ? " The reply listener is set up." : " The reply listener is not set up yet, so buttons and hi do not work."}</>}</span>
+        </div>
+        <dl className="space-y-2 text-sm">
+          <div className="flex justify-between gap-3"><dt className="text-slate-500">Access token</dt><dd>{process.env.WHATSAPP_TOKEN ? "Set (hidden)" : "Not set"}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-slate-500">Phone number ID</dt><dd>{WA_PHONE_ID()}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-slate-500">Verify token</dt><dd>{process.env.WHATSAPP_VERIFY_TOKEN ? "Set (hidden)" : "Not set"}</dd></div>
+          <div className="flex justify-between gap-3"><dt className="text-slate-500">App secret</dt><dd>{process.env.WHATSAPP_APP_SECRET ? "Set (hidden)" : "Not set"}</dd></div>
+        </dl>
+        <form action={testWhatsAppAction}><button className="btn" type="submit" disabled={!waReady()}><Send className="size-4" aria-hidden />Send test WhatsApp to me</button></form>
+        <div>
+          <h3 className="mb-2 text-sm font-semibold text-slate-900">Latest messages</h3>
+          {log.length ? (
+            <ul className="divide-y divide-slate-100 text-sm">
+              {log.map((m) => {
+                const [txt, cls] = label[m.status] || [m.status, "bg-slate-100 text-slate-600"];
+                return (
+                  <li key={m.id} className="py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium text-slate-900">{m.kind === "in" ? "From " : "To "}{m.user_name || `+${m.to_phone}`}</span>
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${cls}`}>{txt}</span>
+                    </div>
+                    <div className="truncate text-slate-600">{m.subject}</div>
+                    <div className="text-xs text-slate-400">{fmtDateTime(m.created_at)} · {m.kind}{m.error && ["failed", "waiting"].includes(m.status) ? <> · <span className={m.status === "failed" ? "text-rose-700" : "text-amber-800"}>{m.error}</span></> : null}</div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : <p className="text-sm text-slate-500">No WhatsApp messages yet.</p>}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
   if (!canPage(ctx.who, "settings")) redirect(NO_PAGE);
   const sp = await searchParams;
   const st = ctx.settings;
-  const lastRun = lastAutomationRun();
-  const users = all<any>("SELECT id, name, email FROM users WHERE active=1 ORDER BY name");
-  const rows = all<any>(
+  const lastRun = await lastAutomationRun();
+  const users = await all<any>("SELECT id, name, email FROM users WHERE active=1 ORDER BY name");
+  const rows = await all<any>(
     `SELECT r.*, u.name, u.email, s.store_name FROM mr_roles r JOIN users u ON u.id=r.user_id LEFT JOIN mr_sites s ON s.id=r.site_id WHERE r.company_id=? ORDER BY u.name`, ctx.cid,
   );
-  const siteList = sites(ctx.cid, false);
-  const zones = all<any>("SELECT z.* FROM mr_zones z JOIN mr_sites s ON s.id=z.site_id WHERE s.company_id=? ORDER BY z.name", ctx.cid);
+  const siteList = await sites(ctx.cid, false);
+  const zones = await all<any>("SELECT z.* FROM mr_zones z JOIN mr_sites s ON s.id=z.site_id WHERE s.company_id=? ORDER BY z.name", ctx.cid);
   const images: [string, string][] = [["lpo_letterhead", "Letterhead banner"], ["lpo_signature", "Signature"], ["lpo_stamp", "Stamp"]];
 
   return (
@@ -216,12 +302,12 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           {lastRun ? <> Last check: <b>{fmtDateTime(lastRun)}</b>.</> : <> It has not run yet.</>}</p>
         <form action={saveSettingsAction} className="space-y-4">
           <input type="hidden" name="auto_form" value="1" />
-          <Toggle name="auto_enabled" defaultChecked={automationOn(ctx.cid)} label="Send automatic reminders for this company" />
+          <Toggle name="auto_enabled" defaultChecked={await automationOn(ctx.cid)} label="Send automatic reminders for this company" />
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {AUTO_SETTINGS.map((a) => (
+            {await Promise.all(AUTO_SETTINGS.filter((a) => a.key !== "auto_unpaid_days").map(async (a) => (
               <div key={a.key}><label className="label" htmlFor={a.key}>{a.label}</label>
-                <input id={a.key} name={a.key} type="number" min="0" step="1" defaultValue={autoSetting(ctx.cid, a.key)} className="input max-w-32" /></div>
-            ))}
+                <input id={a.key} name={a.key} type="number" min="0" step="1" defaultValue={await autoSetting(ctx.cid, a.key)} className="input max-w-32" /></div>
+            )))}
           </div>
           <ul className="list-disc space-y-1 pl-5 text-xs text-slate-500">
             <li>Approval: the approvers get a reminder with fresh buttons; later the purchase approvers and admins get an escalation.</li>
@@ -232,6 +318,31 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <button className="btn btn-primary" type="submit">Save reminders</button>
         </form>
         <form action={runAutomationAction} className="mt-3"><button className="btn" type="submit"><Send className="size-4" aria-hidden />Run reminders now</button></form>
+      </section>
+      </> },
+        { value: "agents", label: "Agents", content: <>
+      <section className="card">
+        <h2 className="card-title">Agents</h2>
+        <p className="mb-4 text-sm text-slate-600">Six agents help the flow along. They follow the same rules as people, and each step they take is in the history under their name.
+          Nothing is sent to a supplier, approved or paid without a person.</p>
+        <form action={saveSettingsAction} className="space-y-3">
+          <input type="hidden" name="agents_form" value="1" />
+          <ol className="space-y-3">
+            {await Promise.all(AGENTS.map(async (a, i) => (
+              <li key={a.key}>
+                {a.setting
+                  ? <Toggle name={a.setting} defaultChecked={await agentOn(ctx.cid, a.key)} label={`${i + 1}. ${a.name}`} hint={<>{a.does} {a.how}</>} />
+                  : <div className="rounded-lg bg-slate-50/70 p-4 ring-1 ring-slate-900/5"><div className="text-sm font-medium text-slate-900">{i + 1}. {a.name} <span className="ml-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Always on</span></div>
+                      <div className="text-xs text-slate-500">{a.does} {a.how}</div></div>}
+                {a.key === "accounts" && (
+                  <div className="mt-2 pl-4"><label className="label" htmlFor="auto_unpaid_days">Remind Accounts of a proforma invoice still unpaid after (days, 0 = off)</label>
+                    <input id="auto_unpaid_days" name="auto_unpaid_days" type="number" min="0" step="1" defaultValue={await autoSetting(ctx.cid, "auto_unpaid_days")} className="input max-w-32" /></div>
+                )}
+              </li>
+            )))}
+          </ol>
+          <button className="btn btn-primary" type="submit">Save agents</button>
+        </form>
       </section>
       </> },
         { value: "lpo", label: "LPO print", content: <>
@@ -261,7 +372,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         </form>
       </section>
       </> },
-        ...(ctx.who.isAdmin ? [{ value: "email", label: "Email", content: <EmailTab /> }] : []),
+        ...(ctx.who.isAdmin ? [{ value: "email", label: "Email", content: <EmailTab /> }, { value: "whatsapp", label: "WhatsApp", content: <WhatsAppTab /> }] : []),
       ]} />
     </div>
   );

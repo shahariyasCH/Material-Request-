@@ -20,14 +20,16 @@ export default async function AccountsPage({ searchParams }: { searchParams: Pro
   const sp = await searchParams;
   const pay = canLogPayment(ctx.who);
   const statuses = PO_OUT.map((s) => `'${s}'`).join(",");
-  const pos = all<any>(
+  const pos = await all<any>(
     `SELECT p.*, s.name site_name, sp.name supplier_name, u.name created_by_name, pu.name paid_by_name,
        ROUND((SELECT COALESCE(SUM(qty*unit_price),0) FROM mr_po_lines WHERE po_id=p.id) * (1 + p.vat_rate/100.0), 2) grand,
        d.id doc_id, d.file doc_file, d.original_name doc_name, d.doc_ref, d.amount doc_amount, d.uploaded_at doc_at,
-       (SELECT COUNT(*) FROM mr_po_docs x WHERE x.po_id=p.id AND x.kind='proforma') n_docs
+       (SELECT COUNT(*) FROM mr_po_docs x WHERE x.po_id=p.id AND x.kind='proforma') n_docs,
+       ti.file tax_file, ti.doc_ref tax_ref, ti.amount tax_amount
      FROM mr_pos p JOIN mr_sites s ON s.id=p.site_id JOIN co_suppliers sp ON sp.id=p.supplier_id JOIN users u ON u.id=p.created_by
      LEFT JOIN users pu ON pu.id=p.paid_by
      LEFT JOIN mr_po_docs d ON d.id=(SELECT MAX(id) FROM mr_po_docs WHERE po_id=p.id AND kind='proforma')
+     LEFT JOIN mr_po_docs ti ON ti.id=(SELECT MAX(id) FROM mr_po_docs WHERE po_id=p.id AND kind='tax_invoice')
      WHERE p.company_id=? AND p.status IN (${statuses})
      ORDER BY COALESCE(d.uploaded_at, p.sent_at, p.created_at)`, ctx.cid,
   );
@@ -45,7 +47,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Pro
 
   return (
     <div className="space-y-6">
-      <PageHead title="Accounts" sub="LPOs sent to suppliers. The supplier's proforma invoice is uploaded on the LPO and lands here; pay it and log the payment, then the supplier delivers." />
+      <PageHead title="Accounts" sub="Pay the supplier's proforma, then log the payment." />
       <Flash sp={sp} />
 
       <section className="card-flush">
@@ -92,7 +94,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Pro
       <section className="card-flush">
         <div className="border-b border-slate-100 px-5 py-4">
           <h2 className="text-[15px] font-semibold text-slate-900">Sent — waiting for the supplier's proforma <span className="ml-1 font-normal text-slate-400">{waiting.length}</span></h2>
-          <p className="mt-0.5 text-[13px] text-slate-500">Purchasing uploads the proforma on the LPO when the supplier sends it; you are emailed then.</p>
+          <p className="mt-0.5 text-[13px] text-slate-500">The supplier uploads the proforma through the link in the LPO email (or purchasing uploads it on the LPO); you are emailed then.</p>
         </div>
         {waiting.length === 0 ? <p className="px-5 py-6 text-sm text-slate-500">None.</p> : (
           <div className="overflow-x-auto">
@@ -117,7 +119,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Pro
         {paid.length === 0 ? <p className="px-5 py-6 text-sm text-slate-500">No payments logged yet.</p> : (
           <div className="overflow-x-auto">
             <table className="tbl tbl-stack">
-              <thead><tr><th>LPO</th><th>Supplier</th><th className="text-right">Amount</th><th>Payment ref.</th><th>Paid</th><th>Proforma</th></tr></thead>
+              <thead><tr><th>LPO</th><th>Supplier</th><th className="text-right">Amount</th><th>Payment ref.</th><th>Paid</th><th>Proforma</th><th>Tax invoice</th></tr></thead>
               <tbody>
                 {paid.map((p) => (
                   <tr key={p.id}>
@@ -127,6 +129,9 @@ export default async function AccountsPage({ searchParams }: { searchParams: Pro
                     <td>{p.payment_ref}</td>
                     <td className="whitespace-nowrap">{fmtDateTime(p.paid_at)}<div className="text-xs text-slate-500">{p.paid_by_name}</div></td>
                     <td>{p.doc_file ? <a className="link text-sm" href={`/api/file/${p.doc_file}`} target="_blank" rel="noreferrer">View</a> : <span className="text-slate-400">—</span>}</td>
+                    <td>{p.tax_file
+                      ? <><a className="link text-sm" href={`/api/file/${p.tax_file}`} target="_blank" rel="noreferrer">{p.tax_ref ? `No. ${p.tax_ref}` : "View"}</a>{p.tax_amount != null && <div className="text-xs text-slate-500">AED {money(p.tax_amount)}</div>}</>
+                      : <span className="text-xs text-amber-700">Not received</span>}</td>
                   </tr>
                 ))}
               </tbody>

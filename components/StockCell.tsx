@@ -25,7 +25,7 @@ export default function StockCell({ value, itemId, itemName, unit, siteId, store
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <button type="button" aria-label={`Edit ${itemName} at ${storeName} (now ${qtyFmt(value)} ${unit})`}
+        <button type="button" aria-label={`${qtyFmt(value)} ${unit}: edit ${itemName} at ${storeName}`}
           className="group inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 tabular-nums max-md:min-h-10 max-md:min-w-16 max-md:bg-slate-50 max-md:px-3 max-md:ring-1 max-md:ring-slate-200 hover:bg-indigo-50 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-indigo-500">
           <Pencil className="size-3 text-slate-300 opacity-0 transition-opacity [@media(pointer:coarse)]:text-slate-400 [@media(pointer:coarse)]:opacity-100 max-md:text-slate-400 max-md:opacity-100 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden />
           {shown}

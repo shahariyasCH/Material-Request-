@@ -30,24 +30,26 @@ export function activityRange(sp: Record<string, string | undefined>, t = today(
 type Range = { from: string; to: string };
 
 /** One page of `select … ${from}` (newest first), limited to the range. `t` is the alias of the dated table. */
-function pageOf(select: string, from: string, t: string, baseArgs: (string | number)[], r: Range, pageIn: number, size = ACTIVITY_PAGE) {
+async function pageOf(select: string, from: string, t: string, baseArgs: (string | number)[], r: Range, pageIn: number, size = ACTIVITY_PAGE) {
   let w = from; const args = [...baseArgs];
   if (r.from) { w += ` AND ${t}.created_at >= ?`; args.push(r.from); }
   if (r.to) { w += ` AND ${t}.created_at <= ?`; args.push(`${r.to} 23:59:59`); }
-  const total = Number(val(`SELECT COUNT(*) ${w}`, ...args));
+  const total = Number(await val(`SELECT COUNT(*) ${w}`, ...args));
   const pages = Math.max(1, Math.ceil(total / size));
   const page = Math.min(pages, Math.max(1, Math.floor(pageIn) || 1));
-  const rows = all<any>(`SELECT ${select} ${w} ORDER BY ${t}.id DESC LIMIT ? OFFSET ?`, ...args, size, (page - 1) * size);
+  const rows = await all<any>(`SELECT ${select} ${w} ORDER BY ${t}.id DESC LIMIT ? OFFSET ?`, ...args, size, (page - 1) * size);
   return { rows, total, page, pages };
 }
 
-export function activity(cid: number, r: Range, page = 1, size = ACTIVITY_PAGE) {
-  return pageOf("h.*, u.name user_name", "FROM mr_history h LEFT JOIN users u ON u.id=h.user_id WHERE h.company_id=?", "h", [cid], r, page, size);
+export async function activity(cid: number, r: Range, page = 1, size = ACTIVITY_PAGE) {
+  return await pageOf("h.*, COALESCE(u.name, h.agent) user_name", "FROM mr_history h LEFT JOIN users u ON u.id=h.user_id WHERE h.company_id=?", "h", [cid], r, page, size);
 }
 
 /** Stock ledger movements of materials, or of tools & equipment. */
-export function movements(cid: number, tools: boolean, r: Range, page = 1, size = ACTIVITY_PAGE) {
-  return pageOf("l.*, i.name item_name, i.unit, s.store_name, u.name user_name",
+/** siteIds: only these stores (a store keeper tied to stores); leave out for every store. */
+export async function movements(cid: number, tools: boolean, r: Range, page = 1, size = ACTIVITY_PAGE, siteIds?: number[]) {
+  const only = siteIds ? ` AND l.site_id IN (${siteIds.map(() => "?").join(",") || "0"})` : "";
+  return await pageOf("l.*, i.name item_name, i.unit, s.store_name, u.name user_name",
     `FROM mr_stock_ledger l JOIN mr_items i ON i.id=l.item_id JOIN mr_sites s ON s.id=l.site_id LEFT JOIN users u ON u.id=l.user_id
-     WHERE l.company_id=? AND i.is_tool=?`, "l", [cid, tools ? 1 : 0], r, page, size);
+     WHERE l.company_id=? AND i.is_tool=?${only}`, "l", [cid, tools ? 1 : 0, ...(siteIds ?? [])], r, page, size);
 }

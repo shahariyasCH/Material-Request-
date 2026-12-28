@@ -9,6 +9,7 @@ import { PO_STATUS, REQUEST_STATUS, money, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
 import { Empty, Flash, PageHead, Tile } from "@/components/ui";
 import PdfButton from "@/components/PdfButton";
+import { Hero, MonthColumns, RankBars } from "@/components/ReportCharts";
 import { PeriodFilter, Pager, rangeParams, rangeText } from "@/components/PeriodFilter";
 import { Download, Mail } from "lucide-react";
 
@@ -24,44 +25,21 @@ function Section({ title, sub, pdf, children }: { title: string; sub?: React.Rea
   );
 }
 
-/** Ranked list (the whole row opens its records): label, a thin single-hue bar for magnitude, and the value as text (values never rely on the bar). */
-function BarList({ rows, fmt = String, label = (k: string) => k }: { rows: { k: string; id?: number; v: number; note?: string; href?: string }[]; fmt?: (n: number) => string; label?: (k: string) => string }) {
-  const max = Math.max(...rows.map((r) => r.v), 1);
-  return (
-    <ul className="space-y-3">
-      {rows.map((r) => {
-        const body = <>
-          <div className="mb-1 flex items-baseline justify-between gap-3 text-sm">
-            <span className={`min-w-0 truncate text-slate-700 ${r.href ? "group-hover:text-indigo-700 group-hover:underline" : ""}`}>{label(r.k)}{r.note && <span className="ml-1.5 text-xs text-slate-400">{r.note}</span>}</span>
-            <span className="font-medium tabular-nums text-slate-900">{fmt(r.v)}</span>
-          </div>
-          <div className="h-1.5 rounded-full bg-slate-100"><div className="h-1.5 rounded-full bg-indigo-500" style={{ width: `${Math.max(2, (r.v / max) * 100)}%` }} /></div>
-        </>;
-        return (
-          <li key={r.id ?? r.k} title={`${label(r.k)}: ${fmt(r.v)}`}>
-            {r.href ? <Link href={r.href} className="group -mx-2 -my-1 block rounded-lg px-2 py-1.5 transition-colors hover:bg-indigo-50">{body}</Link> : body}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
 export default async function ReportsPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
   if (!canPage(ctx.who, "reports")) redirect(NO_PAGE);
   const sp = await searchParams;
   const d = defaultFilter();
   const f = { from: sp.from || d.from, to: sp.to || d.to, site: Number(sp.site) || undefined, status: sp.status || undefined };
-  const t = tiles(ctx.cid);
-  const reqs = filteredRequests(ctx.cid, f);
-  const sp_ = spend(ctx.cid, f);
-  const hist = supplierHistory(ctx.cid, f);
+  const t = await tiles(ctx.cid);
+  const reqs = await filteredRequests(ctx.cid, f);
+  const sp_ = await spend(ctx.cid, f);
+  const hist = await supplierHistory(ctx.cid, f);
   const qs = new URLSearchParams(Object.entries({ from: f.from, to: f.to, site: sp.site || "", status: sp.status || "" }).filter(([, v]) => v)).toString();
   // Latest activity has its own period, separate from the report filter above; each keeps the other's choice.
   const pdf = (section: string) => `/api/pdf/report/${section}?${qs}`;
   const range = activityRange(sp);
-  const act = activity(ctx.cid, range, Number(sp.apage));
+  const act = await activity(ctx.cid, range, Number(sp.apage));
   const reportKeep = Object.entries({ from: sp.from, to: sp.to, site: sp.site, status: sp.status }).filter((e): e is [string, string] => !!e[1]);
   const actKeep = rangeParams(range);
   // Each bar opens the list of exactly the records it counts (same dates, project and status).
@@ -76,6 +54,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     return { from: f.from > `${m}-01` ? f.from : `${m}-01`, to: f.to < last ? f.to : last };
   };
   const totalSpend = sp_.bySupplier.reduce((s, r) => s + r.amount, 0);
+  const projects = new Set(reqs.map((r) => r.site_id)).size;
 
   return (
     <div className="space-y-6">
@@ -93,23 +72,23 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         <Tile label="Tools overdue" value={t.overdue.length} warn={t.overdue.length > 0} />
         <Tile label="Stock running low" value={t.low.length} href="/stock" warn={t.low.length > 0} />
       </div>
-      <form method="get" className="card grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <form method="get" className="card grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
         {actKeep.map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
         <div><label className="label" htmlFor="from">From</label><input id="from" name="from" type="date" defaultValue={f.from} className="input" /></div>
         <div><label className="label" htmlFor="to">To</label><input id="to" name="to" type="date" defaultValue={f.to} className="input" /></div>
         <div><label className="label" htmlFor="site">Project</label>
-          <select id="site" name="site" defaultValue={sp.site || ""} className="input"><option value="">All</option>{sites(ctx.cid, false).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+          <select id="site" name="site" defaultValue={sp.site || ""} className="input"><option value="">All</option>{(await sites(ctx.cid, false)).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
         <div><label className="label" htmlFor="status">Status</label>
           <select id="status" name="status" defaultValue={sp.status || ""} className="input"><option value="">Any</option>{Object.entries(REQUEST_STATUS).filter(([k]) => k !== "draft").map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
-        <div className="flex items-end gap-2"><button className="btn btn-primary" type="submit">Apply</button><Link href="/reports" className="btn">Last 90 days</Link></div>
+        <div className="col-span-2 flex flex-wrap items-end gap-2 sm:col-span-2 xl:col-span-1"><button className="btn btn-primary" type="submit">Apply</button><Link href="/reports" className="btn">Last 90 days</Link></div>
       </form>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Section pdf={pdf("status")} title="Requests by status" sub={`${reqs.length} in range`}>
-          {!reqs.length ? <Empty>No requests in this range.</Empty> : <BarList rows={countBy(reqs, (r) => r.status).map(([k, v]) => ({ k, v, href: drill("/requests", { status: k }) }))} label={(k) => REQUEST_STATUS[k] || k} />}
+        <Section pdf={pdf("status")} title="Requests by status">
+          {!reqs.length ? <Empty>No requests in this range.</Empty> : <><Hero value={String(reqs.length)} label={reqs.length === 1 ? "request in range" : "requests in range"} /><RankBars rows={countBy(reqs, (r) => r.status).map(([k, v]) => ({ k, v, href: drill("/requests", { status: k }) }))} label={(k) => REQUEST_STATUS[k] || k} /></>}
         </Section>
         <Section pdf={pdf("project")} title="Requests by project">
-          {!reqs.length ? <Empty>No requests in this range.</Empty> : <BarList rows={countBy(reqs, (r) => String(r.site_id)).map(([k, v]) => ({ k: siteName.get(k)!, id: Number(k), v, href: drill("/requests", { site: k, status: f.status }) }))} />}
+          {!reqs.length ? <Empty>No requests in this range.</Empty> : <><Hero value={String(projects)} label={projects === 1 ? "project" : "projects"} /><RankBars rows={countBy(reqs, (r) => String(r.site_id)).map(([k, v]) => ({ k: siteName.get(k)!, id: Number(k), v, href: drill("/requests", { site: k, status: f.status }) }))} /></>}
         </Section>
       </div>
 
@@ -129,14 +108,14 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <Section pdf={pdf("suppliers")} title="Spend by supplier" sub={`AED ${money(totalSpend)}`}>
-          {!sp_.bySupplier.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.bySupplier.map((r) => ({ k: r.k, id: r.id, v: r.amount, note: `${r.pos} PO(s)`, href: poHref({ supplier: r.id }) }))} fmt={money} />}
+        <Section pdf={pdf("suppliers")} title="Spend by supplier">
+          {!sp_.bySupplier.length ? <Empty>No spend.</Empty> : <><Hero value={`AED ${money(totalSpend)}`} label={`${sp_.bySupplier.length} supplier${sp_.bySupplier.length === 1 ? "" : "s"}`} /><RankBars rows={sp_.bySupplier.map((r) => ({ k: r.k, id: r.id, v: r.amount, note: `${r.pos} PO(s)`, href: poHref({ supplier: r.id }) }))} fmt={money} /></>}
         </Section>
         <Section pdf={pdf("projects")} title="Spend by project">
-          {!sp_.byProject.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.byProject.map((r) => ({ k: r.k, id: r.id, v: r.amount, href: poHref({ site: r.id }) }))} fmt={money} />}
+          {!sp_.byProject.length ? <Empty>No spend.</Empty> : <><Hero value={`AED ${money(totalSpend)}`} label={`${sp_.byProject.length} project${sp_.byProject.length === 1 ? "" : "s"}`} /><RankBars rows={sp_.byProject.map((r) => ({ k: r.k, id: r.id, v: r.amount, href: poHref({ site: r.id }) }))} fmt={money} /></>}
         </Section>
         <Section pdf={pdf("months")} title="Spend by month">
-          {!sp_.byMonth.length ? <Empty>No spend.</Empty> : <BarList rows={sp_.byMonth.map((r) => ({ k: r.k, v: r.amount, href: poHref(monthDates(r.k)) }))} fmt={money} />}
+          {!sp_.byMonth.length ? <Empty>No spend.</Empty> : <><Hero value={`AED ${money(totalSpend)}`} label="in these dates" /><MonthColumns rows={sp_.byMonth.map((r) => ({ k: r.k, v: r.amount, href: poHref(monthDates(r.k)) }))} fmt={money} from={f.from} to={f.to} /></>}
         </Section>
       </div>
       <p className="text-xs text-slate-500">Spend counts POs from purchase approval onwards (not waiting, rejected or cancelled), including VAT.</p>

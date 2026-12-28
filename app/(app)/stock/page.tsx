@@ -1,13 +1,13 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRightLeft, Trash2 } from "lucide-react";
+import { ArrowRightLeft, Mic, Trash2 } from "lucide-react";
 import { createItemAction, deleteItemAction, setItemToolAction, stockMoveAction, updateItemAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
-import { canManage, isStoreKeeper, keepsSite, seesAll, sites, canPage, NO_PAGE } from "@/lib/queries";
+import { canManage, isStoreKeeper, keepsSite, seesAll, stockSites, storeLimited, canPage, NO_PAGE } from "@/lib/queries";
 import { UNITS, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime, today } from "@/lib/time";
-import { Empty, Flash, PageHead, Tile } from "@/components/ui";
+import { AlertBar, BottomAction, Empty, Flash, PageHead, Segments, Tile } from "@/components/ui";
 import { StockTable, type StockRow } from "@/components/tables";
 import PdfButton from "@/components/PdfButton";
 import { PeriodFilter, Pager, rangeParams, rangeText } from "@/components/PeriodFilter";
@@ -22,21 +22,33 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
   const sp = await searchParams;
   const tools = sp.tab === "tools";
   const tab = tools ? "tools" : "";
-  const stores = sites(ctx.cid);
-  const allItems = all<any>("SELECT * FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", ctx.cid);
+  // A store keeper tied to stores sees only those stores; everyone else every store.
+  const stores = await stockSites(ctx.cid, w);
+  const limited = storeLimited(w);
+  const seen = (siteId: number) => !limited || stores.some((s) => s.id === siteId);
+  const allItems = await all<any>("SELECT * FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", ctx.cid);
   const items = allItems.filter((i) => !!i.is_tool === tools);
   const toolCount = allItems.filter((i) => i.is_tool).length;
   // Tools out on loan: issued on a tool request and not returned yet.
-  const out = all<any>(
+  const out = (await all<any>(
     `SELECT l.id, l.item_id, l.description, l.unit, l.issued_qty, l.issue_location, l.issued_at, l.expected_return,
-            r.id req_id, r.number req_number, s.store_name, u.name requester
+            r.id req_id, r.number req_number, r.site_id, s.store_name, u.name requester
      FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id JOIN mr_sites s ON s.id=r.site_id LEFT JOIN users u ON u.id=r.requested_by
      WHERE r.company_id=? AND l.status='tools_out' ORDER BY l.expected_return, l.id`, ctx.cid,
-  );
+  )).filter((o) => seen(o.site_id)).map((o) => ({ ...o, key: `r${o.id}`, href: `/requests/${o.req_id}` }));
+  // …and tools given out directly (Issue to Site → Direct issue), to a site, an employee or an outside person.
+  out.push(...(await all<any>(
+    `SELECT l.id, l.item_id, it.name description, it.unit, (l.qty - l.returned_qty - l.lost_qty) issued_qty,
+            COALESCE(b.name, i.location) issue_location, i.issued_at, i.expected_return, i.number req_number, i.site_id, s.store_name, i.id issue_id
+     FROM mr_issue_lines l JOIN mr_issues i ON i.id=l.issue_id JOIN mr_items it ON it.id=l.item_id JOIN mr_sites s ON s.id=i.site_id
+     LEFT JOIN mr_borrowers b ON b.id=i.borrower_id
+     WHERE i.company_id=? AND l.is_tool=1 AND l.qty - l.returned_qty - l.lost_qty > 1e-9`, ctx.cid,
+  )).filter((o) => seen(o.site_id)).map((o) => ({ ...o, key: `d${o.id}`, href: `/issue/direct/${o.issue_id}`, requester: null })));
+  out.sort((a, b) => String(a.expected_return || "9999").localeCompare(String(b.expected_return || "9999")));
   const now = today();
-  const expiryDays = autoSetting(ctx.cid, "auto_expiry_days") || 30;
-  const expiring = tools ? [] : expiringBatches(ctx.cid, expiryDays).filter((b) => !b.is_tool);
-  const bal = all<any>("SELECT item_id, site_id, SUM(qty) q FROM mr_stock_ledger WHERE company_id=? GROUP BY item_id, site_id", ctx.cid);
+  const expiryDays = await autoSetting(ctx.cid, "auto_expiry_days") || 30;
+  const expiring = tools ? [] : (await expiringBatches(ctx.cid, expiryDays)).filter((b) => !b.is_tool && seen(b.site_id));
+  const bal = (await all<any>("SELECT item_id, site_id, SUM(qty) q FROM mr_stock_ledger WHERE company_id=? GROUP BY item_id, site_id", ctx.cid)).filter((b) => seen(b.site_id));
   const myStores = stores.filter((s) => keepsSite(w, s.id));
   const canWork = canManage(w) || isStoreKeeper(w);
   const rows: StockRow[] = items.map((i) => {
@@ -80,7 +92,7 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
     }
   }
   const range = activityRange(sp);
-  const moves = movements(ctx.cid, tools, range, Number(sp.apage));
+  const moves = await movements(ctx.cid, tools, range, Number(sp.apage), undefined, limited ? stores.map((s) => s.id) : undefined);
   const keep: [string, string][] = tools ? [["tab", "tools"]] : [];
   const low = rows.filter((r) => r.low).length;
   const overdue = out.filter((o) => o.expected_return && o.expected_return < now);
@@ -89,30 +101,33 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
 
   return (
     <div className="space-y-6">
-      <PageHead title="Stock" sub="Click a store's number to correct it. Each change is saved as a ledger movement with a reason.">
+      <PageHead title="Stock" sub="What each store has. Tap a number to correct it.">
         <PdfButton href={`/api/pdf/stock/balances${tools ? "?tab=tools" : ""}`} name={tools ? "the tools list" : "the materials list"} label="Download stock PDF" className="btn" />
+        <Link href="/stock/chat" className="btn btn-primary max-lg:hidden"><Mic className="size-4" aria-hidden />Stock by voice</Link>
       </PageHead>
       <Flash sp={sp} />
-      <nav className="flex gap-6 border-b border-slate-200" aria-label="Stock type">
-        <Link href="/stock" className={tabCls(!tools)} aria-current={!tools ? "page" : undefined}>Materials {count(allItems.length - toolCount, !tools)}</Link>
-        <Link href="/stock?tab=tools" className={tabCls(tools)} aria-current={tools ? "page" : undefined}>Tools &amp; equipment {count(toolCount, tools)}</Link>
-      </nav>
+      <Segments label="Stock type" items={[
+        { href: "/stock", label: "Materials", active: !tools, count: allItems.length - toolCount },
+        { href: "/stock?tab=tools", label: "Tools", active: tools, count: toolCount },
+      ]} />
+      {!tools && low > 0 && <div className="lg:hidden"><AlertBar href={sp.low === "1" ? "/stock" : "/stock?low=1"}>{sp.low === "1" ? "Showing only items running low. Show all" : `${low} item${low === 1 ? " is" : "s are"} running low`}</AlertBar></div>}
+      {tools && overdue.length > 0 && <div className="lg:hidden"><AlertBar href="/stock?tab=tools#out-h">{overdue.length} tool{overdue.length === 1 ? " is" : "s are"} past the return date</AlertBar></div>}
       {tools ? (
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-4 max-lg:hidden lg:grid-cols-4">
           <Tile label="Tools & equipment" value={rows.length} />
           <Tile label="In the stores" value={qtyFmt(rows.reduce((t, r) => t + r.total, 0))} note="Pieces ready to issue" />
           <Tile label="Out on loan" value={qtyFmt(out.reduce((t, o) => t + Number(o.issued_qty), 0))} note={`${out.length} issue${out.length === 1 ? "" : "s"} not returned`} />
           <Tile label="Overdue" value={overdue.length} warn={overdue.length > 0} note="Past the return date" />
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-4 max-lg:hidden lg:grid-cols-4">
           <Tile label="Materials" value={rows.length} />
           <Tile label="Stores" value={stores.length} />
           <Tile label="Running low" value={low} warn={low > 0} note="At or below the reorder level" />
           <Tile label="Movements" value={moves.total} note={`${rangeText(range)[0].toUpperCase()}${rangeText(range).slice(1)}, listed below`} />
         </div>
       )}
-      <StockTable tools={tools} rows={rows} stores={stores.map((s) => ({ id: s.id, store_name: s.store_name }))} actions={canWork ? actions : undefined} editable={myStores.map((s) => s.id)} />
+      <StockTable key={sp.low === "1" ? "low" : "all"} tools={tools} rows={!tools && sp.low === "1" ? rows.filter((r) => r.low) : rows} stores={stores.map((s) => ({ id: s.id, store_name: s.store_name }))} actions={canWork ? actions : undefined} editable={myStores.map((s) => s.id)} />
 
       {!tools && (
         <section className="card-flush" id="expiring">
@@ -142,24 +157,24 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
       )}
 
       {tools && (
-        <section className="card-flush">
+        <section className="card-flush scroll-mt-24" id="out-h">
           <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
             <div><h2 className="text-[15px] font-semibold text-slate-900">Tools out now</h2>
             <p className="mt-0.5 text-xs text-slate-500">Issued on tool requests and not returned yet. The store logs the return on the request.</p></div>
             <PdfButton href="/api/pdf/stock/tools-out" name="the tools out list" />
           </div>
-          {!out.length ? <div className="p-5"><Empty title="No tools are out">Tools issued on a tool request show here until they come back.</Empty></div> : (
+          {!out.length ? <div className="p-5"><Empty title="No tools are out">Tools issued on a tool request, or given out directly on Issue to Site, show here until they come back.</Empty></div> : (
             <div className="overflow-x-auto">
               <table className="tbl tbl-stack">
-                <thead><tr><th>Tool</th><th className="text-right">Qty</th><th>Request</th><th>Store</th><th>Issued to</th><th>Issued</th><th>Due back</th></tr></thead>
+                <thead><tr><th>Tool</th><th className="text-right">Qty</th><th>Request / issue</th><th>Store</th><th>Issued to</th><th>Issued</th><th>Due back</th></tr></thead>
                 <tbody>
                   {out.map((o) => {
                     const late = o.expected_return && o.expected_return < now;
                     return (
-                      <tr key={o.id} className={late ? "bg-rose-50/60" : ""}>
+                      <tr key={o.key} className={late ? "bg-rose-50/60" : ""}>
                         <td className="font-medium text-slate-900">{o.description}</td>
                         <td className="num">{qtyFmt(o.issued_qty)} {o.unit}</td>
-                        <td><Link className="link" href={`/requests/${o.req_id}`}>{o.req_number}</Link>{o.requester && <div className="text-xs text-slate-500">{o.requester}</div>}</td>
+                        <td><Link className="link" href={o.href}>{o.req_number}</Link>{o.requester && <div className="text-xs text-slate-500">{o.requester}</div>}</td>
                         <td className="whitespace-nowrap">{o.store_name}</td>
                         <td>{o.issue_location}</td>
                         <td className="whitespace-nowrap text-slate-500">{fmtDate(o.issued_at)}</td>
@@ -239,6 +254,7 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
         </div>}
         {moves.pages > 1 && <div className="border-t border-slate-100 px-5 py-3"><Pager path="/stock" keep={keep} range={range} list={moves} /></div>}
       </section>
+      <BottomAction href="/stock/chat"><Mic className="size-5" aria-hidden />Stock by voice</BottomAction>
     </div>
   );
 }

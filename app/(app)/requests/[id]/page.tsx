@@ -1,52 +1,47 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
-  amendAction, cancelRequestAction, closeRequestAction, deleteRequestAction, issueGinAction, signGinAction, returnToolAction, stockCheckAction, submitRequestAction,
+  amendAction, cancelRequestAction, closeRequestAction, deleteRequestAction, signGinAction, returnToolAction, stockCheckAction, submitRequestAction,
 } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
-import { zonesFor } from "@/lib/forms";
 import {
-  canApproveRequests, canSeePos, mayApproveRequest, toolLimit, canManage, canSeeRequest, closable, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestProgress, requestRef, requestStatus, setting, balance, sites,
+  canApproveRequests, canSeePos, mayApproveRequest, toolLimit, canManage, canSeeRequest, closable, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestProgress, requestRef, requestStatus, setting,
 } from "@/lib/queries";
 import { REQUEST_TYPE, UNITS, money, qtyFmt } from "@/lib/shared";
-import { daysFromToday, fmtDate, fmtDateTime, today } from "@/lib/time";
-import { issueOrder } from "@/lib/expiry";
+import { fmtDateTime, today } from "@/lib/time";
 import { ginsForRequest } from "@/lib/gin";
 import PdfButton from "@/components/PdfButton";
-import Combo from "@/components/Combo";
-import SignaturePad from "@/components/SignaturePad";
 import { Badge, Dl, Flash, HistoryTable, PageHead, Stepper } from "@/components/ui";
-import { Printer, Pencil, Send, Trash2, XCircle, CheckCheck, FileDown } from "lucide-react";
+import { Printer, Pencil, Send, Trash2, XCircle, CheckCheck, FileDown, PackageOpen } from "lucide-react";
 import ApproveForm from "@/components/ApproveForm";
 
 export default async function RequestPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
   const { id } = await params;
   const sp = await searchParams;
-  const req = getRequest(Number(id), ctx.cid);
+  const req = await getRequest(Number(id), ctx.cid);
   if (!req || !canSeeRequest(ctx.who, req)) notFound();
   const w = ctx.who;
-  const lines = getLines(req.id);
+  const lines = await getLines(req.id);
   const status = requestStatus(req, lines);
   const mine = req.requested_by === w.id;
   const manager = canManage(w);
   const keeper = keepsSite(w, req.site_id);
-  const selfOk = setting(ctx.cid, "allow_self_approve") === "1";
-  const limit = toolLimit(ctx.cid, req, lines);
-  const canApprove = mayApproveRequest(ctx.cid, w, req, lines) && (!mine || selfOk);
-  const zones = zonesFor(req.site_id);
-  const gins = ginsForRequest(req.id);
+  const selfOk = await setting(ctx.cid, "allow_self_approve") === "1";
+  const limit = await toolLimit(ctx.cid, req, lines);
+  const canApprove = await mayApproveRequest(ctx.cid, w, req, lines) && (!mine || selfOk);
+  const gins = await ginsForRequest(req.id);
   // Deliveries (GRNs) for this request's lines, with the batch/expiry dates captured at receiving
-  const deliveries = all<any>(
+  const deliveries = await all<any>(
     `SELECT g.id, g.number, g.created_at, g.location, g.photo, g.dn_ref, p.id po_id, p.number po_number, u.name received_by_name,
        rl.line_no, pl.description, pl.unit, gl.qty_received, gl.qty_rejected, gl.reject_reason, gl.batch_date, gl.expiry_date
      FROM mr_grn_lines gl JOIN mr_grns g ON g.id=gl.grn_id JOIN mr_po_lines pl ON pl.id=gl.po_line_id JOIN mr_pos p ON p.id=g.po_id
      JOIN mr_request_lines rl ON rl.id=pl.request_line_id JOIN users u ON u.id=g.received_by
      WHERE rl.request_id=? ORDER BY g.id, rl.line_no`, req.id,
   );
-  const items = all<any>("SELECT id, name, unit, is_tool FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", ctx.cid);
-  const poLinks = all<any>(
+  const items = await all<any>("SELECT id, name, unit, is_tool FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", ctx.cid);
+  const poLinks = await all<any>(
     `SELECT DISTINCT p.id, p.number, p.status, p.paid_at, p.proforma_at, pl.request_line_id FROM mr_po_lines pl JOIN mr_pos p ON p.id=pl.po_id
      WHERE pl.request_line_id IN (SELECT id FROM mr_request_lines WHERE request_id=?) ORDER BY p.id`, req.id,
   );
@@ -76,7 +71,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
     buy: poLinks.map((p) => p.number).join(", ") || "Coordinator raises the LPO; it is emailed to the supplier and Accounts",
     pay: outPos.length ? (unpaid ? (outPos.some((p) => p.proforma_at) ? "Proforma received — Accounts to pay" : "Waiting for the supplier's proforma invoice") : "Paid by Accounts") : undefined,
     receive: "GRN at the store",
-    issue: issued && has((l) => ["approved_stock_check", "pending_approval", "to_buy", "po_raised", "partially_delivered", "delivered", "in_stock"].includes(l.status)) ? "Some lines are already issued" : "Optional — or close with the goods kept in store",
+    issue: issued && has((l) => ["approved_stock_check", "pending_approval", "to_buy", "po_raised", "partially_delivered", "delivered", "in_stock"].includes(l.status)) ? "Some lines are already issued" : "Takes the items out of stock (GIN)",
     close: req.closed_at ? fmtDateTime(req.closed_at) : status === "tools_out" ? "After the tools come back" : undefined,
   };
 
@@ -91,8 +86,8 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
         {!req.is_draft && <Link href={`/print/request/${req.id}`} target="_blank" className="btn"><Printer className="size-4" aria-hidden />Print MRF</Link>}
         {!req.is_draft && <a href={`/api/pdf/request/${req.id}`} target="_blank" className="btn"><FileDown className="size-4" aria-hidden />PDF</a>}
         {canClose && (
-          <form action={closeRequestAction} data-confirm={inStore.length ? `Issuing to site is optional. ${inStore.length} line(s) not issued stay in ${req.store_name} as stock (Kept in store). Close the request?` : "Close this request? Every line is issued, returned, rejected or cancelled."} data-confirm-title="Close request" data-confirm-ok="Close request">
-            <input type="hidden" name="id" value={req.id} /><button className="btn btn-success" type="submit"><CheckCheck className="size-4" aria-hidden />Close request</button>
+          <form action={closeRequestAction} data-confirm={inStore.length ? `${inStore.length} line(s) are NOT issued to site. Stock will NOT go down: the goods stay in ${req.store_name} (Kept in store).\nTo take them out of stock, cancel and use “Issue to site” instead.` : "Close this request? Every line is issued, returned, rejected or cancelled."} data-confirm-title={inStore.length ? "Close without issuing?" : "Close request"} data-confirm-ok={inStore.length ? "Close, keep in store" : "Close request"}>
+            <input type="hidden" name="id" value={req.id} /><button className={inStore.length ? "btn" : "btn btn-success"} type="submit"><CheckCheck className="size-4" aria-hidden />{inStore.length ? "Close, keep in store" : "Close request"}</button>
           </form>
         )}
         {canCancel && (
@@ -132,6 +127,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
                     {l.item_name && <div className="text-xs text-slate-500">Stock item: {l.item_name}</div>}
                     {l.has_expiry ? <div className="text-xs text-amber-700">Shelf life: {[l.shelf_life, l.storage_condition, l.expiry_risk && `risk ${l.expiry_risk}`].filter(Boolean).join(" · ") || "yes"}</div> : null}
                     {l.reject_reason && <div className="text-xs text-rose-700">Rejected: {l.reject_reason}</div>}
+                    {l.not_issued_reason && <div className="text-xs text-amber-700">Not issued: {l.not_issued_reason}</div>}
                   </td>
                   <td className="whitespace-nowrap">
                     <div>{qtyFmt(l.approved_qty ?? l.qty)} {l.unit}</div>
@@ -160,7 +156,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
           <p className="mb-4 text-sm text-slate-600">The store checked stock: these items are not (enough) in stock. Approving them is the only approval: the coordinator then raises the LPO, which is emailed to the supplier straight away.</p>
           {limit.needs && <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-amber-600/20">Tool/equipment worth AED {money(limit.value)}, at or above the AED {money(limit.threshold)} limit: only the purchase approver can approve it.</p>}
           {canApprove ? <ApproveForm requestId={req.id} lines={lines} />
-            : <p className="text-sm text-slate-600">{mayApproveRequest(ctx.cid, w, req, lines) && mine ? "You raised this request, so another approver decides." : toCheck.length ? "The approver is emailed once the store has checked every line." : limit.needs ? "Waiting for the purchase approver. They were emailed." : "Waiting for the request approver. They were emailed."}</p>}
+            : <p className="text-sm text-slate-600">{await mayApproveRequest(ctx.cid, w, req, lines) && mine ? "You raised this request, so another approver decides." : toCheck.length ? "The approver is emailed once the store has checked every line." : limit.needs ? "Waiting for the purchase approver. They were emailed." : "Waiting for the request approver. They were emailed."}</p>}
         </section>
       )}
 
@@ -169,8 +165,8 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
           <h2 className="card-title mb-4">Stock check — {req.store_name}</h2>
           {!keeper ? <p className="text-sm text-slate-600">Submitted. The store keeper of {req.store_name} is next: they check stock. What is in stock needs no approval.</p> : (
             <div className="space-y-3">
-              {toCheck.map((l) => {
-                const free = l.item_id ? freeStock(l.item_id, req.site_id, l.id) : null;
+              {await Promise.all(toCheck.map(async (l) => {
+                const free = l.item_id ? await freeStock(l.item_id, req.site_id, l.id) : null;
                 return (
                   <form key={l.id} action={stockCheckAction} className="grid grid-cols-1 gap-3 rounded-lg bg-slate-50/70 p-4 ring-1 ring-slate-900/5 lg:grid-cols-12">
                     <input type="hidden" name="request_id" value={req.id} /><input type="hidden" name="line_id" value={l.id} />
@@ -183,7 +179,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
                       <label className="label" htmlFor={`item${l.id}`}>Stock item</label>
                       <select id={`item${l.id}`} name="item_id" defaultValue={l.item_id || ""} className="input">
                         <option value="">— not linked —</option>
-                        {items.filter((i) => !!i.is_tool === !!l.is_tool || i.id === l.item_id).map((i) => <option key={i.id} value={i.id}>{i.name} ({i.unit}) · free {qtyFmt(freeStock(i.id, req.site_id, l.id))}</option>)}
+                        {await Promise.all(items.filter((i) => !!i.is_tool === !!l.is_tool || i.id === l.item_id).map(async (i) => <option key={i.id} value={i.id}>{i.name} ({i.unit}) · free {qtyFmt(await freeStock(i.id, req.site_id, l.id))}</option>))}
                       </select>
                     </div>
                     <div className="lg:col-span-3">
@@ -199,7 +195,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
                     <div className="flex items-end lg:col-span-1"><button className="btn btn-primary w-full" type="submit">Save</button></div>
                   </form>
                 );
-              })}
+              }))}
               <p className="text-xs text-slate-500">Auto: enough free stock → In Stock, ready to issue (no approval); none → goes to the approver, to buy; part → the line keeps what the store has and a new line is added for the rest, which goes to the approver. The approver is emailed once every line is checked.</p>
             </div>
           )}
@@ -207,68 +203,12 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
       )}
 
       {toIssue.length > 0 && keeper && (
-        <section className="card">
-          <h2 className="card-title">Issue to site <span className="font-normal text-slate-400">(optional)</span></h2>
-          <p className="mb-4 text-sm text-slate-600">Tick what goes out now. The ticked lines go out together on one Goods Issue Note (GIN), and the store ledger is updated straight away. Not needed every time: you can also close the request and keep the goods in the store.</p>
-          <form action={issueGinAction} className="space-y-4">
-            <input type="hidden" name="request_id" value={req.id} />
-            <div className="space-y-3">
-              {toIssue.map((l) => {
-                const qty = l.status === "in_stock" ? l.stock_qty : l.received_qty;
-                const bal = l.item_id ? balance(l.item_id, req.site_id) : 0;
-                const batches = l.item_id ? issueOrder(ctx.cid, l.item_id, req.site_id) : [];
-                return (
-                  <div key={l.id} className="grid grid-cols-1 gap-3 rounded-lg bg-slate-50/70 p-4 ring-1 ring-slate-900/5 lg:grid-cols-12">
-                    <label className="flex gap-3 lg:col-span-4">
-                      <input type="checkbox" name="line_ids" value={l.id} defaultChecked className="mt-1 size-4" aria-label={`Issue line ${l.line_no}: ${l.description}`} />
-                      <span>
-                        <span className="block font-medium">Line {l.line_no}: {l.description}</span>
-                        <span className="block text-sm text-slate-600">Issue <b>{qtyFmt(qty)} {l.unit}</b> of {qtyFmt(l.qty)} requested · {req.store_name} holds {qtyFmt(bal)}</span>
-                        {batches.length > 0 && (
-                          <span className="mt-2 block rounded-md bg-amber-50 px-2.5 py-1.5 text-xs text-amber-900 ring-1 ring-amber-200">
-                            <b>Use oldest first:</b>
-                            <ol className="mt-0.5 list-decimal pl-4">
-                              {batches.map((b) => (
-                                <li key={b.grn_line_id}>{qtyFmt(b.qty_left)} {b.unit} expiring <b className={b.expiry_date! < today() ? "text-red-700" : ""}>{fmtDate(b.expiry_date)}</b>{b.expiry_date! < today() ? " (expired — do not issue)" : ""} · {b.grn_number}</li>
-                              ))}
-                            </ol>
-                          </span>
-                        )}
-                      </span>
-                    </label>
-                    <div className={l.is_tool ? "lg:col-span-3" : "lg:col-span-4"}>
-                      <label className="label" htmlFor={`spec${l.id}`}>Specification / brand</label>
-                      <input id={`spec${l.id}`} name={`spec_${l.id}`} className="input" placeholder="e.g. OPC 42.5N, National Cement" />
-                    </div>
-                    <div className={l.is_tool ? "lg:col-span-3" : "lg:col-span-4"}>
-                      <label className="label" htmlFor={`rem${l.id}`}>Remarks</label>
-                      <input id={`rem${l.id}`} name={`rem_${l.id}`} className="input" />
-                    </div>
-                    {!!l.is_tool && (
-                      <div className="lg:col-span-2">
-                        <label className="label" htmlFor={`ret${l.id}`}>Expected return *</label>
-                        <input id={`ret${l.id}`} name={`ret_${l.id}`} type="date" min={today()} defaultValue={daysFromToday(7)} className="input" />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div><label className="label" htmlFor="gin_location">Exact unit, area or location it goes to *</label><Combo id="gin_location" name="location" options={zones} required /></div>
-              <div><label className="label" htmlFor="gin_dept">Department / trade</label><input id="gin_dept" name="department" className="input" placeholder="e.g. Civil, MEP, Finishing" /></div>
-              <div><label className="label" htmlFor="gin_cost">Cost code</label><input id="gin_cost" name="cost_code" className="input" defaultValue={req.project_ref || ""} /></div>
-              <div><label className="label" htmlFor="gin_recv">Received by (requester / site rep)</label><input id="gin_recv" name="received_by" className="input" defaultValue={req.requester_name} /></div>
-              <div><label className="label" htmlFor="gin_src">Issue from store</label>
-                <select id="gin_src" name="source_site_id" className="input" defaultValue={req.site_id}>
-                  {sites(ctx.cid).map((st) => <option key={st.id} value={st.id}>{st.id === req.site_id ? `${st.store_name} (this site)` : `${st.store_name} — transfer`}</option>)}
-                </select></div>
-              <div><label className="label" htmlFor="gin_tn">Transfer note no. (if from another store)</label><input id="gin_tn" name="transfer_note" className="input" /></div>
-              <div className="sm:col-span-3"><label className="label" htmlFor="gin_notes">Notes / remarks</label><input id="gin_notes" name="notes" className="input" /></div>
-              <div className="sm:col-span-2"><SignaturePad name="signature" label="Received by — signature" /></div>
-            </div>
-            <div className="flex justify-end"><button className="btn btn-primary" type="submit">Issue and create GIN</button></div>
-          </form>
+        <section className="card flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="card-title">Issue to site <span className="font-normal text-slate-500">– takes the items out of stock</span></h2>
+            <p className="text-sm text-slate-600">{toIssue.length} line(s) ready to go to site ({toIssue.map((l) => `${l.description}${l.status === "in_stock" ? " – in stock" : " – delivered"}`).join(", ")}). Stock goes down only when they are issued here. Closing the request without issuing keeps them in the store.</p>
+          </div>
+          <Link href={`/issue/${req.id}`} className="btn btn-primary"><PackageOpen className="size-4" aria-hidden />Issue to site</Link>
         </section>
       )}
 
@@ -369,7 +309,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
 
       <section className="card">
         <h2 className="card-title mb-4">Activity</h2>
-        <HistoryTable rows={history("request", req.id)} />
+        <HistoryTable rows={await history("request", req.id)} />
       </section>
       </div>
       <aside className="space-y-6">

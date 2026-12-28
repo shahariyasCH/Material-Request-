@@ -8,17 +8,17 @@ const RULE = "#b4c6e7";
 const FONT = "Arial,Helvetica,sans-serif";
 const dmy = (s?: string | null) => (s ? s.slice(0, 10).split("-").reverse().join("/") : "");
 
-export function getGrn(id: number, cid: number) {
-  return one<any>(
+export async function getGrn(id: number, cid: number) {
+  return await one<any>(
     `SELECT g.*, p.number po_number, sp.name supplier_name, s.name site_name, s.store_name, u.name received_by_name, c.name company
      FROM mr_grns g JOIN mr_pos p ON p.id=g.po_id JOIN co_suppliers sp ON sp.id=p.supplier_id JOIN mr_sites s ON s.id=g.site_id
      JOIN users u ON u.id=g.received_by JOIN companies c ON c.id=g.company_id WHERE g.id=? AND g.company_id=?`, id, cid);
 }
 
-export function grnHtml(id: number, cid: number): string {
-  const g = getGrn(id, cid);
+export async function grnHtml(id: number, cid: number): Promise<string> {
+  const g = await getGrn(id, cid);
   if (!g) return "";
-  const lines = all<any>(
+  const lines = await all<any>(
     `SELECT gl.*, pl.description, pl.unit, pl.qty ordered, r.number req_number FROM mr_grn_lines gl JOIN mr_po_lines pl ON pl.id=gl.po_line_id
      LEFT JOIN mr_request_lines l ON l.id=pl.request_line_id LEFT JOIN mr_requests r ON r.id=l.request_id WHERE gl.grn_id=? ORDER BY gl.id`, id);
   const cell = `padding:7px 8px;border-bottom:1px solid ${RULE}`;

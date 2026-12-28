@@ -1,5 +1,10 @@
 // Pure constants and helpers, safe to import anywhere (server, client, emails).
 
+/** The name of the app's AI agent: it checks stock, closes finished requests, helps Accounts and answers questions. */
+export const AGENT_NAME = "Madhralwadhi";
+/** The agent doing one job, as shown in histories and emails: "Madhralwadhi (stock check)". */
+export const agentAs = (job: string) => `${AGENT_NAME} (${job})`;
+
 export const UNITS = ["pcs", "bag", "roll", "ton", "kg", "m", "m²", "m³", "ltr", "set", "box", "pail", "drum", "sheet", "length", "pair", "lot"];
 
 // The flow: submitted → stock check → (in stock: ready to issue) or (low stock: ONE approval to buy) → LPO emailed to the
@@ -11,7 +16,7 @@ export const LINE_STATUS: Record<string, string> = {
   pending_approval: "Low stock – waiting approval to buy",
   rejected: "Rejected",
   in_stock: "In Stock – ready to issue",
-  to_buy: "Approved – raise LPO",
+  to_buy: "Ready to buy",
   po_raised: "LPO raised",
   partially_delivered: "Partially Delivered",
   delivered: "Delivered – in store",
@@ -56,23 +61,28 @@ export const ROLES: Record<string, string> = {
 
 /** Pages a user can be given on the Users page. "My Requests" is always there; Users is for Owner/Admin only. */
 export const PAGES: Record<string, string> = {
+  new_request: "Raise requests",
   approvals: "Approval Queue",
   pos: "Purchase Orders",
   accounts: "Accounts",
   receiving: "Receiving",
+  issue: "Issue to Site",
   suppliers: "Suppliers",
   stock: "Stock",
   reports: "History & Reports",
   settings: "Settings",
   outbox: "Outbox",
+  // Ask AI and the agents dashboard: reads every request, LPO, stock and supplier record of the company (and their PDFs).
+  ai: AGENT_NAME,
 };
 /** Pages a role needs to do its work: ticked automatically when the role is given (Owner/Admin can untick). */
 export const ROLE_PAGES: Record<string, string[]> = {
   request_approver: ["approvals", "pos", "suppliers", "stock", "reports"],
   purchase_approver: ["approvals", "pos", "suppliers"],
-  coordinator: ["pos", "receiving", "suppliers", "stock", "reports"],
-  store_keeper: ["pos", "receiving", "stock"],
-  accounts: ["accounts", "pos"],
+  coordinator: ["pos", "receiving", "issue", "suppliers", "stock", "reports"],
+  // Strict: a store keeper gets only the store work, Accounts only the payments. Owner/Admin sees everything.
+  store_keeper: ["receiving", "issue", "stock"],
+  accounts: ["accounts"],
   settings: ["settings", "outbox", "suppliers"],
   reports: ["reports", "pos", "suppliers"],
 };

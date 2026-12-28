@@ -11,12 +11,12 @@ import EmailShell from "@/components/EmailShell";
 export default async function EmailPoPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const sp = await searchParams;
   if (sp.done) return <EmailShell title={sp.err ? "Not done" : "Done"}><Flash sp={sp} /></EmailShell>;
-  const c = checkLink(sp.t || "", "po");
+  const c = await checkLink(sp.t || "", "po");
   if (!c.ok) return <EmailShell title="This link cannot be used"><p className="text-sm text-slate-700">{c.reason}</p></EmailShell>;
-  const cid = one<any>("SELECT company_id FROM mr_pos WHERE id=?", c.row.entity_id)?.company_id;
-  const po = cid ? getPo(c.row.entity_id, cid) : null;
+  const cid = (await one<any>("SELECT company_id FROM mr_pos WHERE id=?", c.row.entity_id))?.company_id;
+  const po = cid ? await getPo(c.row.entity_id, cid) : null;
   if (!po) return <EmailShell title="This link cannot be used"><p className="text-sm">This PO no longer exists.</p></EmailShell>;
-  const me = userById(c.row.user_id);
+  const me = await userById(c.row.user_id);
   const reject = sp.a === "reject";
   return (
     <EmailShell title={`${reject ? "Reject" : "Approve"} purchase ${po.number}`}>
@@ -32,7 +32,7 @@ export default async function EmailPoPage({ searchParams }: { searchParams: Prom
           </div>
         </form>
       )}
-      <div className="overflow-x-auto rounded border border-slate-200 p-3" dangerouslySetInnerHTML={{ __html: lpoHtml(po.id, cid) }} />
+      <div className="overflow-x-auto rounded border border-slate-200 p-3" dangerouslySetInnerHTML={{ __html: await lpoHtml(po.id, cid) }} />
     </EmailShell>
   );
 }

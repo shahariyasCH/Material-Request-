@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { saveRequestAction } from "@/app/actions";
 import Combo from "@/components/Combo";
+import { useKeepForm } from "@/components/FormKeeper";
 import { UNITS, qtyFmt } from "@/lib/shared";
 
 type Line = {
@@ -47,6 +48,9 @@ export default function RequestForm(props: {
       </p>
     );
   };
+  // After an error the page comes back: put back the site, type and every line that was typed.
+  const keepKey = props.id ? `request:${props.id}` : "request:new";
+  const keep = useKeepForm(keepKey, () => ({ site, type, lines }), (s) => { setSite(s.site); setType(s.type); setLines(s.lines); });
   const zones = props.zones[site] || [];
   const storeOf = (id: number) => props.sites.find((x) => x.id === id)?.store || "store";
   /** Live stock check: is what's being typed already in stock? */
@@ -72,7 +76,7 @@ export default function RequestForm(props: {
   };
 
   return (
-    <form action={saveRequestAction} className="space-y-4">
+    <form action={saveRequestAction} onSubmit={keep} data-keep="own" data-keep-key={keepKey} className="space-y-4">
       {props.id && <input type="hidden" name="id" value={props.id} />}
       <input type="hidden" name="lines_json" value={JSON.stringify(lines)} />
 
@@ -145,7 +149,7 @@ export default function RequestForm(props: {
                       </span>
                     )}
                   </div>
-                  <Combo id={`d${i}`} options={names(isTool(l))} placeholder="Type or pick from the list" value={l.description} onChange={(v) => describe(i, v)} />
+                  <Combo id={`d${i}`} options={names(isTool(l))} placeholder="Type or pick from the list" required={!!String(l.qty).trim()} value={l.description} onChange={(v) => describe(i, v)} />
                   {kindNote(l)}
                   {stockNote(l)}
                 </div>

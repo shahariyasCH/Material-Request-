@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { AlertCircle, Check, CheckCircle2, Inbox } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, ChevronRight, Inbox } from "lucide-react";
 import { LINE_STATUS, PO_STATUS, REQUEST_STATUS } from "@/lib/shared";
 import { fmtDateTime } from "@/lib/time";
 
@@ -52,15 +52,61 @@ export function PageHead({ title, sub, eyebrow, children }: { title: React.React
     <div className="mb-5 flex flex-wrap items-end justify-between gap-4 sm:mb-6">
       <div className="min-w-0">
         {eyebrow && <div className="mb-1 text-[13px] font-medium text-slate-500">{eyebrow}</div>}
-        <h1 className="text-[22px] leading-tight sm:text-2xl font-semibold tracking-tight text-slate-900">{title}</h1>
-        {sub && <div className="mt-1 text-sm text-slate-500">{sub}</div>}
+        {/* On a phone the title is shown in the top bar (components/AppShell.tsx), so here it is for screen readers only. */}
+        <h1 className="page-title font-display text-[28px] leading-tight font-semibold tracking-tight text-slate-900 sm:text-[32px]">{title}</h1>
+        {sub && <div className={`mt-1 text-sm text-slate-500 ${typeof sub === "string" ? "max-lg:hidden" : ""}`}>{sub}</div>}
       </div>
-      {children && <div className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:[&_.btn]:w-full max-sm:[&>*:last-child:nth-child(odd)]:col-span-2">{children}</div>}
+      {children && <div className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:[&>*]:min-w-[calc(50%-0.25rem)] max-sm:[&>*]:flex-1 max-sm:[&_.btn]:w-full">{children}</div>}
     </div>
   );
 }
 
 /** Stat tile: label (sentence case), value (semibold, tabular), optional note. Warn adds an icon + text cue, not colour alone. */
+/** The dark banner for what is waiting, e.g. "12 requests waiting". The whole bar opens it. */
+export function AlertBar({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <Link href={href} className="mb-4 flex min-h-14 items-center gap-3 rounded-2xl bg-indigo-700 px-4 py-3 text-white shadow-card transition hover:bg-indigo-800">
+      <AlertCircle className="size-6 shrink-0" aria-hidden />
+      <span className="flex-1 text-[15px] font-semibold">{children}</span>
+      <ChevronRight className="size-5 shrink-0 opacity-80" aria-hidden />
+    </Link>
+  );
+}
+
+/** Pill tabs: Today / Late / Next / Done style. Each is a link; the current one is filled. */
+export function Segments({ items, label }: { items: { href: string; label: string; active: boolean; count?: number }[]; label: string }) {
+  return (
+    <nav aria-label={label} className="mr-scroll mb-4 flex gap-1 overflow-x-auto rounded-2xl bg-white/70 p-1 ring-1 ring-slate-900/5">
+      {items.map((t) => (
+        <Link key={t.href} href={t.href} aria-current={t.active ? "page" : undefined}
+          className={`flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-[15px] font-medium whitespace-nowrap transition ${t.active ? "bg-sand-300 text-sand-ink shadow-xs" : "text-slate-600 hover:text-slate-900"}`}>
+          {t.label}{t.count ? <span className={`rounded-full px-1.5 text-xs font-semibold ${t.active ? "bg-white/60" : "bg-slate-100"}`}>{t.count}</span> : null}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+/** The one big action of a screen ("New request"). On a phone it sits at the bottom, in thumb reach. */
+export function BottomAction({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <div className="bottom-action no-print max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:z-20 max-lg:bg-gradient-to-t max-lg:from-[var(--page-bg)] max-lg:via-[var(--page-bg)] max-lg:to-transparent max-lg:px-4 max-lg:pt-6 max-lg:pb-[max(1rem,env(safe-area-inset-bottom))] lg:hidden">
+      <Link href={href} className="flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-sand-300 text-[17px] font-semibold text-sand-ink shadow-card transition hover:bg-sand-400">{children}</Link>
+    </div>
+  );
+}
+
+/** A friendly empty screen: an icon, one line in bold and one hint. */
+export function EmptyState({ icon: Icon = Inbox, title, children }: { icon?: React.ComponentType<{ className?: string }>; title: string; children?: React.ReactNode }) {
+  return (
+    <div className="flex flex-col items-center px-6 py-14 text-center">
+      <Icon className="mb-3 size-12 text-slate-400" aria-hidden />
+      <p className="text-lg font-semibold text-slate-800">{title}</p>
+      {children ? <p className="mt-1 text-[15px] text-slate-500">{children}</p> : null}
+    </div>
+  );
+}
+
 export function Tile({ label, value, href, warn, note }: { label: string; value: React.ReactNode; href?: string; warn?: boolean; note?: string }) {
   const inner = (
     <div className="card h-full p-4 transition-shadow max-sm:p-3.5 hover:shadow-md">

@@ -13,11 +13,11 @@ export default async function OutboxPage({ searchParams }: { searchParams: Promi
   const ctx = await requireCtx();
   if (!canPage(ctx.who, "outbox")) redirect(NO_PAGE);
   const sp = await searchParams;
-  const mails = outbox(300);
-  const open = sp.id ? one<any>("SELECT * FROM mr_mail_log WHERE id=?", Number(sp.id)) : null;
+  const mails = await outbox(300);
+  const open = sp.id ? await one<any>("SELECT * FROM mr_mail_log WHERE id=?", Number(sp.id)) : null;
   return (
     <div className="space-y-6">
-      <PageHead title="Email Outbox" sub={emailEnabled() ? "Every email the system sent, with its delivery status." : "Email is OFF (no SMTP settings), so nothing is sent. Every email is still saved here, and its one-click links work — open one to test."}>
+      <PageHead title="Email Outbox" sub={await emailEnabled() ? "Every email the system sent, with its delivery status." : "Email is OFF (no SMTP settings), so nothing is sent. Every email is still saved here, and its one-click links work — open one to test."}>
         <form action={testEmailAction}><button className="btn" type="submit"><Send className="size-4" aria-hidden />Send test email to me</button></form>
       </PageHead>
       <Flash sp={sp} />

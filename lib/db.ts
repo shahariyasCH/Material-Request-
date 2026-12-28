@@ -1,72 +1,194 @@
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import mysql from "mysql2/promise";
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { now } from "./time";
 import { ROLE_PAGES } from "./shared";
+import { SCHEMA } from "./schema";
 
+// Uploaded files (photos, proforma invoices) and backups stay on disk; all records are in MySQL.
 export const DATA_DIR = process.env.MR_DATA_DIR || path.join(process.cwd(), "data");
 export const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 
-type Row = Record<string, any>;
+export type Row = Record<string, any>;
+export type Param = string | number | bigint | boolean | null | undefined | Buffer;
 
-const g = globalThis as unknown as { __mrdb?: DatabaseSync };
-
-export function db(): DatabaseSync {
-  if (!g.__mrdb) {
-    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-    const file = process.env.MR_DB_FILE || path.join(DATA_DIR, "mr.db");
-    const d = new DatabaseSync(file);
-    d.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-    const newPages = migrate(d);
-    seed(d);
-    if (newPages) backfillPages(d);
-    g.__mrdb = d;
+/**
+ * MySQL / MariaDB connection settings, from the environment:
+ * DATABASE_URL (mysql://user:pass@host:3306/name), or DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD
+ * (what Hostinger's "set up a database for the website" writes). On Hostinger the app connects to 127.0.0.1.
+ */
+function settings(): mysql.PoolOptions {
+  const common: mysql.PoolOptions = {
+    charset: "utf8mb4_bin",
+    dateStrings: true, // dates are kept as ISO text, as before
+    decimalNumbers: true, // SUM() of whole numbers comes back as a number, not a string
+    timezone: "Z",
+    flags: ["FOUND_ROWS"], // "changes" counts the rows matched, as SQLite did, not only those whose values changed
+    connectionLimit: Number(process.env.DB_POOL || 8),
+    waitForConnections: true,
+  };
+  // "localhost" can resolve to IPv6 (::1), which the database user may not be allowed from: use 127.0.0.1.
+  const host = (h: string) => (!h || h === "localhost" ? "127.0.0.1" : h);
+  const url = process.env.DATABASE_URL;
+  if (url && /^mysql:\/\//.test(url)) {
+    const u = new URL(url);
+    return {
+      ...common,
+      host: host(u.hostname), port: Number(u.port || 3306),
+      user: decodeURIComponent(u.username), password: decodeURIComponent(u.password), database: decodeURIComponent(u.pathname.slice(1)),
+    };
   }
-  return g.__mrdb;
+  return {
+    ...common,
+    host: host(process.env.DB_HOST || ""),
+    port: Number(process.env.DB_PORT || 3306),
+    user: process.env.DB_USER || "",
+    password: process.env.DB_PASSWORD || "",
+    database: process.env.DB_NAME || "",
+  };
 }
 
-/** Close and forget the connection (tests use this to switch files). */
-export function resetDb() {
-  g.__mrdb?.close();
-  g.__mrdb = undefined;
+type State = { pool?: mysql.Pool; ready?: Promise<void> };
+const g = globalThis as unknown as { __mr?: State };
+const state = (): State => (g.__mr ??= {});
+
+/** The connection of the transaction we are inside, if any (so every query in tx() uses it). */
+type TxStore = { c: mysql.PoolConnection; after: (() => unknown)[] };
+const txConn = new AsyncLocalStorage<TxStore>();
+
+/** Runs fn on its own, outside any transaction, and logs (never throws) its error. */
+function detached(fn: () => unknown) {
+  txConn.exit(() => {
+    try {
+      const r = fn();
+      if (r && typeof (r as Promise<unknown>).catch === "function") (r as Promise<unknown>).catch((e) => console.error("[after save]", e));
+    } catch (e) { console.error("[after save]", e); }
+  });
 }
 
-// node:sqlite rows have a null prototype; copy them into plain objects so React can pass them to client components.
-export function all<T = Row>(sql: string, ...p: SQLInputValue[]): T[] {
-  return db().prepare(sql).all(...p).map((r) => ({ ...r })) as T[];
+/**
+ * Background work (sending an email, a WhatsApp message, a phone notification) after the save it belongs to:
+ * inside tx() it waits until the save is committed and the lock released, then runs on its own connections;
+ * a save that fails drops it. Outside a transaction it starts now.
+ */
+export function afterCommit(fn: () => unknown): void {
+  const st = txConn.getStore();
+  if (st) st.after.push(fn);
+  else detached(fn);
 }
-export function one<T = Row>(sql: string, ...p: SQLInputValue[]): T | undefined {
-  const r = db().prepare(sql).get(...p);
-  return r ? ({ ...r } as T) : undefined;
+
+function pool(): mysql.Pool {
+  const st = state();
+  if (!st.pool) {
+    st.pool = mysql.createPool(settings());
+    // Same rules on every connection, whatever the server's defaults: strict values, no ONLY_FULL_GROUP_BY, UTC.
+    st.pool.on("connection", (c) => {
+      // The pool hands over its callback-style connection here: errors go to the callback, not a promise.
+      (c as unknown as { query: (sql: string, cb: (err: unknown) => void) => void }).query("SET SESSION sql_mode='STRICT_TRANS_TABLES,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION', time_zone='+00:00'", () => {});
+    });
+  }
+  return st.pool;
 }
-export function run(sql: string, ...p: SQLInputValue[]) {
-  const r = db().prepare(sql).run(...p);
-  return { id: Number(r.lastInsertRowid), changes: Number(r.changes) };
+
+/** Tables, first-run import of the old SQLite file, demo data on an empty database and one-off moves: once per process. */
+export function ready(): Promise<void> {
+  const st = state();
+  if (!st.ready) {
+    st.ready = init().catch((e) => {
+      st.ready = undefined; // try again on the next request (e.g. the database was not reachable yet)
+      throw e;
+    });
+  }
+  return st.ready;
 }
-export function val<T = any>(sql: string, ...p: SQLInputValue[]): T | undefined {
-  const r = db().prepare(sql).get(...p) as Row | undefined;
+
+async function init() {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  const p = pool();
+  for (const sql of SCHEMA) await p.query(sql);
+  await p.query("INSERT IGNORE INTO app_email_settings (id) VALUES (1)");
+  await p.query("INSERT IGNORE INTO app_wa_settings (id) VALUES (1)");
+  const { importSqlite } = await import("./import-sqlite");
+  await importSqlite(p);
+  const fresh = await seed(p);
+  await addColumns(p);
+  await migrateFlow(p);
+  await migrateIssuePage(p);
+  await migrateStrictPages(p);
+  await migrateRaisePage(p);
+  if (fresh) await backfillPages(p);
+}
+
+/** Close every connection and forget the setup (tests use this to switch databases; the cron job on shutdown). */
+export async function closeDb() {
+  const st = state();
+  const p = st.pool;
+  g.__mr = {};
+  if (p) await p.end().catch(() => {});
+}
+
+const conn = (): mysql.Pool | mysql.PoolConnection => txConn.getStore()?.c ?? pool();
+
+async function query(sql: string, p: Param[]): Promise<any> {
+  await ready();
+  // undefined, NaN and Infinity are NULL (SQLite did the same; the driver would write NaN as a column name).
+  const [r] = await conn().query(sql, p.map((v) => (v === undefined || (typeof v === "number" && !Number.isFinite(v)) ? null : v)));
+  return r;
+}
+
+export async function all<T = Row>(sql: string, ...p: Param[]): Promise<T[]> {
+  return (await query(sql, p)) as T[];
+}
+export async function one<T = Row>(sql: string, ...p: Param[]): Promise<T | undefined> {
+  const rows = (await query(sql, p)) as T[];
+  return rows[0];
+}
+export async function run(sql: string, ...p: Param[]): Promise<{ id: number; changes: number }> {
+  const r = (await query(sql, p)) as mysql.ResultSetHeader;
+  return { id: Number(r.insertId), changes: Number(r.affectedRows) };
+}
+export async function val<T = any>(sql: string, ...p: Param[]): Promise<T | undefined> {
+  const r = await one<Row>(sql, ...p);
   return r ? (Object.values(r)[0] as T) : undefined;
 }
 
-let txDepth = 0;
-/** Run fn in a transaction (nested calls join the outer one). */
-export function tx<T>(fn: () => T): T {
-  const d = db();
-  if (txDepth > 0) return fn();
-  d.exec("BEGIN IMMEDIATE");
-  txDepth++;
+/** True while inside tx(). */
+export const inTx = () => !!txConn.getStore();
+
+/**
+ * Run fn in a transaction (nested calls join the outer one). Writers take turns, app-wide, as with SQLite's write lock:
+ * a stock check, issue or delivery reads the balance and writes it in one go, and nobody can slip in between.
+ */
+export async function tx<T>(fn: () => Promise<T>): Promise<T> {
+  if (txConn.getStore()) return fn();
+  await ready();
+  const c = await pool().getConnection();
+  const store: TxStore = { c, after: [] };
+  let locked = false, committed = false;
   try {
-    const r = fn();
-    txDepth--;
-    d.exec("COMMIT");
-    return r;
-  } catch (e) {
-    txDepth--;
-    d.exec("ROLLBACK");
-    throw e;
+    const [[got]] = (await c.query("SELECT GET_LOCK(?, 30) ok", [lockName()])) as any;
+    if (Number(got?.ok) !== 1) throw new Error("The database is busy. Try again in a moment.");
+    locked = true;
+    await c.beginTransaction();
+    try {
+      const r = await txConn.run(store, fn);
+      await c.commit();
+      committed = true;
+      return r;
+    } catch (e) {
+      await c.rollback().catch(() => {});
+      throw e;
+    }
+  } finally {
+    if (locked) await c.query("SELECT RELEASE_LOCK(?)", [lockName()]).catch(() => {});
+    c.release();
+    if (committed) for (const f of store.after) detached(f);
   }
 }
+/** One lock per database, so two apps (or test runs) on the same server do not wait for each other. */
+const lockName = () => `mr_tx:${process.env.DB_NAME || process.env.DATABASE_URL?.split("/").pop() || "mr"}`.slice(0, 64);
 
 export function hashPassword(pw: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
@@ -81,199 +203,8 @@ export function checkPassword(pw: string, stored: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-// Safe to run again: every statement is IF NOT EXISTS.
-const PO_LINES_SQL = `CREATE TABLE IF NOT EXISTS mr_po_lines (
-  id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES mr_pos(id) ON DELETE CASCADE,
-  request_line_id INTEGER REFERENCES mr_request_lines(id), item_id INTEGER REFERENCES mr_items(id), has_expiry INTEGER NOT NULL DEFAULT 0,
-  description TEXT NOT NULL, unit TEXT NOT NULL,
-  qty REAL NOT NULL, unit_price REAL NOT NULL, received_qty REAL NOT NULL DEFAULT 0
-);`;
-
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, has_construction INTEGER NOT NULL DEFAULT 1,
-  active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sessions (
-  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at TEXT NOT NULL, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS companies (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, is_construction INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1
-);
-CREATE TABLE IF NOT EXISTS co_suppliers (
-  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id), name TEXT NOT NULL,
-  phone TEXT, email TEXT, address TEXT, trn TEXT, contact_person TEXT, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS mr_sites (
-  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id), code TEXT NOT NULL, name TEXT NOT NULL,
-  kind TEXT NOT NULL DEFAULT 'project', store_name TEXT NOT NULL, project_ref TEXT, active INTEGER NOT NULL DEFAULT 1
-);
-CREATE TABLE IF NOT EXISTS mr_zones (
-  id INTEGER PRIMARY KEY, site_id INTEGER NOT NULL REFERENCES mr_sites(id) ON DELETE CASCADE, name TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS mr_roles (
-  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id), user_id INTEGER NOT NULL REFERENCES users(id),
-  role TEXT NOT NULL, site_id INTEGER REFERENCES mr_sites(id), created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS mr_settings (
-  company_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT, PRIMARY KEY (company_id, key)
-);
-CREATE TABLE IF NOT EXISTS mr_sequences (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS mr_items (
-  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id), name TEXT NOT NULL, unit TEXT NOT NULL,
-  category TEXT, reorder_level REAL NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS mr_requests (
-  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id), number TEXT UNIQUE,
-  site_id INTEGER NOT NULL REFERENCES mr_sites(id), type TEXT NOT NULL DEFAULT 'material',
-  required_by TEXT NOT NULL, delivery_location TEXT, notes TEXT, requester_role TEXT,
-  vehicle_type TEXT, offloading_method TEXT, offloading_crew TEXT, access_checked TEXT, storage_location TEXT,
-  is_draft INTEGER NOT NULL DEFAULT 1, requested_by INTEGER NOT NULL REFERENCES users(id),
-  created_at TEXT NOT NULL, submitted_at TEXT, cancelled_at TEXT, cancel_reason TEXT,
-  closed_at TEXT, closed_by INTEGER
-);
-CREATE TABLE IF NOT EXISTS mr_request_lines (
-  id INTEGER PRIMARY KEY, request_id INTEGER NOT NULL REFERENCES mr_requests(id) ON DELETE CASCADE,
-  line_no INTEGER NOT NULL, description TEXT NOT NULL, unit TEXT NOT NULL, qty REAL NOT NULL, est_price REAL NOT NULL,
-  location_of_use TEXT, purpose TEXT, has_expiry INTEGER NOT NULL DEFAULT 0, shelf_life TEXT, storage_condition TEXT, expiry_risk TEXT,
-  item_id INTEGER REFERENCES mr_items(id), status TEXT NOT NULL DEFAULT 'draft',
-  approved_qty REAL, approved_by INTEGER, approved_at TEXT, reject_reason TEXT,
-  stock_qty REAL, stock_checked_by INTEGER, stock_checked_at TEXT, parent_line_id INTEGER,
-  received_qty REAL NOT NULL DEFAULT 0, issued_qty REAL, issue_location TEXT, issued_at TEXT, issued_by INTEGER,
-  expected_return TEXT, returned_at TEXT, return_condition TEXT, return_late INTEGER, overdue_alert_sent TEXT
-);
-CREATE TABLE IF NOT EXISTS mr_pos (
-  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id), number TEXT NOT NULL UNIQUE,
-  site_id INTEGER NOT NULL REFERENCES mr_sites(id), supplier_id INTEGER NOT NULL REFERENCES co_suppliers(id),
-  status TEXT NOT NULL, payment_terms TEXT, delivery_date TEXT, contact_person TEXT, quotation_ref TEXT, quotation_date TEXT,
-  notes TEXT, vat_rate REAL NOT NULL DEFAULT 5, created_by INTEGER NOT NULL, created_at TEXT NOT NULL,
-  decided_by INTEGER, decided_at TEXT, reject_reason TEXT, sent_at TEXT, confirmed_at TEXT, closed_at TEXT, cancelled_at TEXT,
-  payment_ref TEXT, paid_at TEXT, paid_by INTEGER
-);
-${PO_LINES_SQL}
-CREATE TABLE IF NOT EXISTS mr_grns (
-  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, number TEXT NOT NULL UNIQUE, po_id INTEGER NOT NULL REFERENCES mr_pos(id),
-  site_id INTEGER NOT NULL, location TEXT NOT NULL, dn_ref TEXT, photo TEXT, received_by INTEGER NOT NULL, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS mr_grn_lines (
-  id INTEGER PRIMARY KEY, grn_id INTEGER NOT NULL REFERENCES mr_grns(id) ON DELETE CASCADE,
-  po_line_id INTEGER NOT NULL REFERENCES mr_po_lines(id), qty_received REAL NOT NULL, qty_rejected REAL NOT NULL DEFAULT 0,
-  reject_reason TEXT, batch_date TEXT, expiry_date TEXT
-);
-CREATE TABLE IF NOT EXISTS mr_stock_ledger (
-  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, item_id INTEGER NOT NULL REFERENCES mr_items(id),
-  site_id INTEGER NOT NULL REFERENCES mr_sites(id), movement TEXT NOT NULL, qty REAL NOT NULL, reason TEXT,
-  ref_type TEXT, ref_id INTEGER, request_line_id INTEGER, user_id INTEGER, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS mr_history (
-  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, entity TEXT NOT NULL, entity_id INTEGER, ref TEXT,
-  action TEXT NOT NULL, field TEXT, old_value TEXT, new_value TEXT, note TEXT, user_id INTEGER, created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS mr_email_actions (
-  id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, entity_id INTEGER NOT NULL,
-  user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, used_action TEXT, replaced_at TEXT
-);
-CREATE TABLE IF NOT EXISTS mr_mail_log (
-  id INTEGER PRIMARY KEY, company_id INTEGER, to_addr TEXT NOT NULL, intended_to TEXT, subject TEXT NOT NULL, html TEXT NOT NULL,
-  status TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS ix_lines_req ON mr_request_lines(request_id);
-CREATE INDEX IF NOT EXISTS ix_ledger_item ON mr_stock_ledger(item_id, site_id);
-CREATE INDEX IF NOT EXISTS ix_hist ON mr_history(entity, entity_id);
-CREATE INDEX IF NOT EXISTS ix_roles ON mr_roles(company_id, user_id);
-`;
-
-/** Returns true when the page-access table was just made, so existing users get the pages they could open before. */
-function migrate(d: DatabaseSync): boolean {
-  const hadPages = !!d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_pages'").get();
-  d.exec(SCHEMA);
-  // Page access: which menu pages a (non-admin) user may open. Owner/Admin sees everything.
-  d.exec("CREATE TABLE IF NOT EXISTS user_pages (user_id INTEGER NOT NULL REFERENCES users(id), page TEXT NOT NULL, PRIMARY KEY (user_id, page))");
-  // System email settings (one row): the master switch and the sender name shown as "<person> via <sender name>".
-  d.exec(`CREATE TABLE IF NOT EXISTS app_email_settings (
-    id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL DEFAULT 1, from_name TEXT NOT NULL DEFAULT 'Material Requests',
-    updated_by INTEGER, updated_at TEXT
-  ); INSERT OR IGNORE INTO app_email_settings (id) VALUES (1);`);
-  const cols = (d.prepare("PRAGMA table_info(mr_mail_log)").all() as Row[]).map((c) => c.name);
-  if (!cols.includes("from_name")) d.exec("ALTER TABLE mr_mail_log ADD COLUMN from_name TEXT");
-  if (!cols.includes("reply_to")) d.exec("ALTER TABLE mr_mail_log ADD COLUMN reply_to TEXT");
-  if (!cols.includes("attachments")) d.exec("ALTER TABLE mr_mail_log ADD COLUMN attachments TEXT"); // JSON [{filename, html}]
-  // Supplier master record: trade licence and the items/categories they supply.
-  const supCols = (d.prepare("PRAGMA table_info(co_suppliers)").all() as Row[]).map((c) => c.name);
-  if (!supCols.includes("trade_licence")) d.exec("ALTER TABLE co_suppliers ADD COLUMN trade_licence TEXT");
-  if (!supCols.includes("categories")) d.exec("ALTER TABLE co_suppliers ADD COLUMN categories TEXT");
-  // Tools & equipment are kept apart from materials on the Stock page. Existing items: the "Tools" category or used on a tool request.
-  const itemCols = (d.prepare("PRAGMA table_info(mr_items)").all() as Row[]).map((c) => c.name);
-  if (!itemCols.includes("is_tool")) {
-    d.exec(`ALTER TABLE mr_items ADD COLUMN is_tool INTEGER NOT NULL DEFAULT 0;
-      UPDATE mr_items SET is_tool=1 WHERE lower(coalesce(category,'')) LIKE '%tool%' OR lower(coalesce(category,'')) LIKE '%equipment%'
-        OR id IN (SELECT l.item_id FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id WHERE r.type='tool' AND l.item_id IS NOT NULL);`);
-  }
-  // Low-stock alert: when the request approvers were last told this item ran low (cleared once it is back above the level).
-  if (!(d.prepare("PRAGMA table_info(mr_items)").all() as Row[]).some((c) => c.name === "low_alert_at")) d.exec("ALTER TABLE mr_items ADD COLUMN low_alert_at TEXT");
-  // Direct purchases: a PO line need not come from a request. Older databases had request_line_id NOT NULL, so rebuild the table once.
-  // (New table first, then drop and rename, so mr_grn_lines keeps pointing at "mr_po_lines".)
-  const poCols = d.prepare("PRAGMA table_info(mr_po_lines)").all() as Row[];
-  if (!poCols.some((c) => c.name === "item_id")) {
-    d.exec(`PRAGMA foreign_keys=OFF; BEGIN;
-      ${PO_LINES_SQL.replace("mr_po_lines (", "mr_po_lines_new (")}
-      INSERT INTO mr_po_lines_new (id, po_id, request_line_id, description, unit, qty, unit_price, received_qty)
-        SELECT id, po_id, request_line_id, description, unit, qty, unit_price, received_qty FROM mr_po_lines;
-      DROP TABLE mr_po_lines;
-      ALTER TABLE mr_po_lines_new RENAME TO mr_po_lines;
-      COMMIT; PRAGMA foreign_keys=ON;`);
-  }
-  // Automatic reminders (lib/automation.ts): when each step started and which reminders went out.
-  const addCols = (table: string, cols: Record<string, string>) => {
-    const have = (d.prepare(`PRAGMA table_info(${table})`).all() as Row[]).map((c) => c.name);
-    for (const [c, def] of Object.entries(cols)) if (!have.includes(c)) d.exec(`ALTER TABLE ${table} ADD COLUMN ${c} ${def}`);
-  };
-  addCols("mr_requests", { approval_sent_at: "TEXT", approval_reminded_at: "TEXT", approval_escalated_at: "TEXT", ready_since: "TEXT", ready_reminded_at: "TEXT" });
-  const hadStage = (d.prepare("PRAGMA table_info(mr_request_lines)").all() as Row[]).some((c) => c.name === "overdue_stage");
-  addCols("mr_request_lines", { to_buy_at: "TEXT", to_buy_reminded_at: "TEXT", overdue_stage: "INTEGER NOT NULL DEFAULT 0" });
-  // Tools already alerted under the old one-off alert went to coordinators and approvers: that is stage 2.
-  if (!hadStage) d.exec("UPDATE mr_request_lines SET overdue_stage=2 WHERE overdue_alert_sent IS NOT NULL");
-  // Material or tool is decided per line, so one request can hold both. Older lines take the type of their request.
-  const hadLineTool = (d.prepare("PRAGMA table_info(mr_request_lines)").all() as Row[]).some((c) => c.name === "is_tool");
-  addCols("mr_request_lines", { is_tool: "INTEGER NOT NULL DEFAULT 0" });
-  if (!hadLineTool) d.exec("UPDATE mr_request_lines SET is_tool=1 WHERE request_id IN (SELECT id FROM mr_requests WHERE type='tool')");
-  // A deleted user with work in their name stays as a name only (lib/mr.ts deleteUser).
-  addCols("users", { deleted_at: "TEXT", job_title: "TEXT" }); // job_title: the position shown on requests
-  addCols("mr_grn_lines", { expiry_alert_sent: "TEXT" });
-  d.exec("CREATE TABLE IF NOT EXISTS mr_jobs (key TEXT PRIMARY KEY, ran_at TEXT NOT NULL)");
-  // GPS: each site's map location, and where the phone was when goods were received.
-  addCols("mr_sites", { lat: "REAL", lng: "REAL", radius_m: "INTEGER NOT NULL DEFAULT 300" });
-  addCols("mr_grns", { gps_lat: "REAL", gps_lng: "REAL", gps_accuracy: "REAL", gps_at: "TEXT", gps_distance_m: "REAL", gps_check: "TEXT", gps_reason: "TEXT" });
-  // Goods Issue Note: one per issue, for one request.
-  d.exec(`CREATE TABLE IF NOT EXISTS mr_gins (
-    id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, number TEXT NOT NULL UNIQUE, request_id INTEGER NOT NULL REFERENCES mr_requests(id),
-    site_id INTEGER NOT NULL, source_site_id INTEGER, transfer_note TEXT, location TEXT NOT NULL, cost_code TEXT, department TEXT,
-    issue_status TEXT NOT NULL, received_by_name TEXT, signature TEXT, notes TEXT,
-    issued_by INTEGER NOT NULL, created_at TEXT NOT NULL,
-    verified_by INTEGER, verified_at TEXT, authorised_by INTEGER, authorised_at TEXT,
-    gps_lat REAL, gps_lng REAL, gps_accuracy REAL, gps_at TEXT, gps_distance_m REAL, gps_check TEXT, gps_reason TEXT
-  );
-  CREATE TABLE IF NOT EXISTS mr_gin_lines (
-    id INTEGER PRIMARY KEY, gin_id INTEGER NOT NULL REFERENCES mr_gins(id) ON DELETE CASCADE, request_line_id INTEGER NOT NULL REFERENCES mr_request_lines(id),
-    item_id INTEGER, description TEXT NOT NULL, spec TEXT, unit TEXT NOT NULL, qty_requested REAL NOT NULL, qty_issued REAL NOT NULL, balance REAL NOT NULL DEFAULT 0,
-    expected_return TEXT, remarks TEXT
-  );`);
-  // Proforma invoices the supplier sends against an LPO (uploaded on the PO, emailed to Accounts). kind leaves room for other papers.
-  d.exec(`CREATE TABLE IF NOT EXISTS mr_po_docs (
-    id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, po_id INTEGER NOT NULL REFERENCES mr_pos(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL DEFAULT 'proforma', file TEXT NOT NULL, original_name TEXT, doc_ref TEXT, amount REAL, notes TEXT,
-    uploaded_by INTEGER, uploaded_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS ix_po_docs ON mr_po_docs(po_id);`);
-  addCols("mr_pos", { proforma_at: "TEXT" });
-  // Live updates read the newest history / ledger id per company on every open page: keep that a quick index lookup.
-  d.exec(`CREATE INDEX IF NOT EXISTS ix_hist_co ON mr_history(company_id, id);
-    CREATE INDEX IF NOT EXISTS ix_ledger_co ON mr_stock_ledger(company_id, id);`);
-  migrateFlow(d);
-  return !hadPages;
-}
+type Q = Pick<mysql.Pool, "query">;
+const first = async (p: Q, sql: string, args: Param[] = []) => ((await p.query(sql, args))[0] as Row[])[0];
 
 /**
  * Once: the flow changed from "approve → stock check → purchase approval" to "stock check → one approval (only what must
@@ -283,16 +214,88 @@ function migrate(d: DatabaseSync): boolean {
  *   (nobody is emailed by this move); POs with directly bought lines keep their one approval;
  * - Accounts people get the new Accounts page.
  */
-function migrateFlow(d: DatabaseSync) {
-  if (d.prepare("SELECT 1 FROM mr_jobs WHERE key='migrate:flow-v2'").get()) return;
-  d.exec(`BEGIN;
-    UPDATE mr_request_lines SET status='approved_stock_check', approved_qty=qty, approved_by=NULL, approved_at=NULL
-      WHERE status='pending_approval' AND stock_checked_at IS NULL;
-    UPDATE mr_pos SET status='approved' WHERE status='pending_approval'
-      AND NOT EXISTS (SELECT 1 FROM mr_po_lines pl WHERE pl.po_id=mr_pos.id AND pl.request_line_id IS NULL);
-    INSERT OR IGNORE INTO user_pages (user_id, page) SELECT DISTINCT user_id, 'accounts' FROM mr_roles WHERE role='accounts';
-    INSERT INTO mr_jobs (key, ran_at) VALUES ('migrate:flow-v2', datetime('now'));
-    COMMIT;`);
+/** Columns added after a table was first made (CREATE TABLE IF NOT EXISTS leaves an existing table as it is). */
+async function addColumns(p: mysql.Pool) {
+  const add: [string, string, string][] = [
+    ["mr_pos", "cc_emails", "TEXT NULL"], ["co_suppliers", "bank_account", "TEXT NULL"],
+    // Agents (lib/agents.ts): who did a step when it was not a person; the supplier's private upload link; the unpaid reminder.
+    ["mr_history", "agent", "VARCHAR(60) NULL"], ["mr_pos", "supplier_token", "VARCHAR(64) NULL"], ["mr_pos", "unpaid_reminded_at", "TEXT NULL"],
+    ["mr_po_docs", "doc_date", "TEXT NULL"], ["mr_po_docs", "uploaded_via", "VARCHAR(60) NULL"],
+    // A phone number on each user account, and whether that number is on WhatsApp.
+    ["users", "phone", "VARCHAR(20) NULL"], ["users", "phone_whatsapp", "INT NOT NULL DEFAULT 0"],
+    // Issue to Site: why a line in the store was not issued (it is kept in store and the request can close).
+    ["mr_request_lines", "not_issued_reason", "TEXT NULL"], ["mr_request_lines", "not_issued_by", "INT NULL"], ["mr_request_lines", "not_issued_at", "TEXT NULL"],
+    // Direct issue: a photo of the tool as it came back.
+    ["mr_issue_returns", "photo", "TEXT NULL"],
+  ];
+  for (const [table, col, type] of add) {
+    const has = await first(p, "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?", [table, col]);
+    if (!has) await p.query(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+  }
+}
+
+async function migrateFlow(p: mysql.Pool) {
+  if (await first(p, "SELECT 1 FROM mr_jobs WHERE name='migrate:flow-v2'")) return;
+  const c = await p.getConnection();
+  try {
+    await c.beginTransaction();
+    await c.query(`UPDATE mr_request_lines SET status='approved_stock_check', approved_qty=qty, approved_by=NULL, approved_at=NULL
+      WHERE status='pending_approval' AND stock_checked_at IS NULL`);
+    await c.query(`UPDATE mr_pos SET status='approved' WHERE status='pending_approval'
+      AND NOT EXISTS (SELECT 1 FROM mr_po_lines pl WHERE pl.po_id=mr_pos.id AND pl.request_line_id IS NULL)`);
+    await c.query("INSERT IGNORE INTO user_pages (user_id, page) SELECT DISTINCT user_id, 'accounts' FROM mr_roles WHERE role='accounts'");
+    await c.query("INSERT INTO mr_jobs (name, ran_at) VALUES ('migrate:flow-v2', ?)", [now()]);
+    await c.commit();
+  } catch (e) {
+    await c.rollback();
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+/** Issue to Site became its own page: whoever could open Receiving gets it once (Owner/Admin can untick it after). */
+async function migrateIssuePage(p: mysql.Pool) {
+  if (await first(p, "SELECT 1 FROM mr_jobs WHERE name='migrate:issue-page'")) return;
+  // MySQL cannot read and write user_pages in one statement: read first.
+  const [rows] = (await p.query("SELECT DISTINCT user_id FROM user_pages WHERE page='receiving'")) as any;
+  for (const r of rows as Row[]) await p.query("INSERT IGNORE INTO user_pages (user_id, page) VALUES (?, 'issue')", [r.user_id]);
+  await p.query("INSERT INTO mr_jobs (name, ran_at) VALUES ('migrate:issue-page', ?)", [now()]);
+}
+
+/**
+ * Strict pages (once): store keepers and Accounts lose the Purchase Orders page their roles no longer give,
+ * unless another role of theirs needs it. Owner/Admin is not touched (they open every page anyway).
+ */
+async function migrateStrictPages(p: mysql.Pool) {
+  if (await first(p, "SELECT 1 FROM mr_jobs WHERE name='migrate:strict-pages'")) return;
+  const [rows] = (await p.query(
+    "SELECT u.id, GROUP_CONCAT(DISTINCT r.role) roles FROM users u JOIN mr_roles r ON r.user_id=u.id WHERE u.is_admin=0 GROUP BY u.id",
+  )) as any;
+  for (const r of rows as Row[]) {
+    const roles = String(r.roles).split(",");
+    if (!roles.some((x) => x === "store_keeper" || x === "accounts")) continue;
+    if (!roles.some((x) => (ROLE_PAGES[x] ?? []).includes("pos"))) await p.query("DELETE FROM user_pages WHERE user_id=? AND page='pos'", [r.id]);
+  }
+  await p.query("INSERT INTO mr_jobs (name, ran_at) VALUES ('migrate:strict-pages', ?)", [now()]);
+}
+
+/**
+ * "Raise requests" tick box (once): everyone who could raise requests before keeps it, so nobody is cut off
+ * on the day it arrives. From then on only the people ticked on the Users page (and Owner/Admin) raise requests.
+ * Accounts-only people never could, so they are not ticked.
+ */
+async function migrateRaisePage(p: mysql.Pool) {
+  if (await first(p, "SELECT 1 FROM mr_jobs WHERE name='migrate:raise-page'")) return;
+  const [users] = (await p.query("SELECT id FROM users WHERE is_admin=0")) as any;
+  for (const u of users as Row[]) {
+    const [roles] = (await p.query("SELECT role FROM mr_roles WHERE user_id=?", [u.id])) as any;
+    const [pages] = (await p.query("SELECT page FROM user_pages WHERE user_id=?", [u.id])) as any;
+    const r = (roles as Row[]).map((x) => String(x.role)), pg = (pages as Row[]).map((x) => String(x.page));
+    const accountsOnly = (r.includes("accounts") || pg.includes("accounts")) && r.every((x) => x === "accounts") && pg.every((x) => x === "accounts");
+    if (!accountsOnly) await p.query("INSERT IGNORE INTO user_pages (user_id, page) VALUES (?, 'new_request')", [u.id]);
+  }
+  await p.query("INSERT INTO mr_jobs (name, ran_at) VALUES ('migrate:raise-page', ?)", [now()]);
 }
 
 export const DEFAULT_SITES = [
@@ -303,70 +306,70 @@ export const DEFAULT_SITES = [
 ];
 
 /** Give a company its four starting stores and default settings, if it has none yet. */
-export function setupCompany(d: DatabaseSync, cid: number) {
-  const has = d.prepare("SELECT COUNT(*) c FROM mr_sites WHERE company_id=?").get(cid) as Row;
-  if (Number(has.c) === 0) {
-    const ins = d.prepare("INSERT INTO mr_sites (company_id, code, name, kind, store_name) VALUES (?,?,?,?,?)");
-    for (const s of DEFAULT_SITES) ins.run(cid, s.code, s.name, s.kind, s.store);
+export async function setupCompany(cid: number, given?: Q) {
+  if (!given) await ready();
+  const p: Q = given ?? ({ query: (sql: string, a?: any) => (txConn.getStore()?.c ?? pool()).query(sql, a) } as Q);
+  const has = await first(p, "SELECT COUNT(*) c FROM mr_sites WHERE company_id=?", [cid]);
+  if (Number(has?.c) === 0) {
+    for (const s of DEFAULT_SITES) await p.query("INSERT INTO mr_sites (company_id, code, name, kind, store_name) VALUES (?,?,?,?,?)", [cid, s.code, s.name, s.kind, s.store]);
   }
-  const set = d.prepare("INSERT OR IGNORE INTO mr_settings (company_id, key, value) VALUES (?,?,?)");
-  set.run(cid, "stale_days", "7");
-  set.run(cid, "vat_rate", "5");
-  set.run(cid, "allow_self_approve", "0");
-  set.run(cid, "report_to", "");
-  set.run(cid, "new_request_cc", "");
-  set.run(cid, "signer_title", "Purchase Officer");
-  set.run(cid, "default_contact", "");
-  set.run(cid, "tool_approval_threshold", "0"); // AED; tool/equipment at or above it needs the purchase approver. 0 = off
+  const defaults: [string, string][] = [
+    ["stale_days", "7"], ["vat_rate", "5"], ["allow_self_approve", "0"], ["report_to", ""], ["new_request_cc", ""],
+    ["signer_title", "Purchase Officer"], ["default_contact", ""],
+    ["tool_approval_threshold", "0"], // AED; tool/equipment at or above it needs the purchase approver. 0 = off
+  ];
+  for (const [k, v] of defaults) await p.query("INSERT IGNORE INTO mr_settings (company_id, name, value) VALUES (?,?,?)", [cid, k, v]);
 }
 
 /** First run of page access: tick the pages each user's roles already let them open, so nothing is lost. */
-function backfillPages(d: DatabaseSync) {
-  const add = d.prepare("INSERT OR IGNORE INTO user_pages (user_id, page) VALUES (?, ?)");
-  for (const r of d.prepare("SELECT DISTINCT user_id, role FROM mr_roles").all() as Row[]) {
-    for (const p of ROLE_PAGES[String(r.role)] ?? []) add.run(r.user_id as number, p);
+async function backfillPages(p: mysql.Pool) {
+  const [rows] = (await p.query("SELECT DISTINCT user_id, role FROM mr_roles")) as any;
+  for (const r of rows as Row[]) {
+    for (const pg of ROLE_PAGES[String(r.role)] ?? []) await p.query("INSERT IGNORE INTO user_pages (user_id, page) VALUES (?, ?)", [r.user_id, pg]);
   }
 }
 
-function seed(d: DatabaseSync) {
-  const n = d.prepare("SELECT COUNT(*) c FROM users").get() as Row;
-  if (Number(n.c) > 0) return;
+/** Demo data on an empty database (no users yet). Returns true when it seeded. */
+async function seed(p: mysql.Pool): Promise<boolean> {
+  const n = await first(p, "SELECT COUNT(*) c FROM users");
+  if (Number(n?.c) > 0) return false;
   const t = now();
   const pw = hashPassword(process.env.MR_SEED_PASSWORD || "test@1234");
-  d.exec("BEGIN");
+  const c = await p.getConnection();
+  const ins = async (sql: string, a: Param[]) => Number(((await c.query(sql, a))[0] as mysql.ResultSetHeader).insertId);
   try {
-    const addUser = d.prepare("INSERT INTO users (name, email, password_hash, is_admin, created_at) VALUES (?,?,?,?,?)");
-    const test = Number(addUser.run("Test", "shahariyaschatheri10@gmail.com", pw, 1, t).lastInsertRowid);
-    const eng = Number(addUser.run("Site Engineer (demo)", "engineer@demo.local", pw, 0, t).lastInsertRowid);
-    const store = Number(addUser.run("Store Keeper (demo)", "store@demo.local", pw, 0, t).lastInsertRowid);
-    const coord = Number(addUser.run("Coordinator (demo)", "coordinator@demo.local", pw, 0, t).lastInsertRowid);
-    const buyer = Number(addUser.run("Purchase Approver (demo)", "purchase@demo.local", pw, 0, t).lastInsertRowid);
-    const acc = Number(addUser.run("Accounts (demo)", "accounts@demo.local", pw, 0, t).lastInsertRowid);
+    await c.beginTransaction();
+    const addUser = (name: string, email: string, admin: number) =>
+      ins("INSERT INTO users (name, email, password_hash, is_admin, created_at) VALUES (?,?,?,?,?)", [name, email, pw, admin, t]);
+    const test = await addUser("Test", "shahariyaschatheri10@gmail.com", 1);
+    await addUser("Site Engineer (demo)", "engineer@demo.local", 0);
+    const store = await addUser("Store Keeper (demo)", "store@demo.local", 0);
+    const coord = await addUser("Coordinator (demo)", "coordinator@demo.local", 0);
+    const buyer = await addUser("Purchase Approver (demo)", "purchase@demo.local", 0);
+    const acc = await addUser("Accounts (demo)", "accounts@demo.local", 0);
 
-    const addCo = d.prepare("INSERT INTO companies (name) VALUES (?)");
-    const cos = ["Madar Alwadi", "AL MANKHOOL", "TAJ ALSULTAN"].map((nm) => Number(addCo.run(nm).lastInsertRowid));
-    const addRole = d.prepare("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)");
-    const addSup = d.prepare("INSERT INTO co_suppliers (company_id, name, phone, email, address, contact_person, created_at) VALUES (?,?,?,?,?,?,?)");
-    const addItem = d.prepare("INSERT INTO mr_items (company_id, name, unit, category, reorder_level, created_at, is_tool) VALUES (?,?,?,?,?,?,?)");
-    const addLedger = d.prepare("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, reason, user_id, created_at) VALUES (?,?,?,?,?,?,?,?)");
-
+    const cos: number[] = [];
+    for (const nm of ["Madar Alwadi", "AL MANKHOOL", "TAJ ALSULTAN"]) cos.push(await ins("INSERT INTO companies (name) VALUES (?)", [nm]));
+    const addRole = (cid: number, uid: number, role: string) =>
+      ins("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", [cid, uid, role, null, t]);
     for (const cid of cos) {
-      setupCompany(d, cid);
-      addRole.run(cid, test, "request_approver", null, t);
-      addRole.run(cid, test, "settings", null, t);
-      addRole.run(cid, store, "store_keeper", null, t);
-      addRole.run(cid, coord, "coordinator", null, t);
-      addRole.run(cid, buyer, "purchase_approver", null, t);
-      addRole.run(cid, acc, "accounts", null, t);
+      await setupCompany(cid, c);
+      await addRole(cid, test, "request_approver");
+      await addRole(cid, test, "settings");
+      await addRole(cid, store, "store_keeper");
+      await addRole(cid, coord, "coordinator");
+      await addRole(cid, buyer, "purchase_approver");
+      await addRole(cid, acc, "accounts");
     }
-    void eng;
     const [madar, mankhool] = cos;
-    addSup.run(madar, "Al Noor Building Materials LLC", "+971 4 555 0101", "sales@alnoor.example", "Al Quoz Industrial 3, Dubai", "Rashid", t);
-    addSup.run(madar, "Gulf Steel Trading", "+971 4 555 0202", "orders@gulfsteel.example", "Jebel Ali, Dubai", "Anil", t);
-    addSup.run(mankhool, "Emirates Tools & Hardware", "+971 6 555 0303", "info@eth.example", "Industrial Area 12, Sharjah", "Fatima", t);
-    addSup.run(mankhool, "Al Noor Building Materials LLC", "+971 4 555 0101", "sales@alnoor.example", "Al Quoz Industrial 3, Dubai", "Rashid", t);
+    const addSup = (cid: number, ...v: string[]) =>
+      ins("INSERT INTO co_suppliers (company_id, name, phone, email, address, contact_person, created_at) VALUES (?,?,?,?,?,?,?)", [cid, ...v, t]);
+    await addSup(madar, "Al Noor Building Materials LLC", "+971 4 555 0101", "sales@alnoor.example", "Al Quoz Industrial 3, Dubai", "Rashid");
+    await addSup(madar, "Gulf Steel Trading", "+971 4 555 0202", "orders@gulfsteel.example", "Jebel Ali, Dubai", "Anil");
+    await addSup(mankhool, "Emirates Tools & Hardware", "+971 6 555 0303", "info@eth.example", "Industrial Area 12, Sharjah", "Fatima");
+    await addSup(mankhool, "Al Noor Building Materials LLC", "+971 4 555 0101", "sales@alnoor.example", "Al Quoz Industrial 3, Dubai", "Rashid");
 
-    const jvc = Number((d.prepare("SELECT id FROM mr_sites WHERE company_id=? AND code='JVC'").get(madar) as Row).id);
+    const jvc = Number((await first(c, "SELECT id FROM mr_sites WHERE company_id=? AND code='JVC'", [madar]))!.id);
     const items: [string, string, string, number, number][] = [
       ["Cement OPC 50kg", "bag", "Cement", 20, 120],
       ["Steel rebar 12mm", "ton", "Steel", 2, 5],
@@ -374,12 +377,15 @@ function seed(d: DatabaseSync) {
       ["Concrete vibrator", "pcs", "Tools", 0, 2],
     ];
     for (const [name, unit, cat, reorder, qty] of items) {
-      const iid = Number(addItem.run(madar, name, unit, cat, reorder, t, cat === "Tools" ? 1 : 0).lastInsertRowid);
-      if (qty > 0) addLedger.run(madar, iid, jvc, "opening", qty, "Opening stock (seed)", test, t);
+      const iid = await ins("INSERT INTO mr_items (company_id, name, unit, category, reorder_level, created_at, is_tool) VALUES (?,?,?,?,?,?,?)", [madar, name, unit, cat, reorder, t, cat === "Tools" ? 1 : 0]);
+      if (qty > 0) await ins("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, reason, user_id, created_at) VALUES (?,?,?,?,?,?,?,?)", [madar, iid, jvc, "opening", qty, "Opening stock (seed)", test, t]);
     }
-    d.exec("COMMIT");
+    await c.commit();
+    return true;
   } catch (e) {
-    d.exec("ROLLBACK");
+    await c.rollback();
     throw e;
+  } finally {
+    c.release();
   }
 }

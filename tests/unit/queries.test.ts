@@ -1,7 +1,7 @@
 import { helpers, refuses } from "./_setup";
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { all, run, val, db, setupCompany } from "../../lib/db";
+import { all, run, val, setupCompany } from "../../lib/db";
 import * as q from "../../lib/queries";
 import * as mr from "../../lib/mr";
 import { ROLE_PAGES } from "../../lib/shared";
@@ -10,10 +10,10 @@ let H: Awaited<ReturnType<typeof helpers>>;
 let mankhool = 0, taj = 0, JVC = 0, AYL = 0;
 before(async () => {
   H = await helpers();
-  mankhool = H.company("AL MANKHOOL");
-  taj = H.company("TAJ ALSULTAN");
-  JVC = H.site("JVC");
-  AYL = H.site("AYL");
+  mankhool = await H.company("AL MANKHOOL");
+  taj = await H.company("TAJ ALSULTAN");
+  JVC = await H.site("JVC");
+  AYL = await H.site("AYL");
 });
 
 /** A Who built by hand, for the pure permission helpers. */
@@ -26,20 +26,20 @@ const admin = who({ isAdmin: true });
 const nobody = who();
 
 /** A request with the given line statuses, written straight to the table (stays a draft unless submitted). */
-function draft(ctx?: q.Ctx, lines = 1, o: Record<string, unknown> = {}) {
-  ctx ??= H.eng();
-  return mr.saveDraft(ctx, null, H.header(o), Array.from({ length: lines }, (_, i) => ({ description: `Sand ${i + 1}`, unit: "bag", qty: 2, est_price: 3 }))).id!;
+async function draft(ctx?: q.Ctx, lines = 1, o: Record<string, unknown> = {}) {
+  ctx ??= await H.eng();
+  return (await mr.saveDraft(ctx, null, H.header(o), Array.from({ length: lines }, (_, i) => ({ description: `Sand ${i + 1}`, unit: "bag", qty: 2, est_price: 3 })))).id!;
 }
-function submitted(ctx?: q.Ctx, lines = 1, o: Record<string, unknown> = {}) {
-  ctx ??= H.eng();
-  const id = draft(ctx, lines, o);
-  mr.submitRequest(ctx, id);
+async function submitted(ctx?: q.Ctx, lines = 1, o: Record<string, unknown> = {}) {
+  ctx ??= await H.eng();
+  const id = await draft(ctx, lines, o);
+  await mr.submitRequest(ctx, id);
   return id;
 }
 /** Submitted and stock-checked as not in stock: every line waits for the one approval (new flow: stock check first). */
-function pendingReq(ctx?: q.Ctx, lines = 1, o: Record<string, unknown> = {}) {
-  const id = submitted(ctx, lines, o);
-  for (const l of q.getLines(id)) mr.stockCheck(H.store(), l.id, { result: "buy" });
+async function pendingReq(ctx?: q.Ctx, lines = 1, o: Record<string, unknown> = {}) {
+  const id = await submitted(ctx, lines, o);
+  for (const l of await q.getLines(id)) await mr.stockCheck(await H.store(), l.id, { result: "buy" });
   return id;
 }
 
@@ -51,8 +51,8 @@ test("MrError: fail throws an MrError (an Error) with the message", async () => 
 });
 
 // ---------- loadWho ----------
-test("loadWho: the Test admin has its two roles and pages in Madar", () => {
-  const w = q.loadWho(H.uid(H.TEST), H.madar)!;
+test("loadWho: the Test admin has its two roles and pages in Madar", async () => {
+  const w = (await q.loadWho(await H.uid(H.TEST), H.madar))!;
   assert.equal(w.name, "Test");
   assert.equal(w.email, H.TEST);
   assert.equal(w.isAdmin, true);
@@ -60,47 +60,47 @@ test("loadWho: the Test admin has its two roles and pages in Madar", () => {
   assert.deepEqual([...w.pages].sort(), [...new Set([...ROLE_PAGES.request_approver, ...ROLE_PAGES.settings])].sort());
 });
 
-test("loadWho: roles are per company; pages are per user (same in every company)", () => {
-  const cid = run("INSERT INTO companies (name) VALUES ('Empty Co')").id;
-  const store = H.uid("store@demo.local");
-  assert.deepEqual(q.loadWho(store, mankhool)!.roles, [{ role: "store_keeper", site_id: null }]);
-  const elsewhere = q.loadWho(store, cid)!;
+test("loadWho: roles are per company; pages are per user (same in every company)", async () => {
+  const cid = (await run("INSERT INTO companies (name) VALUES ('Empty Co')")).id;
+  const store = await H.uid("store@demo.local");
+  assert.deepEqual((await q.loadWho(store, mankhool))!.roles, [{ role: "store_keeper", site_id: null }]);
+  const elsewhere = (await q.loadWho(store, cid))!;
   assert.deepEqual(elsewhere.roles, []);
-  assert.deepEqual([...elsewhere.pages].sort(), [...ROLE_PAGES.store_keeper].sort());
-  run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", taj, store, "reports", null, "x");
-  assert.deepEqual(q.loadWho(store, taj)!.roles.map((r) => r.role).sort(), ["reports", "store_keeper"]);
-  assert.deepEqual(q.loadWho(store, H.madar)!.roles.map((r) => r.role), ["store_keeper"]);
+  assert.deepEqual([...elsewhere.pages].sort(), [...ROLE_PAGES.store_keeper, "new_request"].sort());
+  await run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", taj, store, "reports", null, "x");
+  assert.deepEqual((await q.loadWho(store, taj))!.roles.map((r) => r.role).sort(), ["reports", "store_keeper"]);
+  assert.deepEqual((await q.loadWho(store, H.madar))!.roles.map((r) => r.role), ["store_keeper"]);
 });
 
-test("loadWho: engineer has no roles, no pages, not admin", () => {
-  const w = q.loadWho(H.uid("engineer@demo.local"), H.madar)!;
+test("loadWho: engineer has no roles, only the Raise requests page, not admin", async () => {
+  const w = (await q.loadWho(await H.uid("engineer@demo.local"), H.madar))!;
   assert.deepEqual(w.roles, []);
-  assert.deepEqual(w.pages, []);
+  assert.deepEqual(w.pages, ["new_request"]);
   assert.equal(w.isAdmin, false);
 });
 
-test("loadWho: unknown or inactive user is null", () => {
-  assert.equal(q.loadWho(-1, H.madar), null);
-  const id = run("INSERT INTO users (name, email, password_hash, active, created_at) VALUES ('Gone', 'gone@x.local', 'x', 0, 'x')").id;
-  assert.equal(q.loadWho(id, H.madar), null);
+test("loadWho: unknown or inactive user is null", async () => {
+  assert.equal(await q.loadWho(-1, H.madar), null);
+  const id = (await run("INSERT INTO users (name, email, password_hash, active, created_at) VALUES ('Gone', 'gone@x.local', 'x', 0, 'x')")).id;
+  assert.equal(await q.loadWho(id, H.madar), null);
 });
 
-test("loadWho: site-limited store keeper role carries the site id", () => {
-  const id = run("INSERT INTO users (name, email, password_hash, created_at) VALUES ('SK JVC', 'skjvc@x.local', 'x', 'x')").id;
-  run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", H.madar, id, "store_keeper", JVC, "x");
-  assert.deepEqual(q.loadWho(id, H.madar)!.roles, [{ role: "store_keeper", site_id: JVC }]);
+test("loadWho: site-limited store keeper role carries the site id", async () => {
+  const id = (await run("INSERT INTO users (name, email, password_hash, created_at) VALUES ('SK JVC', 'skjvc@x.local', 'x', 'x')")).id;
+  await run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", H.madar, id, "store_keeper", JVC, "x");
+  assert.deepEqual((await q.loadWho(id, H.madar))!.roles, [{ role: "store_keeper", site_id: JVC }]);
 });
 
 // ---------- settings ----------
-test("getSettings / setting: company values, default when missing, null stored as ''", () => {
-  assert.equal(q.getSettings(H.madar).vat_rate, "5");
-  assert.equal(q.setting(H.madar, "stale_days"), "7");
-  assert.equal(q.setting(H.madar, "no_such_key"), "");
-  assert.equal(q.setting(H.madar, "no_such_key", "dflt"), "dflt");
-  run("INSERT INTO mr_settings (company_id, key, value) VALUES (?, 'nullish', NULL)", H.madar);
-  assert.equal(q.getSettings(H.madar).nullish, "");
-  assert.equal(q.setting(H.madar, "nullish", "dflt"), "dflt", "NULL value falls back to the default");
-  assert.equal(q.getSettings(-1).vat_rate, undefined);
+test("getSettings / setting: company values, default when missing, null stored as ''", async () => {
+  assert.equal((await q.getSettings(H.madar)).vat_rate, "5");
+  assert.equal(await q.setting(H.madar, "stale_days"), "7");
+  assert.equal(await q.setting(H.madar, "no_such_key"), "");
+  assert.equal(await q.setting(H.madar, "no_such_key", "dflt"), "dflt");
+  await run("INSERT INTO mr_settings (company_id, name, value) VALUES (?, 'nullish', NULL)", H.madar);
+  assert.equal((await q.getSettings(H.madar)).nullish, "");
+  assert.equal(await q.setting(H.madar, "nullish", "dflt"), "dflt", "NULL value falls back to the default");
+  assert.equal((await q.getSettings(-1)).vat_rate, undefined);
 });
 
 // ---------- pure permission helpers ----------
@@ -133,6 +133,39 @@ test("keepsSite: managers anywhere; store keeper of that site or of all sites", 
   assert.equal(q.keepsSite(who({}, ["store_keeper", JVC]), AYL), false);
   assert.equal(q.keepsSite(who({}, ["request_approver", null]), JVC), false);
   assert.equal(q.keepsSite(nobody, JVC), false);
+});
+
+test("keepsSite / isStoreKeeper: the Receiving or Issue to Site page counts as store work, unless limited to other stores", () => {
+  for (const page of ["receiving", "issue"]) {
+    const p = who({ pages: [page] });
+    assert.equal(q.keepsSite(p, JVC), true, page);
+    assert.equal(q.keepsSite(p, AYL), true, page);
+    assert.equal(q.isStoreKeeper(p), true, page);
+  }
+  assert.equal(q.keepsSite(who({ pages: ["stock", "pos"] }), JVC), false, "other pages are not store work");
+  assert.equal(q.isStoreKeeper(who({ pages: ["stock"] })), false);
+  const ayl = who({ pages: ["receiving"] }, ["store_keeper", AYL]);
+  assert.equal(q.keepsSite(ayl, AYL), true);
+  assert.equal(q.keepsSite(ayl, JVC), false, "a store keeper of one store stays on that store");
+});
+
+test("removeRole: the pages the role ticked are unticked, except those another role still needs", async () => {
+  const eng = await H.uid("engineer@demo.local");
+  const pages = async () => (await all<{ page: string }>("SELECT page FROM user_pages WHERE user_id=? ORDER BY page", eng)).map((p) => p.page);
+  await run("DELETE FROM user_pages WHERE user_id=?", eng);
+  await mr.addRole(await H.test(), eng, "store_keeper", JVC);
+  assert.deepEqual(await pages(), [...ROLE_PAGES.store_keeper].sort());
+  await mr.addRole(await H.test(), eng, "coordinator");
+  const sk = Number(await val("SELECT id FROM mr_roles WHERE user_id=? AND role='store_keeper'", eng));
+  const r = await mr.removeRole(await H.test(), sk);
+  const coord = new Set(ROLE_PAGES.coordinator);
+  assert.deepEqual(await pages(), [...new Set([...ROLE_PAGES.store_keeper, ...ROLE_PAGES.coordinator])].filter((p) => coord.has(p)).sort(), "only what the coordinator role needs is left");
+  const gone = ROLE_PAGES.store_keeper.filter((p) => !coord.has(p));
+  if (gone.length) assert.match(r.notice!, /Pages unticked:/);
+  await mr.removeRole(await H.test(), Number(await val("SELECT id FROM mr_roles WHERE user_id=? AND role='coordinator'", eng)));
+  assert.deepEqual(await pages(), []);
+  const reload = (await q.loadWho(eng, H.madar))!;
+  assert.equal(q.keepsSite(reload, JVC), false, "no store work left");
 });
 
 test("isStoreKeeper: any store keeper role, site-limited or not; admin alone is not", () => {
@@ -231,44 +264,49 @@ test("canSeeRequest: own drafts only; submitted ones for approvers, buyers, repo
   assert.equal(q.canSeeRequest(who({}, ["store_keeper", JVC]), other), true);
   assert.equal(q.canSeeRequest(who({}, ["store_keeper", AYL]), other), false);
   assert.equal(q.canSeeRequest(who({}, "accounts", "settings"), other), false);
+  // Receiving / Issue to Site ticked: store work, so they open the requests they issue to
+  assert.equal(q.canSeeRequest(who({ pages: ["issue"] }), other), true);
+  assert.equal(q.canSeeRequest(who({ pages: ["receiving"] }), other), true);
+  assert.equal(q.canSeeRequest(who({ pages: ["issue"] }), otherDraft), false, "never someone else's draft");
+  assert.equal(q.canSeeRequest(who({ pages: ["stock"] }), other), false);
 });
 
 // ---------- canDecidePo / purchase approver fallback ----------
-test("canDecidePo: purchase approver decides; request approvers only when the company has no purchase approver", () => {
+test("canDecidePo: purchase approver decides; request approvers only when the company has no purchase approver", async () => {
   const ra = who({}, "request_approver");
   const pa = who({}, "purchase_approver");
-  assert.equal(q.companyHasPurchaseApprover(H.madar), true);
-  assert.equal(q.canDecidePo(H.madar, pa), true);
-  assert.equal(q.canDecidePo(H.madar, ra), false);
-  assert.equal(q.canDecidePo(H.madar, admin), false, "admin alone does not decide POs");
-  const cid = run("INSERT INTO companies (name) VALUES ('No Buyer Co')").id;
-  setupCompany(db(), cid);
-  assert.equal(q.companyHasPurchaseApprover(cid), false);
-  assert.equal(q.canDecidePo(cid, ra), true);
-  assert.equal(q.canDecidePo(cid, pa), true);
-  assert.equal(q.canDecidePo(cid, who({}, "coordinator")), false);
+  assert.equal(await q.companyHasPurchaseApprover(H.madar), true);
+  assert.equal(await q.canDecidePo(H.madar, pa), true);
+  assert.equal(await q.canDecidePo(H.madar, ra), false);
+  assert.equal(await q.canDecidePo(H.madar, admin), false, "admin alone does not decide POs");
+  const cid = (await run("INSERT INTO companies (name) VALUES ('No Buyer Co')")).id;
+  await setupCompany(cid);
+  assert.equal(await q.companyHasPurchaseApprover(cid), false);
+  assert.equal(await q.canDecidePo(cid, ra), true);
+  assert.equal(await q.canDecidePo(cid, pa), true);
+  assert.equal(await q.canDecidePo(cid, who({}, "coordinator")), false);
 });
 
 // ---------- tool limit ----------
-test("toolLimit / mayApproveRequest: tool requests at or over the limit need the PO decider; rejected lines don't count", () => {
+test("toolLimit / mayApproveRequest: tool requests at or over the limit need the PO decider; rejected lines don't count", async () => {
   const ra = who({}, "request_approver");
   const pa = who({}, "purchase_approver");
   const lines = [{ qty: 2, est_price: 250 }, { qty: 1, est_price: 1000, status: "rejected" }];
-  assert.deepEqual(q.toolLimit(H.madar, { type: "tool" }, lines), { needs: false, threshold: 0, value: 500 }, "threshold 0 = off");
-  run("UPDATE mr_settings SET value='500' WHERE company_id=? AND key='tool_approval_threshold'", H.madar);
+  assert.deepEqual(await q.toolLimit(H.madar, { type: "tool" }, lines), { needs: false, threshold: 0, value: 500 }, "threshold 0 = off");
+  await run("UPDATE mr_settings SET value='500' WHERE company_id=? AND name='tool_approval_threshold'", H.madar);
   try {
-    assert.equal(q.toolLimit(H.madar, { type: "tool" }, lines).needs, true, "at the limit counts");
-    assert.equal(q.toolLimit(H.madar, { type: "tool" }, [{ qty: 1, est_price: 499.99 }]).needs, false);
-    assert.equal(q.toolLimit(H.madar, { type: "material" }, lines).needs, false, "materials never");
-    assert.equal(q.mayApproveRequest(H.madar, ra, { type: "tool" }, lines), false);
-    assert.equal(q.mayApproveRequest(H.madar, pa, { type: "tool" }, lines), true);
-    assert.equal(q.mayApproveRequest(H.madar, ra, { type: "material" }, lines), true);
-    assert.equal(q.mayApproveRequest(H.madar, pa, { type: "material" }, lines), false);
+    assert.equal((await q.toolLimit(H.madar, { type: "tool" }, lines)).needs, true, "at the limit counts");
+    assert.equal((await q.toolLimit(H.madar, { type: "tool" }, [{ qty: 1, est_price: 499.99 }])).needs, false);
+    assert.equal((await q.toolLimit(H.madar, { type: "material" }, lines)).needs, false, "materials never");
+    assert.equal(await q.mayApproveRequest(H.madar, ra, { type: "tool" }, lines), false);
+    assert.equal(await q.mayApproveRequest(H.madar, pa, { type: "tool" }, lines), true);
+    assert.equal(await q.mayApproveRequest(H.madar, ra, { type: "material" }, lines), true);
+    assert.equal(await q.mayApproveRequest(H.madar, pa, { type: "material" }, lines), false);
   } finally {
-    run("UPDATE mr_settings SET value='0' WHERE company_id=? AND key='tool_approval_threshold'", H.madar);
+    await run("UPDATE mr_settings SET value='0' WHERE company_id=? AND name='tool_approval_threshold'", H.madar);
   }
-  run("UPDATE mr_settings SET value='abc' WHERE company_id=? AND key='tool_approval_threshold'", taj);
-  assert.equal(q.toolLimit(taj, { type: "tool" }, lines).threshold, 0, "garbage threshold = off");
+  await run("UPDATE mr_settings SET value='abc' WHERE company_id=? AND name='tool_approval_threshold'", taj);
+  assert.equal((await q.toolLimit(taj, { type: "tool" }, lines)).threshold, 0, "garbage threshold = off");
 });
 
 // ---------- requestStatus ----------
@@ -364,11 +402,11 @@ test("requestProgress: steps of the new flow; buying steps only when something i
   const keys = (p: ReturnType<typeof q.requestProgress>) => p!.steps.map((s) => s.key);
   const bought = q.requestProgress("to_buy", { bought: true, poWaiting: false })!;
   assert.deepEqual(keys(bought), ["submit", "stock", "approve", "buy", "pay", "receive", "issue", "close"]);
-  assert.deepEqual(bought.steps.map((s) => s.label), ["Submitted", "Stock checked", "Approved to buy", "LPO sent to supplier", "Paid", "Received", "Issued to site (optional)", "Closed"]);
+  assert.deepEqual(bought.steps.map((s) => s.label), ["Submitted", "Stock checked", "Approved to buy", "LPO sent to supplier", "Paid", "Received", "Issued to site (stock out)", "Closed"]);
   const fromStock = q.requestProgress("in_stock", { bought: false, poWaiting: false })!;
   assert.deepEqual(keys(fromStock), ["submit", "stock", "issue", "close"], "all from stock: no approval, LPO, payment or delivery");
   assert.equal(fromStock.steps[fromStock.at].key, "issue");
-  assert.equal(fromStock.next, "Issue to site or close");
+  assert.equal(fromStock.next, "Issue to site (takes it out of stock)");
 });
 
 test("requestProgress: where each status sits (po_raised → buy / pay / receive by poWaiting and unpaid)", () => {
@@ -413,42 +451,42 @@ test("requestProgress: next-step text; null for rejected / cancelled", () => {
 });
 
 // ---------- getRequest / getLines / getLine scoping ----------
-test("getRequest: joins site and requester; another company's id is not found", () => {
-  const id = draft(H.eng(), 2, { notes: "scoped" });
-  const r = q.getRequest(id, H.madar)!;
+test("getRequest: joins site and requester; another company's id is not found", async () => {
+  const id = await draft(await H.eng(), 2, { notes: "scoped" });
+  const r = (await q.getRequest(id, H.madar))!;
   assert.equal(r.site_code, "JVC");
   assert.equal(r.site_name, "JVC School Project");
   assert.equal(r.store_name, "JVC Store");
   assert.equal(r.requester_email, "engineer@demo.local");
   assert.equal(r.notes, "scoped");
-  assert.equal(q.getRequest(id, mankhool), undefined);
-  assert.equal(q.getRequest(-1, H.madar), undefined);
+  assert.equal(await q.getRequest(id, mankhool), undefined);
+  assert.equal(await q.getRequest(-1, H.madar), undefined);
 });
 
-test("getLines: in line order with item name/unit (item matched or null)", () => {
-  const id = mr.saveDraft(H.eng(), null, H.header(), [
+test("getLines: in line order with item name/unit (item matched or null)", async () => {
+  const id = (await mr.saveDraft(await H.eng(), null, H.header(), [
     { description: "Sand", unit: "bag", qty: 1, est_price: 3 },
     { description: "Cement OPC 50kg", unit: "bag", qty: 4, est_price: 20 },
-  ]).id!;
-  run("UPDATE mr_request_lines SET line_no = 3 - line_no WHERE request_id=?", id); // swap
-  const ls = q.getLines(id);
+  ])).id!;
+  await run("UPDATE mr_request_lines SET line_no = 3 - line_no WHERE request_id=?", id); // swap
+  const ls = await q.getLines(id);
   assert.deepEqual(ls.map((l) => [l.line_no, l.description]), [[1, "Cement OPC 50kg"], [2, "Sand"]]);
   assert.equal(ls[0].item_name, "Cement OPC 50kg");
   assert.equal(ls[0].item_unit, "bag");
   assert.equal(ls[1].item_name, null);
-  assert.deepEqual(q.getLines(-1), []);
+  assert.deepEqual(await q.getLines(-1), []);
 });
 
-test("getLine: line with its request's site/company; another company's line is not found", () => {
-  const id = draft();
-  const l = q.getLines(id)[0];
-  const g = q.getLine(l.id, H.madar)!;
+test("getLine: line with its request's site/company; another company's line is not found", async () => {
+  const id = await draft();
+  const l = (await q.getLines(id))[0];
+  const g = (await q.getLine(l.id, H.madar))!;
   assert.equal(g.request_id, id);
   assert.equal(g.site_id, JVC);
   assert.equal(g.company_id, H.madar);
   assert.equal(g.is_draft, 1);
   assert.equal(g.req_type, "material");
-  assert.equal(q.getLine(l.id, mankhool), undefined);
+  assert.equal(await q.getLine(l.id, mankhool), undefined);
 });
 
 test("requestRef: number when submitted, else Draft #id", () => {
@@ -458,107 +496,107 @@ test("requestRef: number when submitted, else Draft #id", () => {
 });
 
 // ---------- approvableRequests ----------
-test("approvableRequests: request approver sees stock-checked requests with lines waiting to buy, oldest first; others see none", () => {
-  const a = pendingReq();
-  const b = pendingReq();
-  const d = draft(); // drafts never
-  const ids = q.approvableRequests(H.madar, H.test().who).map((r) => r.id);
+test("approvableRequests: request approver sees stock-checked requests with lines waiting to buy, oldest first; others see none", async () => {
+  const a = await pendingReq();
+  const b = await pendingReq();
+  const d = await draft(); // drafts never
+  const ids = (await q.approvableRequests(H.madar, (await H.test()).who)).map((r) => r.id);
   assert.ok(ids.includes(a) && ids.includes(b));
   assert.ok(!ids.includes(d));
   assert.ok(ids.indexOf(a) < ids.indexOf(b));
-  const row = q.approvableRequests(H.madar, H.test().who).find((r) => r.id === a)!;
+  const row = (await q.approvableRequests(H.madar, (await H.test()).who)).find((r) => r.id === a)!;
   assert.equal(row.site_name, "JVC School Project");
   assert.equal(row.requester_name, "Site Engineer (demo)");
-  for (const c of [H.eng(), H.store(), H.coord(), H.acc(), H.buyer()]) assert.deepEqual(q.approvableRequests(H.madar, c.who), [], c.who.email);
+  for (const c of [await H.eng(), await H.store(), await H.coord(), await H.acc(), await H.buyer()]) assert.deepEqual(await q.approvableRequests(H.madar, c.who), [], c.who.email);
   // Company scoped.
-  assert.ok(!q.approvableRequests(mankhool, H.ctx(H.TEST, mankhool).who).some((r) => r.id === a));
+  assert.ok(!(await q.approvableRequests(mankhool, (await H.ctx(H.TEST, mankhool)).who)).some((r) => r.id === a));
 });
 
-test("approvableRequests: not before the stock check; nothing in stock to approve", () => {
-  const s = submitted(); // waiting for the stock check
-  assert.ok(!q.approvableRequests(H.madar, H.test().who).some((r) => r.id === s));
-  run("UPDATE mr_request_lines SET status='in_stock' WHERE request_id=?", s);
-  assert.ok(!q.approvableRequests(H.madar, H.test().who).some((r) => r.id === s));
+test("approvableRequests: not before the stock check; nothing in stock to approve", async () => {
+  const s = await submitted(); // waiting for the stock check
+  assert.ok(!(await q.approvableRequests(H.madar, (await H.test()).who)).some((r) => r.id === s));
+  await run("UPDATE mr_request_lines SET status='in_stock' WHERE request_id=?", s);
+  assert.ok(!(await q.approvableRequests(H.madar, (await H.test()).who)).some((r) => r.id === s));
 });
 
-test("approvableRequests: once no line is pending, the request drops out", () => {
-  const a = pendingReq();
-  run("UPDATE mr_request_lines SET status='to_buy' WHERE request_id=?", a);
-  assert.ok(!q.approvableRequests(H.madar, H.test().who).some((r) => r.id === a));
+test("approvableRequests: once no line is pending, the request drops out", async () => {
+  const a = await pendingReq();
+  await run("UPDATE mr_request_lines SET status='to_buy' WHERE request_id=?", a);
+  assert.ok(!(await q.approvableRequests(H.madar, (await H.test()).who)).some((r) => r.id === a));
 });
 
-test("approvableRequests: a tool request over the limit goes to the purchase approver instead", () => {
-  run("UPDATE mr_settings SET value='5' WHERE company_id=? AND key='tool_approval_threshold'", H.madar);
+test("approvableRequests: a tool request over the limit goes to the purchase approver instead", async () => {
+  await run("UPDATE mr_settings SET value='5' WHERE company_id=? AND name='tool_approval_threshold'", H.madar);
   try {
-    const t = pendingReq(H.eng(), 1, { type: "tool" }); // 2 x 3 = 6 AED >= 5
-    assert.ok(q.approvableRequests(H.madar, H.buyer().who).some((r) => r.id === t));
-    assert.ok(!q.approvableRequests(H.madar, H.test().who).some((r) => r.id === t));
+    const t = await pendingReq(await H.eng(), 1, { type: "tool" }); // 2 x 3 = 6 AED >= 5
+    assert.ok((await q.approvableRequests(H.madar, (await H.buyer()).who)).some((r) => r.id === t));
+    assert.ok(!(await q.approvableRequests(H.madar, (await H.test()).who)).some((r) => r.id === t));
   } finally {
-    run("UPDATE mr_settings SET value='0' WHERE company_id=? AND key='tool_approval_threshold'", H.madar);
+    await run("UPDATE mr_settings SET value='0' WHERE company_id=? AND name='tool_approval_threshold'", H.madar);
   }
 });
 
 // ---------- stock ----------
-test("balance: sum of the ledger for an item at a store; 0 when none", () => {
-  assert.equal(q.balance(H.item("Cement OPC 50kg"), JVC), 120);
-  assert.equal(q.balance(H.item("Cement OPC 50kg"), AYL), 0);
-  assert.equal(q.balance(H.item("Plywood 18mm"), JVC), 0);
-  const ply = H.item("Plywood 18mm");
-  run("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, created_at) VALUES (?,?,?,?,?,?)", H.madar, ply, AYL, "in", 10.5, "x");
-  run("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, created_at) VALUES (?,?,?,?,?,?)", H.madar, ply, AYL, "out", -3.25, "x");
-  assert.equal(q.balance(ply, AYL), 7.25);
-  assert.equal(q.balance(-1, -1), 0);
+test("balance: sum of the ledger for an item at a store; 0 when none", async () => {
+  assert.equal(await q.balance(await H.item("Cement OPC 50kg"), JVC), 120);
+  assert.equal(await q.balance(await H.item("Cement OPC 50kg"), AYL), 0);
+  assert.equal(await q.balance(await H.item("Plywood 18mm"), JVC), 0);
+  const ply = await H.item("Plywood 18mm");
+  await run("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, created_at) VALUES (?,?,?,?,?,?)", H.madar, ply, AYL, "in", 10.5, "x");
+  await run("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, created_at) VALUES (?,?,?,?,?,?)", H.madar, ply, AYL, "out", -3.25, "x");
+  assert.equal(await q.balance(ply, AYL), 7.25);
+  assert.equal(await q.balance(-1, -1), 0);
 });
 
-test("promised / freeStock: in-stock and pending lines count their stock qty, delivered lines their received qty; closed requests and the excepted line don't", () => {
-  const rebar = H.item("Steel rebar 12mm"); // 5 at JVC
-  const mk = (status: string, stock: number | null, received = 0) => {
-    const id = draft();
-    const l = q.getLines(id)[0];
-    run("UPDATE mr_request_lines SET item_id=?, status=?, stock_qty=?, received_qty=? WHERE id=?", rebar, status, stock, received, l.id);
+test("promised / freeStock: in-stock and pending lines count their stock qty, delivered lines their received qty; closed requests and the excepted line don't", async () => {
+  const rebar = await H.item("Steel rebar 12mm"); // 5 at JVC
+  const mk = async (status: string, stock: number | null, received = 0) => {
+    const id = await draft();
+    const l = (await q.getLines(id))[0];
+    await run("UPDATE mr_request_lines SET item_id=?, status=?, stock_qty=?, received_qty=? WHERE id=?", rebar, status, stock, received, l.id);
     return { id, line: l.id };
   };
-  assert.equal(q.promised(rebar, JVC), 0);
-  const a = mk("in_stock", 2);
-  const b = mk("pending_approval", 1);
-  mk("pending_approval", null); // no stock qty → 0
-  mk("delivered", 9, 0.5);
-  mk("partially_delivered", null, 0.25);
-  mk("to_buy", 4); // not promised
-  mk("issued", 4, 4);
-  assert.equal(q.promised(rebar, JVC), 3.75);
-  assert.equal(q.promised(rebar, JVC, a.line), 1.75);
-  assert.equal(q.promised(rebar, AYL), 0);
-  assert.equal(q.freeStock(rebar, JVC), 5 - 3.75);
-  assert.equal(q.freeStock(rebar, JVC, b.line), 5 - 2.75);
-  run("UPDATE mr_requests SET closed_at='x' WHERE id=?", a.id);
-  assert.equal(q.promised(rebar, JVC), 1.75);
+  assert.equal(await q.promised(rebar, JVC), 0);
+  const a = await mk("in_stock", 2);
+  const b = await mk("pending_approval", 1);
+  await mk("pending_approval", null); // no stock qty → 0
+  await mk("delivered", 9, 0.5);
+  await mk("partially_delivered", null, 0.25);
+  await mk("to_buy", 4); // not promised
+  await mk("issued", 4, 4);
+  assert.equal(await q.promised(rebar, JVC), 3.75);
+  assert.equal(await q.promised(rebar, JVC, a.line), 1.75);
+  assert.equal(await q.promised(rebar, AYL), 0);
+  assert.equal(await q.freeStock(rebar, JVC), 5 - 3.75);
+  assert.equal(await q.freeStock(rebar, JVC, b.line), 5 - 2.75);
+  await run("UPDATE mr_requests SET closed_at='x' WHERE id=?", a.id);
+  assert.equal(await q.promised(rebar, JVC), 1.75);
 });
 
 // ---------- people ----------
-test("usersWithRole: by role, optionally a site (all-site roles always match)", () => {
-  const id = run("INSERT INTO users (name, email, password_hash, created_at) VALUES ('SK AYL', 'skayl@x.local', 'x', 'x')").id;
-  run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", H.madar, id, "store_keeper", AYL, "x");
-  const emails = (site?: number) => q.usersWithRole(H.madar, "store_keeper", site).map((u) => u.email).sort();
-  assert.ok(emails().includes("store@demo.local") && emails().includes("skayl@x.local"));
-  assert.ok(emails(AYL).includes("skayl@x.local"));
-  assert.ok(!emails(JVC).includes("skayl@x.local"));
-  assert.ok(emails(JVC).includes("store@demo.local"));
-  run("UPDATE users SET active=0 WHERE id=?", id);
-  assert.ok(!emails(AYL).includes("skayl@x.local"), "inactive users left out");
-  assert.deepEqual(q.usersWithRole(taj, "no_role"), []);
+test("usersWithRole: by role, optionally a site (all-site roles always match)", async () => {
+  const id = (await run("INSERT INTO users (name, email, password_hash, created_at) VALUES ('SK AYL', 'skayl@x.local', 'x', 'x')")).id;
+  await run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", H.madar, id, "store_keeper", AYL, "x");
+  const emails = async (site?: number) => (await q.usersWithRole(H.madar, "store_keeper", site)).map((u) => u.email).sort();
+  assert.ok((await emails()).includes("store@demo.local") && (await emails()).includes("skayl@x.local"));
+  assert.ok((await emails(AYL)).includes("skayl@x.local"));
+  assert.ok(!(await emails(JVC)).includes("skayl@x.local"));
+  assert.ok((await emails(JVC)).includes("store@demo.local"));
+  await run("UPDATE users SET active=0 WHERE id=?", id);
+  assert.ok(!(await emails(AYL)).includes("skayl@x.local"), "inactive users left out");
+  assert.deepEqual(await q.usersWithRole(taj, "no_role"), []);
 });
 
-test("usersWithRole: someone with the role twice is listed once", () => {
-  const id = run("INSERT INTO users (name, email, password_hash, created_at) VALUES ('Twice', 'twice@x.local', 'x', 'x')").id;
-  run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", taj, id, "accounts", null, "x");
-  run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", taj, id, "accounts", null, "x");
-  assert.equal(q.usersWithRole(taj, "accounts").filter((u) => u.id === id).length, 1);
+test("usersWithRole: someone with the role twice is listed once", async () => {
+  const id = (await run("INSERT INTO users (name, email, password_hash, created_at) VALUES ('Twice', 'twice@x.local', 'x', 'x')")).id;
+  await run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", taj, id, "accounts", null, "x");
+  await run("INSERT INTO mr_roles (company_id, user_id, role, site_id, created_at) VALUES (?,?,?,?,?)", taj, id, "accounts", null, "x");
+  assert.equal((await q.usersWithRole(taj, "accounts")).filter((u) => u.id === id).length, 1);
 });
 
-test("userById: id, name, email only", () => {
-  assert.deepEqual(q.userById(H.uid(H.TEST)), { id: H.uid(H.TEST), name: "Test", email: H.TEST });
-  assert.equal(q.userById(-1), undefined);
+test("userById: id, name, email only", async () => {
+  assert.deepEqual(await q.userById(await H.uid(H.TEST)), { id: await H.uid(H.TEST), name: "Test", email: H.TEST });
+  assert.equal(await q.userById(-1), undefined);
 });
 
 // ---------- POs ----------
@@ -569,73 +607,117 @@ test("poTotals: total, VAT rounded to fils, grand total", () => {
   assert.deepEqual(q.poTotals([{ qty: 2, unit_price: 100 }], 0), { total: 200, vat: 0, grand: 200 });
 });
 
-test("getPo / getPoLines: company scoped; unknown id undefined/empty", () => {
-  assert.equal(q.getPo(-1, H.madar), undefined);
-  assert.deepEqual(q.getPoLines(-1), []);
-  const sup = Number(val("SELECT id FROM co_suppliers WHERE company_id=? LIMIT 1", H.madar));
-  const po = run("INSERT INTO mr_pos (company_id, number, site_id, supplier_id, status, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
-    H.madar, "LPO-UNIT-1", JVC, sup, "draft", H.uid(H.TEST), "x").id;
-  run("INSERT INTO mr_po_lines (po_id, description, unit, qty, unit_price, has_expiry) VALUES (?,?,?,?,?,1)", po, "Direct buy", "pcs", 2, 5);
-  const p = q.getPo(po, H.madar)!;
+test("getPo / getPoLines: company scoped; unknown id undefined/empty", async () => {
+  assert.equal(await q.getPo(-1, H.madar), undefined);
+  assert.deepEqual(await q.getPoLines(-1), []);
+  const sup = Number(await val("SELECT id FROM co_suppliers WHERE company_id=? LIMIT 1", H.madar));
+  const po = (await run("INSERT INTO mr_pos (company_id, number, site_id, supplier_id, status, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
+    H.madar, "LPO-UNIT-1", JVC, sup, "draft", await H.uid(H.TEST), "x")).id;
+  await run("INSERT INTO mr_po_lines (po_id, description, unit, qty, unit_price, has_expiry) VALUES (?,?,?,?,?,1)", po, "Direct buy", "pcs", 2, 5);
+  const p = (await q.getPo(po, H.madar))!;
   assert.equal(p.supplier_name, "Al Noor Building Materials LLC");
   assert.equal(p.created_by_name, "Test");
   assert.equal(p.decided_by_name, null);
-  assert.equal(q.getPo(po, mankhool), undefined);
-  const pl = q.getPoLines(po);
+  assert.equal(await q.getPo(po, mankhool), undefined);
+  const pl = await q.getPoLines(po);
   assert.equal(pl.length, 1);
   assert.equal(pl[0].request_id, null, "direct purchase line has no request");
   assert.equal(pl[0].has_expiry, 1, "falls back to the PO line's own expiry flag");
 });
 
-test("poDocs: a PO's proforma invoices, newest first, with the uploader's name; PO_OUT lists the sent-or-later statuses", () => {
-  const sup = Number(val("SELECT id FROM co_suppliers WHERE company_id=? LIMIT 1", H.madar));
-  const po = run("INSERT INTO mr_pos (company_id, number, site_id, supplier_id, status, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
-    H.madar, "LPO-UNIT-DOCS", JVC, sup, "sent", H.uid(H.TEST), "x").id;
-  assert.deepEqual(q.poDocs(po), []);
-  const a = run("INSERT INTO mr_po_docs (company_id, po_id, file, original_name, amount, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?,?)",
-    H.madar, po, "a.pdf", "PI-1.pdf", 100, H.uid("accounts@demo.local"), "2026-01-01 10:00").id;
-  const b = run("INSERT INTO mr_po_docs (company_id, po_id, file, uploaded_by, uploaded_at) VALUES (?,?,?,?,?)", H.madar, po, "b.pdf", null, "2026-01-02 10:00").id;
-  const docs = q.poDocs(po);
+test("poDocs: a PO's proforma invoices, newest first, with the uploader's name; PO_OUT lists the sent-or-later statuses", async () => {
+  const sup = Number(await val("SELECT id FROM co_suppliers WHERE company_id=? LIMIT 1", H.madar));
+  const po = (await run("INSERT INTO mr_pos (company_id, number, site_id, supplier_id, status, created_by, created_at) VALUES (?,?,?,?,?,?,?)",
+    H.madar, "LPO-UNIT-DOCS", JVC, sup, "sent", await H.uid(H.TEST), "x")).id;
+  assert.deepEqual(await q.poDocs(po), []);
+  const a = (await run("INSERT INTO mr_po_docs (company_id, po_id, file, original_name, amount, uploaded_by, uploaded_at) VALUES (?,?,?,?,?,?,?)",
+    H.madar, po, "a.pdf", "PI-1.pdf", 100, await H.uid("accounts@demo.local"), "2026-01-01 10:00")).id;
+  const b = (await run("INSERT INTO mr_po_docs (company_id, po_id, file, uploaded_by, uploaded_at) VALUES (?,?,?,?,?)", H.madar, po, "b.pdf", null, "2026-01-02 10:00")).id;
+  const docs = await q.poDocs(po);
   assert.deepEqual(docs.map((d) => d.id), [b, a]);
   assert.equal(docs[0].kind, "proforma", "default kind");
   assert.equal(docs[0].uploaded_by_name, null);
   assert.equal(docs[1].uploaded_by_name, "Accounts (demo)");
   assert.equal(docs[1].original_name, "PI-1.pdf");
   assert.equal(docs[1].amount, 100);
-  assert.deepEqual(q.poDocs(-1), []);
+  assert.deepEqual(await q.poDocs(-1), []);
   assert.deepEqual(q.PO_OUT, ["sent", "confirmed", "partially_delivered", "fully_delivered", "closed"]);
   for (const s of ["draft", "pending_approval", "approved", "rejected", "cancelled"]) assert.ok(!q.PO_OUT.includes(s), s);
 });
 
 // ---------- misc lists ----------
-test("history: entries for one entity in order, with the user's name", () => {
-  const id = draft();
-  const h = q.history("request", id);
+test("history: entries for one entity in order, with the user's name", async () => {
+  const id = await draft();
+  const h = await q.history("request", id);
   assert.equal(h.length, 1);
   assert.equal(h[0].action, "Draft created");
   assert.equal(h[0].user_name, "Site Engineer (demo)");
-  mr.submitRequest(H.eng(), id);
-  assert.deepEqual(q.history("request", id).map((x) => x.action).slice(0, 2), ["Draft created", "Submitted"]);
-  assert.deepEqual(q.history("request", -1), []);
+  await mr.submitRequest(await H.eng(), id);
+  assert.deepEqual((await q.history("request", id)).map((x) => x.action).slice(0, 2), ["Draft created", "Submitted"]);
+  assert.deepEqual(await q.history("request", -1), []);
 });
 
-test("companies: active construction companies only, by id", () => {
-  const before = q.companies().map((c) => c.name);
+test("companies: active construction companies only, by id", async () => {
+  const before = (await q.companies()).map((c) => c.name);
   assert.deepEqual(before.slice(0, 3), ["Madar Alwadi", "AL MANKHOOL", "TAJ ALSULTAN"]);
-  const off = run("INSERT INTO companies (name, active) VALUES ('Closed Co', 0)").id;
-  const nc = run("INSERT INTO companies (name, is_construction) VALUES ('Not Construction', 0)").id;
-  const ids = q.companies().map((c) => c.id);
+  const off = (await run("INSERT INTO companies (name, active) VALUES ('Closed Co', 0)")).id;
+  const nc = (await run("INSERT INTO companies (name, is_construction) VALUES ('Not Construction', 0)")).id;
+  const ids = (await q.companies()).map((c) => c.id);
   assert.ok(!ids.includes(off) && !ids.includes(nc));
 });
 
-test("sites: active only by default, all when asked", () => {
-  run("UPDATE mr_sites SET active=0 WHERE id=?", H.site("PPL", taj));
-  assert.deepEqual(q.sites(taj).map((s) => s.code), ["JVC", "AYL", "AWS"]);
-  assert.deepEqual(q.sites(taj, false).map((s) => s.code), ["JVC", "AYL", "PPL", "AWS"]);
-  assert.deepEqual(q.sites(-1), []);
+test("sites: active only by default, all when asked", async () => {
+  await run("UPDATE mr_sites SET active=0 WHERE id=?", await H.site("PPL", taj));
+  assert.deepEqual((await q.sites(taj)).map((s) => s.code), ["JVC", "AYL", "AWS"]);
+  assert.deepEqual((await q.sites(taj, false)).map((s) => s.code), ["JVC", "AYL", "PPL", "AWS"]);
+  assert.deepEqual(await q.sites(-1), []);
 });
 
-test("mr.ts re-exports requestStatus from queries", () => {
+test("mr.ts re-exports requestStatus from queries", async () => {
   assert.equal(mr.requestStatus, q.requestStatus);
-  assert.ok(all("SELECT 1").length === 1);
+  assert.ok((await all("SELECT 1")).length === 1);
+});
+
+test("strict pages: store keepers get only the store work, Accounts only Accounts", () => {
+  assert.deepEqual(ROLE_PAGES.store_keeper, ["receiving", "issue", "stock"]);
+  assert.deepEqual(ROLE_PAGES.accounts, ["accounts"]);
+});
+
+test("accountsOnly: Accounts role or page and nothing else; never Owner/Admin", () => {
+  assert.equal(q.accountsOnly(who({}, "accounts")), true);
+  assert.equal(q.accountsOnly(who({ pages: ["accounts"] })), true);
+  assert.equal(q.accountsOnly(who({ pages: ["accounts"] }, "accounts")), true);
+  assert.equal(q.accountsOnly(who({ pages: ["accounts", "pos"] }, "accounts")), false, "has another page");
+  assert.equal(q.accountsOnly(who({}, "accounts", "coordinator")), false, "has another role");
+  assert.equal(q.accountsOnly(who({ isAdmin: true }, "accounts")), false);
+  assert.equal(q.accountsOnly(nobody), false);
+});
+
+test("storeLimited / stockSites: a store keeper tied to stores sees only those; wider jobs see all", async () => {
+  const jvcKeeper = who({ pages: ["receiving", "issue", "stock"] }, ["store_keeper", JVC]);
+  assert.equal(q.storeLimited(jvcKeeper), true);
+  assert.deepEqual((await q.stockSites(H.madar, jvcKeeper)).map((s) => s.id), [JVC]);
+  assert.equal(q.storeLimited(who({}, "store_keeper")), false, "keeper of all stores");
+  assert.equal(q.storeLimited(who({ pages: ["receiving", "stock"] })), false, "pages only: every store");
+  assert.equal(q.storeLimited(who({}, ["store_keeper", JVC], "coordinator")), false);
+  assert.equal(q.storeLimited(who({ pages: ["reports"] }, ["store_keeper", JVC])), false);
+  assert.equal(q.storeLimited(admin), false);
+  assert.ok((await q.stockSites(H.madar, admin)).length > 1);
+});
+
+test("canSeeLpo: the priced LPO is for buyers, approvers and Accounts, not store keepers", () => {
+  assert.equal(q.canSeeLpo(admin), true);
+  assert.equal(q.canSeeLpo(who({}, "accounts")), true);
+  assert.equal(q.canSeeLpo(who({}, "coordinator")), true);
+  assert.equal(q.canSeeLpo(who({}, "purchase_approver")), true);
+  assert.equal(q.canSeeLpo(who({ pages: ["approvals"] })), true);
+  assert.equal(q.canSeeLpo(who({ pages: ["receiving", "issue", "stock"] }, ["store_keeper", JVC])), false);
+  assert.equal(q.canSeeLpo(who({ pages: ["receiving", "issue", "stock"] })), false);
+});
+
+test("canRaise: Owner/Admin always; anyone else only with the Raise requests tick", () => {
+  assert.equal(q.canRaise(admin), true);
+  assert.equal(q.canRaise(who({ pages: ["new_request"] })), true);
+  assert.equal(q.canRaise(who({ pages: ["stock", "receiving"] })), false);
+  assert.equal(q.canRaise(who({ pages: [] })), false);
 });

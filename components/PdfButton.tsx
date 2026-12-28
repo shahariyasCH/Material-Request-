@@ -15,7 +15,7 @@ export default function PdfButton({ href, name, label = "PDF", row, className = 
     return () => clearTimeout(t);
   }, [busy]);
   return (
-    <a href={`${href}${href.includes("?") ? "&" : "?"}dl=1`} className={className} aria-label={`Download ${name} as PDF`} title={`Download ${name} as PDF`}
+    <a href={`${href}${href.includes("?") ? "&" : "?"}dl=1`} className={className} aria-label={`${label}: download ${name}`} title={`Download ${name} as PDF`}
       onClick={(e) => { if (busy) e.preventDefault(); else setBusy(true); }}>
       {busy ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> : <Download className="size-3.5" aria-hidden />}{label}
     </a>

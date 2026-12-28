@@ -11,18 +11,18 @@ export type Batch = {
 };
 
 /** Batches with stock left. Filter by item and/or store; leave both out for the whole company. */
-export function batchesInStock(cid: number, opts: { itemId?: number; siteId?: number } = {}): Batch[] {
+export async function batchesInStock(cid: number, opts: { itemId?: number; siteId?: number } = {}): Promise<Batch[]> {
   const where = ["g.company_id=?"]; const args: any[] = [cid];
   if (opts.itemId) { where.push("pl.item_id=?"); args.push(opts.itemId); }
   if (opts.siteId) { where.push("g.site_id=?"); args.push(opts.siteId); }
-  const rows = all<any>(
+  const rows = await all<any>(
     `SELECT gl.id grn_line_id, g.number grn_number, p.number po_number, pl.item_id, i.name item_name, i.unit, i.is_tool, g.site_id, s.store_name,
             g.created_at received_at, gl.batch_date, gl.expiry_date, gl.qty_received, gl.expiry_alert_sent
      FROM mr_grn_lines gl JOIN mr_grns g ON g.id=gl.grn_id JOIN mr_po_lines pl ON pl.id=gl.po_line_id JOIN mr_pos p ON p.id=g.po_id
      JOIN mr_items i ON i.id=pl.item_id JOIN mr_sites s ON s.id=g.site_id
      WHERE ${where.join(" AND ")} AND gl.qty_received > 0 ORDER BY g.created_at DESC, gl.id DESC`, ...args);
   const bal = new Map<string, number>();
-  const balRows = all<any>(
+  const balRows = await all<any>(
     `SELECT item_id, site_id, SUM(qty) q FROM mr_stock_ledger WHERE company_id=? ${opts.itemId ? "AND item_id=?" : ""} ${opts.siteId ? "AND site_id=?" : ""} GROUP BY item_id, site_id`,
     ...[cid, opts.itemId, opts.siteId].filter((x) => x !== undefined));
   for (const b of balRows) bal.set(`${b.item_id}:${b.site_id}`, Math.max(0, Number(b.q)));
@@ -39,18 +39,18 @@ export function batchesInStock(cid: number, opts: { itemId?: number; siteId?: nu
 }
 
 /** In-stock batches that expire within `days` (or have expired), soonest first. */
-export function expiringBatches(cid: number, days: number, opts: { itemId?: number; siteId?: number } = {}): (Batch & { expired: boolean })[] {
+export async function expiringBatches(cid: number, days: number, opts: { itemId?: number; siteId?: number } = {}): Promise<(Batch & { expired: boolean })[]> {
   const limit = daysFromToday(days);
   const t = today();
-  return batchesInStock(cid, opts)
+  return (await batchesInStock(cid, opts))
     .filter((b) => b.expiry_date && b.expiry_date <= limit)
     .map((b) => ({ ...b, expired: b.expiry_date! < t }))
     .sort((a, b) => a.expiry_date!.localeCompare(b.expiry_date!));
 }
 
 /** For the issue form: the batches of one item in one store with an expiry date, the one to use first at the top. */
-export function issueOrder(cid: number, itemId: number, siteId: number): Batch[] {
-  return batchesInStock(cid, { itemId, siteId })
+export async function issueOrder(cid: number, itemId: number, siteId: number): Promise<Batch[]> {
+  return (await batchesInStock(cid, { itemId, siteId }))
     .filter((b) => b.expiry_date)
     .sort((a, b) => a.expiry_date!.localeCompare(b.expiry_date!));
 }

@@ -8,10 +8,9 @@ import { money, qtyFmt } from "@/lib/shared";
 const CHOICES = [
   { value: "approve", label: "Approve", on: "bg-emerald-600 text-white shadow-xs" },
   { value: "reject", label: "Reject", on: "bg-rose-600 text-white shadow-xs" },
-  { value: "skip", label: "Later", on: "bg-white text-slate-900 shadow-xs ring-1 ring-slate-900/10" },
 ];
 
-/** The per-line approval to buy (after the stock check): approve (possibly less), reject or skip each line that is not in stock. */
+/** The per-line approval to buy (after the stock check): approve (possibly less) or reject each line that is not in stock. */
 export default function ApproveForm({ requestId, lines, back }: { requestId: number; lines: any[]; back?: string }) {
   const pending = lines.filter((l) => l.status === "pending_approval");
   const [decision, setDecision] = useState<Record<number, string>>(() => Object.fromEntries(pending.map((l) => [l.id, "approve"])));
@@ -57,7 +56,7 @@ export default function ApproveForm({ requestId, lines, back }: { requestId: num
         })}
       </ul>
       <div className="mt-4 flex items-center justify-end gap-3 border-t border-slate-100 pt-4 max-sm:flex-col max-sm:items-stretch">
-        <span className="text-xs text-slate-500">Approve less by lowering the quantity. “Later” leaves the line pending.</span>
+        <span className="text-xs text-slate-500">Approve less by lowering the quantity. A rejected line needs a reason.</span>
         <button className="btn btn-success" type="submit">Save decisions</button>
       </div>
     </form>

@@ -14,14 +14,14 @@ export default async function EmailRequestPage({ searchParams }: { searchParams:
   if (sp.done) {
     return <EmailShell title={sp.err ? "Not done" : "Done"}><Flash sp={sp} /></EmailShell>;
   }
-  const c = checkLink(sp.t || "", "request");
+  const c = await checkLink(sp.t || "", "request");
   if (!c.ok) return <EmailShell title="This link cannot be used"><p className="text-sm text-slate-700">{c.reason}</p></EmailShell>;
   const rid = c.row.entity_id;
-  const cid = one<any>("SELECT company_id FROM mr_requests WHERE id=?", rid)?.company_id;
-  const req = cid ? getRequest(rid, cid) : null;
+  const cid = (await one<any>("SELECT company_id FROM mr_requests WHERE id=?", rid))?.company_id;
+  const req = cid ? await getRequest(rid, cid) : null;
   if (!req) return <EmailShell title="This link cannot be used"><p className="text-sm">This request no longer exists.</p></EmailShell>;
-  const me = userById(c.row.user_id);
-  const pending = getLines(rid).filter((l) => l.status === "pending_approval");
+  const me = await userById(c.row.user_id);
+  const pending = (await getLines(rid)).filter((l) => l.status === "pending_approval");
   const reject = sp.a === "reject";
   return (
     <EmailShell title={`${reject ? "Reject" : "Approve"} ${req.number}`}>

@@ -2,10 +2,12 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { decidePoAction, emailPoToSupplierAction, paymentAction, poTransitionAction, resendPoEmailAction, submitPoDraftAction, uploadProformaAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
+import { supplierLink } from "@/lib/agents";
+import CopyLink from "@/components/CopyLink";
 import { all } from "@/lib/db";
 import PdfButton from "@/components/PdfButton";
 import { lpoHtml } from "@/lib/lpo";
-import { canAccounts, canDecidePo, canLogPayment, canReports, canSeePos, canUploadProforma, companyHasPurchaseApprover, getPo, getPoLines, history, keepsSite, poCanEdit, poDocs, poTotals, usersWithRole, canPage, NO_PAGE, PO_OUT } from "@/lib/queries";
+import { canAccounts, canSeeBank, canDecidePo, canLogPayment, canReports, canSeePos, canUploadProforma, companyHasPurchaseApprover, getPo, getPoLines, history, keepsSite, poCanEdit, poDocs, poTotals, usersWithRole, canPage, NO_PAGE, PO_OUT } from "@/lib/queries";
 import { money, qtyFmt } from "@/lib/shared";
 import { fmtDateTime } from "@/lib/time";
 import { Badge, Dl, Flash, HistoryTable, PageHead } from "@/components/ui";
@@ -21,34 +23,42 @@ function Transition({ id, to, label, confirm, tone, reason }: { id: number; to: 
 
 export default async function PoPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
-  if (!canPage(ctx.who, "pos") && !canAccounts(ctx.who) && !(canPage(ctx.who, "approvals") && canDecidePo(ctx.cid, ctx.who))) redirect(NO_PAGE);
   const { id } = await params;
   const sp = await searchParams;
-  const po = getPo(Number(id), ctx.cid);
+  const po = await getPo(Number(id), ctx.cid);
   if (!po) notFound();
+  // Purchase Orders page, Accounts, the purchase approver, or whoever receives for this LPO's store (from Receiving).
+  const receives = canPage(ctx.who, "receiving") && keepsSite(ctx.who, po.site_id);
+  if (!canPage(ctx.who, "pos") && !canAccounts(ctx.who) && !receives && !(canPage(ctx.who, "approvals") && await canDecidePo(ctx.cid, ctx.who))) redirect(NO_PAGE);
   const w = ctx.who;
-  const lines = getPoLines(po.id);
+  // Store keeper here only to receive: sees the goods, not the prices, proforma or payment.
+  const goodsOnly = receives && !canPage(w, "pos") && !canAccounts(w) && !(canPage(w, "approvals") && await canDecidePo(ctx.cid, w));
+  const lines = await getPoLines(po.id);
   const edit = poCanEdit(w);
   const received = lines.reduce((s: number, l: any) => s + Number(l.received_qty), 0);
-  const grns = all<any>("SELECT g.*, u.name received_by_name FROM mr_grns g JOIN users u ON u.id=g.received_by WHERE g.po_id=? ORDER BY g.id", po.id);
-  const grnLines = all<any>("SELECT gl.*, pl.description, pl.unit FROM mr_grn_lines gl JOIN mr_po_lines pl ON pl.id=gl.po_line_id WHERE pl.po_id=?", po.id);
+  const grns = await all<any>("SELECT g.*, u.name received_by_name FROM mr_grns g JOIN users u ON u.id=g.received_by WHERE g.po_id=? ORDER BY g.id", po.id);
+  const grnLines = await all<any>("SELECT gl.*, pl.description, pl.unit FROM mr_grn_lines gl JOIN mr_po_lines pl ON pl.id=gl.po_line_id WHERE pl.po_id=?", po.id);
   const requests = [...new Map(lines.filter((l: any) => l.request_id).map((l: any) => [l.request_id, l.req_number])).entries()];
   const directLines = lines.filter((l: any) => !l.request_line_id).length;
   const s = po.status;
-  const docs = poDocs(po.id);
+  const allDocs = await poDocs(po.id);
+  const docs = allDocs.filter((d: any) => d.kind === "proforma");
+  const taxInvoices = allDocs.filter((d: any) => d.kind === "tax_invoice");
+  // Accounts agent: the supplier's private upload link (for whoever buys or pays; made the first time it is shown).
   const out = PO_OUT.includes(s);
+  const uploadLink = out && canUploadProforma(w) && !goodsOnly ? await supplierLink(ctx.cid, po.id) : null;
   const totals = poTotals(lines, Number(po.vat_rate));
   const hasEmail = !!String(po.supplier_email || "").trim();
   // Who decides this purchase, so someone without the button knows who it is waiting for
-  const deciders = s === "pending_approval" && !canDecidePo(ctx.cid, w)
-    ? usersWithRole(ctx.cid, companyHasPurchaseApprover(ctx.cid) ? "purchase_approver" : "request_approver") : [];
+  const deciders = s === "pending_approval" && !await canDecidePo(ctx.cid, w)
+    ? await usersWithRole(ctx.cid, await companyHasPurchaseApprover(ctx.cid) ? "purchase_approver" : "request_approver") : [];
 
   return (
     <div className="space-y-6">
       <PageHead title={<span className="flex items-center gap-3">{po.number} <Badge status={s} kind="po" /></span>}
         sub={`${po.supplier_name} · deliver to ${po.site_name} · raised by ${po.created_by_name} ${fmtDateTime(po.created_at)}`}>
-        <Link href={`/print/po/${po.id}`} target="_blank" className="btn">Print LPO</Link>
-        <a href={`/api/pdf/po/${po.id}`} target="_blank" className="btn">PDF</a>
+        {!goodsOnly && <Link href={`/print/po/${po.id}`} target="_blank" className="btn">Print LPO</Link>}
+        {!goodsOnly && <a href={`/api/pdf/po/${po.id}`} target="_blank" className="btn">PDF</a>}
         {edit && ["draft", "pending_approval", "rejected", "approved"].includes(s) && <Link href={`/pos/${po.id}/edit`} className="btn">{s === "draft" ? "Edit draft" : "Edit PO"}</Link>}
         {edit && s === "draft" && (
           <form action={submitPoDraftAction}><input type="hidden" name="id" value={po.id} /><button className="btn btn-primary" type="submit">{directLines ? "Submit for purchase approval" : "Submit and email to supplier"}</button></form>
@@ -66,7 +76,7 @@ export default async function PoPage({ params, searchParams }: { params: Promise
             <input type="hidden" name="id" value={po.id} /><button className="btn" type="submit">Send again</button>
           </form>
         )}
-        {canDecidePo(ctx.cid, w) && s === "pending_approval" && (
+        {await canDecidePo(ctx.cid, w) && s === "pending_approval" && (
           <>
             <form action={decidePoAction}><input type="hidden" name="id" value={po.id} /><input type="hidden" name="decision" value="approve" /><button className="btn btn-success" type="submit">Approve purchase</button></form>
             <form action={decidePoAction} data-confirm="Whoever raised it is told why." data-confirm-title={`Reject ${po.number}?`} data-confirm-ok="Reject purchase" data-confirm-tone="danger" data-confirm-reason="required">
@@ -88,24 +98,24 @@ export default async function PoPage({ params, searchParams }: { params: Promise
         )}
       </PageHead>
       <Flash sp={sp} />
-      {s === "draft" && (
+      {s === "draft" && !goodsOnly && (
         <div role="note" className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-700 ring-1 ring-slate-900/10">
           This PO is a <b>draft</b>. Nobody has been emailed. Check it, then press <b>{directLines ? "Submit for purchase approval" : "Submit and email to supplier"}</b>.
         </div>
       )}
-      {s === "approved" && (
+      {s === "approved" && !goodsOnly && (
         <div role="note" className="rounded-lg bg-sky-50 px-4 py-3 text-sm text-sky-900 ring-1 ring-sky-600/20">
           Ready to go to the supplier, but <b>not emailed yet</b>{hasEmail ? " (email was off or the address is not a real one)" : `: ${po.supplier_name} has no email address`}.
           {" "}{hasEmail ? <>Press <b>Email LPO to supplier</b>.</> : <>Add it on the <Link className="link" href={`/suppliers/${po.supplier_id}`}>supplier page</Link>, or send the LPO yourself and press <b>Mark sent to supplier</b>.</>}
         </div>
       )}
-      {out && s !== "closed" && !po.paid_at && (
+      {out && s !== "closed" && !po.paid_at && !goodsOnly && (
         <div role="note" className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-600/20">
           <b>Not paid yet.</b> {docs.length ? "The proforma invoice is with Accounts for payment." : "Waiting for the supplier's proforma invoice: upload it below when it comes, and Accounts are emailed."}
           {" "}The supplier delivers after payment (receiving is still possible if the goods come first).
         </div>
       )}
-      {s === "pending_approval" && !canDecidePo(ctx.cid, w) && (
+      {s === "pending_approval" && !await canDecidePo(ctx.cid, w) && (
         <div role="note" className="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-900 ring-1 ring-amber-600/20">
           Waiting for purchase approval by <b>{deciders.map((d) => d.name).join(", ") || "nobody yet"}</b>{deciders.length ? ", who was emailed" : ""}.
           {" "}Only the purchase approver can approve purchases{w.isAdmin ? <>: change who that is in <Link className="link" href="/settings">Settings → Access &amp; roles</Link></> : ""}.
@@ -114,30 +124,40 @@ export default async function PoPage({ params, searchParams }: { params: Promise
 
       <section className="card">
         <Dl items={[
-          ["Supplier", <span key="s"><Link className="link" href={`/suppliers/${po.supplier_id}`}>{po.supplier_name}</Link>{po.supplier_phone ? ` · ${po.supplier_phone}` : ""}</span>], ["Deliver to", `${po.site_name} (${po.store_name})`],
+          ["Supplier", <span key="s">{goodsOnly ? po.supplier_name : <Link className="link" href={`/suppliers/${po.supplier_id}`}>{po.supplier_name}</Link>}{po.supplier_phone ? ` · ${po.supplier_phone}` : ""}</span>], ["Deliver to", `${po.site_name} (${po.store_name})`],
           ["Requests", <span key="r">{requests.map(([rid, num], i) => <span key={rid}>{i ? ", " : ""}<Link className="link" href={`/requests/${rid}`}>{num}</Link></span>)}{directLines ? <span className="text-slate-600">{requests.length ? " · " : ""}{directLines} line{directLines === 1 ? "" : "s"} bought directly (no request), into stock</span> : null}</span>],
           ["Payment terms", po.payment_terms], ["Delivery date", po.delivery_date], ["Contact person", po.contact_person],
           ["Quotation", po.quotation_ref ? `${po.quotation_ref}${po.quotation_date ? ` (${po.quotation_date})` : ""}` : ""], ["Notes", po.notes],
           ["Purchase decision", po.decided_at ? `${s === "rejected" ? "Rejected" : "Approved"} by ${po.decided_by_name} ${fmtDateTime(po.decided_at)}` : "Waiting"],
-          ["Rejection reason", po.reject_reason], ["Sent", fmtDateTime(po.sent_at)], ["Supplier email", po.supplier_email],
+          ["Rejection reason", po.reject_reason], ["Sent", fmtDateTime(po.sent_at)], ["Supplier email", po.supplier_email], ["CC copies to", po.cc_emails],
+          ["Supplier bank account", canSeeBank(w) && po.supplier_bank ? <span key="bank" className="whitespace-pre-line">{po.supplier_bank}</span> : ""],
           ["Total incl. VAT", `AED ${money(totals.grand)}`],
           ["Proforma invoice", docs.length ? `${docs[0].doc_ref ? `No. ${docs[0].doc_ref} · ` : ""}${docs[0].amount != null ? `AED ${money(docs[0].amount)} · ` : ""}uploaded ${fmtDateTime(docs[0].uploaded_at)}` : out ? "Not received yet" : ""],
           ["Payment", po.payment_ref ? `${po.payment_ref} (${fmtDateTime(po.paid_at)})` : out ? "Not paid yet" : ""],
-        ]} />
+          ["Tax invoice", taxInvoices.length ? `${taxInvoices[0].doc_ref ? `No. ${taxInvoices[0].doc_ref} · ` : ""}${taxInvoices[0].amount != null ? `AED ${money(taxInvoices[0].amount)} · ` : ""}uploaded ${fmtDateTime(taxInvoices[0].uploaded_at)}` : ""],
+        ].filter(([k]) => !goodsOnly || !["Payment terms", "Quotation", "Purchase decision", "Rejection reason", "Supplier email", "CC copies to", "Supplier bank account", "Total incl. VAT", "Proforma invoice", "Payment", "Tax invoice"].includes(k as string)) as [string, React.ReactNode][]} />
       </section>
 
-      {out && (docs.length > 0 || canUploadProforma(w)) && (
+      {out && !goodsOnly && (allDocs.length > 0 || canUploadProforma(w)) && (
         <section className="card" id="proforma">
-          <h2 className="card-title">Proforma invoice</h2>
-          <p className="mb-4 text-sm text-slate-600">The supplier sends a proforma invoice against this LPO. Upload it here: it is saved on the LPO and emailed to the Accounts team, who pay it.</p>
-          {docs.length > 0 && (
+          <h2 className="card-title" id="invoices">Supplier invoices</h2>
+          <p className="mb-4 text-sm text-slate-600">The supplier&apos;s proforma invoice (to pay) and, after delivery, the tax invoice. Each one is saved on the LPO and emailed to the Accounts team.</p>
+          {uploadLink && (
+            <div className="mb-4 rounded-lg bg-indigo-50/60 p-3 ring-1 ring-indigo-600/10">
+              <div className="mb-2 text-sm text-indigo-950"><b>Supplier upload link</b> · the supplier uploads the proforma and the tax invoice here, no sign-in. It is in the LPO email; you can also send it by WhatsApp.</div>
+              <CopyLink path={uploadLink} label="Supplier upload link" />
+            </div>
+          )}
+          {allDocs.length > 0 && (
             <ul className="mb-4 divide-y divide-slate-100 rounded-lg ring-1 ring-slate-900/5">
-              {docs.map((d: any, i: number) => (
+              {allDocs.map((d: any) => (
                 <li key={d.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-sm">
-                  <a className="link font-medium" href={`/api/file/${d.file}`} target="_blank" rel="noreferrer">{d.original_name || `Proforma ${d.id}`}</a>
+                  <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${d.kind === "tax_invoice" ? "bg-emerald-50 text-emerald-700" : "bg-sky-50 text-sky-700"}`}>{d.kind === "tax_invoice" ? "Tax invoice" : "Proforma"}</span>
+                  <a className="link font-medium" href={`/api/file/${d.file}`} target="_blank" rel="noreferrer">{d.original_name || `${d.kind === "tax_invoice" ? "Tax invoice" : "Proforma"} ${d.id}`}</a>
                   {d.doc_ref && <span>No. {d.doc_ref}</span>}
                   {d.amount != null && <span className={Math.abs(Number(d.amount) - totals.grand) > 0.009 ? "font-medium text-amber-700" : ""}>AED {money(d.amount)}{Math.abs(Number(d.amount) - totals.grand) > 0.009 ? ` (LPO total AED ${money(totals.grand)})` : ""}</span>}
-                  <span className="text-slate-500">{d.uploaded_by_name} · {fmtDateTime(d.uploaded_at)}{i === 0 && docs.length > 1 ? " · latest" : ""}</span>
+                  {d.doc_date && <span>{d.doc_date}</span>}
+                  <span className="text-slate-500">{d.uploaded_by_name} · {fmtDateTime(d.uploaded_at)}{d.kind === "proforma" && d.id === docs[0]?.id && docs.length > 1 ? " · latest" : ""}</span>
                   {d.notes && <span className="w-full text-xs text-slate-500">{d.notes}</span>}
                 </li>
               ))}
@@ -146,10 +166,12 @@ export default async function PoPage({ params, searchParams }: { params: Promise
           {canUploadProforma(w) && s !== "closed" && (
             <form action={uploadProformaAction} encType="multipart/form-data" className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
               <input type="hidden" name="id" value={po.id} />
-              <div className="sm:col-span-4"><label className="label" htmlFor="pi_file">{docs.length ? "Revised proforma (PDF or photo) *" : "Proforma invoice (PDF or photo) *"}</label><input id="pi_file" name="file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required className="input" /></div>
-              <div className="sm:col-span-2"><label className="label" htmlFor="pi_ref">Proforma no.</label><input id="pi_ref" name="doc_ref" className="input" /></div>
+              <div className="sm:col-span-2"><label className="label" htmlFor="pi_kind">Type</label>
+                <select id="pi_kind" name="kind" className="input" defaultValue="proforma"><option value="proforma">{docs.length ? "Revised proforma" : "Proforma invoice"}</option><option value="tax_invoice">Tax invoice</option></select></div>
+              <div className="sm:col-span-3"><label className="label" htmlFor="pi_file">File (PDF or photo) *</label><input id="pi_file" name="file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" required className="input" /></div>
+              <div className="sm:col-span-2"><label className="label" htmlFor="pi_ref">Invoice no.</label><input id="pi_ref" name="doc_ref" className="input" /></div>
               <div className="sm:col-span-2"><label className="label" htmlFor="pi_amt">Amount (AED)</label><input id="pi_amt" name="amount" type="number" step="any" min="0" className="input" placeholder={money(totals.grand)} /></div>
-              <div className="sm:col-span-2"><label className="label" htmlFor="pi_notes">Note</label><input id="pi_notes" name="notes" className="input" /></div>
+              <div className="sm:col-span-1"><label className="label" htmlFor="pi_notes">Note</label><input id="pi_notes" name="notes" className="input" /></div>
               <div className="sm:col-span-2"><button className="btn btn-primary w-full" type="submit">Upload &amp; email Accounts</button></div>
             </form>
           )}
@@ -208,12 +230,14 @@ export default async function PoPage({ params, searchParams }: { params: Promise
         </section>
       )}
 
-      <section className="card overflow-x-auto">
-        <h2 className="card-title">LPO</h2>
-        <div className="rounded border border-slate-200 p-4" dangerouslySetInnerHTML={{ __html: lpoHtml(po.id, ctx.cid) }} />
-      </section>
+      {!goodsOnly && (
+        <section className="card overflow-x-auto">
+          <h2 className="card-title">LPO</h2>
+          <div className="rounded border border-slate-200 p-4" dangerouslySetInnerHTML={{ __html: await lpoHtml(po.id, ctx.cid) }} />
+        </section>
+      )}
 
-      <section className="card"><h2 className="card-title">History</h2><HistoryTable rows={history("po", po.id)} /></section>
+      <section className="card"><h2 className="card-title">History</h2><HistoryTable rows={await history("po", po.id)} /></section>
     </div>
   );
 }

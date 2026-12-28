@@ -9,20 +9,46 @@
     links and the current place. Status colours always come with a dot/icon + label.
 */
 @theme {
+  /* Greys darkened a little so small text passes WCAG AA contrast (4.5:1) on white and on the page background. */
+  --color-slate-400: #5d6f88;
+  --color-slate-500: #57687f;
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, "Segoe UI", Roboto, Arial, sans-serif;
+  /* Headings in a serif, as in the reference design. */
+  --font-display: var(--font-playfair), Georgia, "Times New Roman", serif;
+  /* The brand blue-grey of the reference design. It replaces Tailwind's indigo, so every indigo in the app follows it.
+     White on 600 and 700 on white both pass WCAG AA. */
+  --color-indigo-50: #f1f3f8;
+  --color-indigo-100: #e3e6f0;
+  --color-indigo-200: #c8cde0;
+  --color-indigo-300: #a5adc9;
+  --color-indigo-400: #808aad;
+  --color-indigo-500: #667196;
+  --color-indigo-600: #556086;
+  --color-indigo-700: #485274;
+  --color-indigo-800: #3c4460;
+  --color-indigo-900: #32384f;
+  --color-indigo-950: #22263a;
+  --color-violet-600: #6a5f8e;
+  /* Warm sand for the one main action of a screen and the chosen tab. Dark text on it (7:1). */
+  --color-sand-100: #f7eee8;
+  --color-sand-200: #eedccf;
+  --color-sand-300: #e2c6b4;
+  --color-sand-400: #d6b29d;
+  --color-sand-ink: #3b2e28;
   --shadow-xs: 0 1px 2px 0 rgb(16 24 40 / 0.05);
   --shadow-card: 0 1px 2px 0 rgb(16 24 40 / 0.04), 0 1px 3px 0 rgb(16 24 40 / 0.04);
   --shadow-pop: 0 12px 32px -8px rgb(16 24 40 / 0.18), 0 4px 8px -4px rgb(16 24 40 / 0.06);
 }
 
 html { color-scheme: light; }
-body { position: relative; background: #f6f7f9; color: #0f172a; font-feature-settings: "cv11", "ss01"; }
+:root { --page-bg: #eef0f6; }
+body { position: relative; background: var(--page-bg); color: #0f172a; font-feature-settings: "cv11", "ss01"; }
 .root { isolation: isolate; }
 
 @layer components {
   /* surfaces */
-  .card { @apply rounded-xl bg-white p-5 shadow-card ring-1 ring-slate-900/[0.06]; }
-  .card-flush { @apply overflow-hidden rounded-xl bg-white shadow-card ring-1 ring-slate-900/[0.06]; }
+  .card { @apply rounded-2xl bg-white p-5 shadow-card ring-1 ring-slate-900/[0.06]; }
+  .card-flush { @apply overflow-hidden rounded-2xl bg-white shadow-card ring-1 ring-slate-900/[0.06]; }
   .card-title { @apply mb-4 text-[15px] font-semibold tracking-tight text-slate-900; }
   .card-sub { @apply -mt-3 mb-4 text-[13px] text-slate-500; }
 
@@ -50,7 +76,7 @@ body { position: relative; background: #f6f7f9; color: #0f172a; font-feature-set
       focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600
       disabled:cursor-not-allowed disabled:opacity-50;
   }
-  .btn-primary { @apply bg-indigo-600 text-white ring-0 hover:bg-indigo-500; }
+  .btn-primary { @apply bg-sand-300 text-sand-ink ring-0 hover:bg-sand-400; }
   .btn-success { @apply bg-emerald-600 text-white ring-0 hover:bg-emerald-500; }
   .btn-danger { @apply bg-rose-600 text-white ring-0 hover:bg-rose-500; }
   .btn-ghost { @apply bg-transparent shadow-none ring-0 hover:bg-slate-100; }
@@ -86,6 +112,12 @@ body { position: relative; background: #f6f7f9; color: #0f172a; font-feature-set
 .anim-overlay { animation: overlay-in 150ms ease-out; }
 .anim-content { animation: content-in 160ms cubic-bezier(.16, 1, .3, 1); }
 .anim-drawer { animation: drawer-in 200ms cubic-bezier(.16, 1, .3, 1); }
+
+/* Phones and tablets: the page title is shown in the top bar, the main action sits at the bottom. */
+@media (max-width: 1023px) {
+  main .page-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  main:has(.bottom-action) { padding-bottom: 7.5rem; }
+}
 
 /* Phones: 16px text in boxes, so iPhone Safari does not zoom the page when a box is tapped */
 @media (max-width: 639px) {
@@ -160,3 +192,74 @@ body { position: relative; background: #f6f7f9; color: #0f172a; font-feature-set
   body { background: #fff; }
   @page { margin: 12mm; }
 }
+
+/* Voice assist orb: a blue sphere with a slow light wave inside; it breathes while listening and moves while speaking. */
+.orb {
+  position: relative; overflow: hidden; border-radius: 9999px; isolation: isolate;
+  background: radial-gradient(circle at 34% 28%, #ffffff 0%, #e0f2fe 20%, #93c5fd 46%, #3b82f6 74%, #1d4ed8 100%);
+  box-shadow: 0 12px 28px -10px rgba(37, 99, 235, .6), inset 0 -10px 20px rgba(30, 64, 175, .35), inset 0 6px 14px rgba(255, 255, 255, .55);
+  transition: filter .3s, transform .3s;
+}
+.orb-wave {
+  position: absolute; left: -55%; width: 210%; height: 210%; border-radius: 43%;
+  background: rgba(255, 255, 255, .5); animation: orb-swirl 9s linear infinite; pointer-events: none;
+}
+.orb-wave.one { top: 52%; }
+.orb-wave.two { top: 60%; background: rgba(224, 242, 254, .55); border-radius: 40%; animation-duration: 13s; animation-direction: reverse; }
+.orb[data-state="listen"] { animation: orb-breathe 1.3s ease-in-out infinite; }
+.orb[data-state="speak"] { animation: orb-talk .45s ease-in-out infinite alternate; }
+.orb[data-state="speak"] .orb-wave { animation-duration: 2.6s; }
+.orb[data-state="think"] .orb-wave { animation-duration: 1.4s; }
+.orb[data-state="paused"], .orb[data-state=""] { filter: saturate(.55) brightness(1.04); }
+@keyframes orb-swirl { to { transform: rotate(360deg); } }
+@keyframes orb-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.09); } }
+@keyframes orb-talk { from { transform: scale(.96); } to { transform: scale(1.05); } }
+@media (prefers-reduced-motion: reduce) { .orb, .orb-wave { animation: none !important; } }
+
+/* Phone settings sheet slides up from the bottom. */
+@keyframes sheet-in { from { transform: translateY(100%); } to { transform: translateY(0); } }
+.anim-sheet { animation: sheet-in 220ms cubic-bezier(.2,.8,.2,1); }
+@media (prefers-reduced-motion: reduce) { .anim-sheet, .anim-overlay { animation: none; } }
+
+/* Instant feedback (components/BusyFeedback.tsx): a thin bar while the next page loads, a spinner on the pressed button. */
+.busy-bar { position: fixed; inset: 0 0 auto 0; z-index: 100; height: 3px; overflow: hidden; background: rgb(79 70 229 / .15); pointer-events: none; }
+.busy-bar::before { content: ""; position: absolute; inset: 0; width: 40%; background: rgb(79 70 229); animation: busy-slide 1s ease-in-out infinite; }
+@keyframes busy-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+button[aria-busy="true"] { position: relative; color: transparent !important; cursor: progress; }
+button[aria-busy="true"] > * { visibility: hidden; }
+button[aria-busy="true"]::after { content: ""; position: absolute; inset: 0; margin: auto; width: 1.25rem; height: 1.25rem; border-radius: 9999px;
+  border: 2.5px solid rgb(148 163 184 / .5); border-top-color: rgb(51 65 85); animation: orb-swirl .7s linear infinite; }
+.btn-primary[aria-busy="true"]::after { border-color: rgb(255 255 255 / .4); border-top-color: #fff; }
+@media (prefers-reduced-motion: reduce) { .busy-bar::before { animation: none; width: 100%; } button[aria-busy="true"]::after { animation-duration: 2s; } }
+
+/* The AI agent (components/AgentOrb.tsx): the orb on every page, the stage it opens, and the papers that fan out of it. */
+.agent-fab { position: fixed; right: 1rem; bottom: calc(var(--tabbar) + 1rem + env(safe-area-inset-bottom)); z-index: 30; border-radius: 9999px; transition: transform .2s; }
+.agent-fab:hover { transform: scale(1.07); }
+.agent-fab:focus-visible, .orb-halo:focus-visible { outline: 3px solid var(--color-indigo-700); outline-offset: 4px; }
+@media (max-width: 1023px) {
+  main:has(.bottom-action) ~ .agent-fab { bottom: calc(5.25rem + env(safe-area-inset-bottom)); }
+  main:has(.form-actions) ~ .agent-fab { bottom: calc(var(--tabbar) + 5.5rem); }
+  body:has(main :is(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea):focus) .agent-fab { visibility: hidden; }
+}
+.agent-stage {
+  position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; outline: none;
+  background: radial-gradient(60rem 30rem at 50% 8rem, #dbeafe 0%, rgba(219, 234, 254, 0) 70%), var(--page-bg);
+  animation: stage-in .28s cubic-bezier(.2, .8, .2, 1);
+}
+@media (min-width: 1024px) { .agent-stage { left: 16rem; } }
+@keyframes stage-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+.orb-halo { position: relative; }
+.orb-halo::before, .orb-halo::after { content: ""; position: absolute; inset: 0; border-radius: 9999px; border: 2px solid rgba(59, 130, 246, .45); opacity: 0; pointer-events: none; }
+.orb-halo[data-state="listen"]::before, .orb-halo[data-state="listen"]::after { animation: halo 2s ease-out infinite; }
+.orb-halo[data-state="listen"]::after { animation-delay: 1s; }
+@keyframes halo { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(1.35); } }
+.doc-fan { display: flex; gap: .9rem; overflow-x: auto; scroll-snap-type: x proximity; padding: 1rem 1rem 2.25rem; margin-inline: -1rem; }
+.doc-fan::before, .doc-fan::after { content: ""; margin: auto; } /* centres a short row, still scrolls a long one */
+.doc-card { flex: 0 0 auto; width: 11.5rem; scroll-snap-align: center; transform: translateY(var(--drop)) rotate(var(--turn)); transform-origin: 50% 0; transition: transform .2s; animation: doc-out .55s cubic-bezier(.2, .9, .25, 1.1) backwards; animation-delay: calc(var(--i) * 80ms); }
+.doc-card:hover, .doc-card:focus-within { transform: translateY(-4px); }
+@keyframes doc-out { from { opacity: 0; transform: translateY(-9rem) scale(.25); } }
+.rise { animation: rise .35s ease-out backwards; animation-delay: calc(var(--i) * 45ms); }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+.bar-grow { transform-origin: 0 50%; animation: bar-grow .6s ease-out backwards; animation-delay: calc(var(--i) * 60ms); }
+@keyframes bar-grow { from { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .agent-stage, .orb-halo::before, .orb-halo::after, .doc-card, .rise, .bar-grow { animation: none; } }

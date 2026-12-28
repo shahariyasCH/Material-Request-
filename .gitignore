@@ -49,3 +49,4 @@ next-env.d.ts
 /.next-old/
 /.next-build/
 !.env.example
+/.next-check/

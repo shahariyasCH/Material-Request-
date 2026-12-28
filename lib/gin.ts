@@ -14,17 +14,17 @@ const FONT = "Arial,Helvetica,sans-serif";
 /** "19/12/2026" */
 const ddmmyyyy = (s?: string | null) => (s ? s.slice(0, 10).split("-").reverse().join("/") : "");
 
-export function getGin(id: number, cid: number) {
-  return one<any>(
+export async function getGin(id: number, cid: number) {
+  return await one<any>(
     `SELECT g.*, r.number req_number, r.submitted_at req_date, r.id req_id, r.type req_type, s.code site_code, s.name site_name, s.store_name,
             ss.store_name source_store, ss.code source_code, u.name requester_name, ib.name issued_by_name, vb.name verified_by_name, ab.name authorised_by_name
      FROM mr_gins g JOIN mr_requests r ON r.id=g.request_id JOIN mr_sites s ON s.id=g.site_id LEFT JOIN mr_sites ss ON ss.id=g.source_site_id
      JOIN users u ON u.id=r.requested_by JOIN users ib ON ib.id=g.issued_by LEFT JOIN users vb ON vb.id=g.verified_by LEFT JOIN users ab ON ab.id=g.authorised_by
      WHERE g.id=? AND g.company_id=?`, id, cid);
 }
-export const ginLines = (ginId: number) => all<any>("SELECT * FROM mr_gin_lines WHERE gin_id=? ORDER BY id", ginId);
-export function ginsForRequest(requestId: number) {
-  return all<any>(
+export const ginLines = async (ginId: number) => await all<any>("SELECT * FROM mr_gin_lines WHERE gin_id=? ORDER BY id", ginId);
+export async function ginsForRequest(requestId: number) {
+  return await all<any>(
     `SELECT g.*, ib.name issued_by_name, (SELECT COUNT(*) FROM mr_gin_lines WHERE gin_id=g.id) n_lines, ss.store_name source_store
      FROM mr_gins g JOIN users ib ON ib.id=g.issued_by LEFT JOIN mr_sites ss ON ss.id=g.source_site_id WHERE g.request_id=? ORDER BY g.id`, requestId);
 }
@@ -32,10 +32,10 @@ export function ginsForRequest(requestId: number) {
 const bar = (t: string) => `<div style="background:${NAVY};color:#fff;font:bold 13px ${FONT};padding:7px 8px;margin-top:16px">${t}</div>`;
 const box = (on: boolean) => `<span style="display:inline-block;width:11px;height:11px;border:1px solid #333;margin-right:5px;vertical-align:-1px;text-align:center;font:bold 10px/11px ${FONT}">${on ? "✓" : "&nbsp;"}</span>`;
 
-export function ginHtml(id: number, cid: number): string {
-  const g = getGin(id, cid);
+export async function ginHtml(id: number, cid: number): Promise<string> {
+  const g = await getGin(id, cid);
   if (!g) return "";
-  const lines = ginLines(id);
+  const lines = await ginLines(id);
   const field = (label: string, value: string) =>
     `<td style="padding:6px 8px;font:bold 12px ${FONT};width:17%;vertical-align:bottom;border-bottom:1px solid ${RULE}">${label}</td>
      <td style="padding:6px 8px;font:12px ${FONT};width:33%;vertical-align:bottom;border-bottom:1px solid ${RULE}"><span style="display:block;border-bottom:1px solid #333;min-height:15px">${value}</span></td>`;

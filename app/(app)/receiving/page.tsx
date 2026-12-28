@@ -1,28 +1,28 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { AlertTriangle, CircleCheck, CircleX, PackageCheck, Search, Truck } from "lucide-react";
+import { AlertTriangle, CircleCheck, CircleX, Mic, PackageCheck, Search, Truck } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
-import { canManage, canSeePos, isStoreKeeper, canPage, NO_PAGE } from "@/lib/queries";
+import { canManage, canSeeLpo, canSeePos, isStoreKeeper, canPage, NO_PAGE } from "@/lib/queries";
 import { gateCheck, grnLog, receivingSites, waitingPos } from "@/lib/receiving";
 import { qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
 import PdfButton from "@/components/PdfButton";
-import { Badge, Empty, Flash, PageHead, Tile } from "@/components/ui";
+import { AlertBar, Badge, BottomAction, Empty, Flash, PageHead, Segments, Tile } from "@/components/ui";
 
 export default async function ReceivingPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
   const w = ctx.who;
   if (!canPage(w, "receiving")) redirect(NO_PAGE);
   const sp = await searchParams;
-  const stores = receivingSites(ctx.cid, w);
+  const stores = await receivingSites(ctx.cid, w);
   const store = Number(sp.store) || 0;
   const ids = store && stores.some((s) => s.id === store) ? [store] : stores.map((s) => s.id);
-  const waiting = waitingPos(ctx.cid, ids);
+  const waiting = await waitingPos(ctx.cid, ids);
   const gateText = String(sp.gate || "").trim();
-  const gate = gateText ? gateCheck(ctx.cid, ids, gateText) : null;
+  const gate = gateText ? await gateCheck(ctx.cid, ids, gateText) : null;
   const rejectedOnly = sp.show === "rejected";
-  const log = grnLog(ctx.cid, ids, { days: 60, rejectedOnly });
-  const rejected30 = grnLog(ctx.cid, ids, { days: 30, rejectedOnly: true });
+  const log = await grnLog(ctx.cid, ids, { days: 60, rejectedOnly });
+  const rejected30 = await grnLog(ctx.cid, ids, { days: 30, rejectedOnly: true });
   const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
   const grnsWeek = new Set(log.filter((l) => l.created_at.slice(0, 10) >= weekAgo).map((l) => l.grn_id)).size;
   const q = (o: Record<string, string>) => {
@@ -33,14 +33,14 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
 
   return (
     <div className="space-y-6">
-      <PageHead title="Receiving" sub="Goods arriving at your store: receive them against their LPO, say exactly where they were placed, and turn away anything wet, torn or damaged." />
+      <PageHead title="Receiving" sub="Check in deliveries that arrive at your store.">
+        <Link href="/receiving/chat" className="btn btn-primary max-lg:hidden"><Mic className="size-4" aria-hidden />Receive by chat</Link>
+      </PageHead>
       <Flash sp={sp} />
       {stores.length > 1 && (
-        <nav aria-label="Store" className="flex flex-wrap gap-1.5">
-          <Link href={q({ store: "" })} aria-current={!store ? "page" : undefined} className={`btn btn-sm ${!store ? "btn-primary" : ""}`}>All stores</Link>
-          {stores.map((s) => <Link key={s.id} href={q({ store: String(s.id) })} aria-current={store === s.id ? "page" : undefined} className={`btn btn-sm ${store === s.id ? "btn-primary" : ""}`}>{s.store_name}</Link>)}
-        </nav>
+        <Segments label="Store" items={[{ href: q({ store: "" }), label: "All stores", active: !store }, ...stores.map((s) => ({ href: q({ store: String(s.id) }), label: s.store_name, active: store === s.id }))]} />
       )}
+      {waiting.some((p) => p.overdue) && <div className="lg:hidden"><AlertBar href="#waiting-h">{waiting.filter((p) => p.overdue).length} deliver{waiting.filter((p) => p.overdue).length === 1 ? "y is" : "ies are"} late</AlertBar></div>}
       <section className="card space-y-3" aria-labelledby="gate-h" data-testid="gate-check">
         <div className="flex items-start gap-3">
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-600"><Truck className="size-5" aria-hidden /></span>
@@ -91,14 +91,14 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
         )}
       </section>
 
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 max-lg:hidden lg:grid-cols-4">
         <Tile label="Waiting to be received" value={waiting.length} note="Approved LPOs with goods still to come" />
         <Tile label="Delivery overdue" value={waiting.filter((p) => p.overdue).length} warn={waiting.some((p) => p.overdue)} note="Past the LPO's delivery date" />
         <Tile label="Received this week" value={grnsWeek} note="Goods-received notes (GRN)" />
         <Tile label="Rejected / damaged" value={rejected30.length} warn={rejected30.length > 0} note="Lines in the last 30 days" href={q({ show: "rejected" })} />
       </div>
 
-      <section className="card-flush">
+      <section className="card-flush scroll-mt-24" id="waiting-h">
         <div className="border-b border-slate-100 px-5 py-4">
           <h2 className="text-[15px] font-semibold text-slate-900">Waiting to be received</h2>
           <p className="text-sm text-slate-500">Earliest expected delivery first. Open one to log what arrived.</p>
@@ -110,7 +110,7 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
               <tbody>
                 {waiting.map((p) => (
                   <tr key={p.id}>
-                    <td className="whitespace-nowrap"><Link className="font-semibold text-slate-900 hover:text-indigo-600" href={`/pos/${p.id}`}>{p.number}</Link>{canSeePos(w) && <div className="mt-1.5"><PdfButton row href={`/api/pdf/po/${p.id}`} name={p.number} /></div>}</td>
+                    <td className="whitespace-nowrap"><Link className="font-semibold text-slate-900 hover:text-indigo-600" href={`/pos/${p.id}`}>{p.number}</Link>{canSeeLpo(w) && <div className="mt-1.5"><PdfButton row href={`/api/pdf/po/${p.id}`} name={p.number} /></div>}</td>
                     <td>{p.supplier_name}{p.supplier_phone ? <div className="text-xs text-slate-500">{p.supplier_phone}</div> : null}</td>
                     <td>{p.store_name}</td>
                     <td className="whitespace-nowrap">{p.delivery_date ? <span className={p.overdue ? "inline-flex items-center gap-1 font-semibold text-rose-700" : ""}>{p.overdue && <AlertTriangle className="size-3.5" aria-hidden />}{fmtDate(p.delivery_date)}{p.overdue ? " · overdue" : ""}</span> : <span className="text-slate-400">Not set</span>}</td>
@@ -158,6 +158,7 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
           </div>
         )}
       </section>
+      <BottomAction href="/receiving/chat"><Mic className="size-5" aria-hidden />Receive by chat</BottomAction>
     </div>
   );
 }

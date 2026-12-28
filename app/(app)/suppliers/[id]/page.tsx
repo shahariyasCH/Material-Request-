@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { saveSupplierAction, setSupplierActiveAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
-import { canSeeSuppliers, canSettings, poCanEdit, canPage, NO_PAGE } from "@/lib/queries";
+import { canSeeBank, canSettings, poCanEdit, canPage, NO_PAGE } from "@/lib/queries";
 import { money, qtyFmt } from "@/lib/shared";
 import { supplierDetail } from "@/lib/suppliers";
 import { fmtDate, fmtDateTime } from "@/lib/time";
@@ -15,7 +15,7 @@ export default async function SupplierPage({ params, searchParams }: { params: P
   if (!canPage(w, "suppliers") && !canPage(w, "pos")) redirect(NO_PAGE);
   const { id } = await params;
   const sp = await searchParams;
-  const d = supplierDetail(ctx.cid, Number(id));
+  const d = await supplierDetail(ctx.cid, Number(id));
   if (!d) notFound();
   const { sup } = d;
   const canEdit = poCanEdit(w) || canSettings(w);
@@ -41,7 +41,8 @@ export default async function SupplierPage({ params, searchParams }: { params: P
         <Dl items={[
           ["Contact person", sup.contact_person || "—"], ["Phone", sup.phone || "—"], ["Email", sup.email || "—"],
           ["TRN", sup.trn || "—"], ["Trade licence no.", sup.trade_licence || "—"], ["Address", sup.address || "—"],
-        ]} />
+          ...(canSeeBank(w) ? [["Bank account", sup.bank_account ? <span key="b" className="whitespace-pre-line">{sup.bank_account}</span> : "—"] as [string, React.ReactNode]] : []),
+        ] as [string, React.ReactNode][]} />
       </section>
 
       <section className="card-flush">
@@ -88,7 +89,7 @@ export default async function SupplierPage({ params, searchParams }: { params: P
         <section className="card">
           <h2 className="card-title">History</h2>
           <p className="card-sub">Changes to this supplier and everything that happened on its POs.</p>
-          <div className="max-h-[28rem] overflow-y-auto pr-1"><HistoryTable rows={history} /></div>
+          <div className="max-h-[28rem] overflow-y-auto pr-1" tabIndex={0} role="region" aria-label="Price history"><HistoryTable rows={history} /></div>
         </section>
       </div>
 
@@ -97,7 +98,7 @@ export default async function SupplierPage({ params, searchParams }: { params: P
           <h2 className="card-title">Edit supplier</h2>
           <form action={saveSupplierAction} className="space-y-4">
             <input type="hidden" name="id" value={sup.id} />
-            <SupplierFields s={sup} />
+            <SupplierFields s={sup} bank={canSeeBank(w)} />
             <div className="flex flex-wrap justify-end gap-2">
               <button className="btn btn-primary" type="submit">Save supplier</button>
             </div>

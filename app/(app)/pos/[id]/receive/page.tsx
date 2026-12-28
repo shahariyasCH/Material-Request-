@@ -18,16 +18,16 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
   const ctx = await requireCtx();
   const { id } = await params;
   const sp = await searchParams;
-  const po = getPo(Number(id), ctx.cid);
+  const po = await getPo(Number(id), ctx.cid);
   if (!po) notFound();
   if (!keepsSite(ctx.who, po.site_id)) redirect(`/pos/${po.id}?err=Only the store keeper of the PO's site, or a manager, can receive.`);
   if (!["approved", "sent", "confirmed", "partially_delivered"].includes(po.status)) redirect(`/pos/${po.id}?err=Goods can be received only on a PO that is approved, sent, confirmed or partly delivered.`);
-  const lines = getPoLines(po.id).filter((l: any) => Number(l.received_qty) < Number(l.qty));
-  const zones = zonesFor(po.site_id);
+  const lines = (await getPoLines(po.id)).filter((l: any) => Number(l.received_qty) < Number(l.qty));
+  const zones = await zonesFor(po.site_id);
   // Deliveries already received on this LPO, so the store keeper sees that this truck is the rest of the order.
-  const earlier = all<any>(
+  const earlier = await all<any>(
     `SELECT g.id, g.number, g.created_at, g.dn_ref, u.name received_by_name,
-       GROUP_CONCAT(printf('%g', gl.qty_received) || ' ' || pl.unit || ' ' || pl.description, ', ') items
+       GROUP_CONCAT(CONCAT(gl.qty_received + 0, ' ', pl.unit, ' ', pl.description) SEPARATOR ', ') items
      FROM mr_grns g JOIN users u ON u.id=g.received_by JOIN mr_grn_lines gl ON gl.grn_id=g.id JOIN mr_po_lines pl ON pl.id=gl.po_line_id
      WHERE g.po_id=? AND gl.qty_received > 0 GROUP BY g.id ORDER BY g.id`, po.id);
   return (

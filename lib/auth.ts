@@ -28,7 +28,7 @@ export function loginLocked(email: string): boolean {
 export async function login(email: string, password: string): Promise<boolean> {
   const key = email.trim().toLowerCase();
   if (loginLocked(key)) return false;
-  const u = one<any>("SELECT * FROM users WHERE email=? AND active=1", email.trim());
+  const u = await one<any>("SELECT * FROM users WHERE email=? AND active=1", email.trim());
   if (!u || !checkPassword(password, u.password_hash)) {
     failures.set(key, [...(failures.get(key) || []), Date.now()]);
     return false;
@@ -36,7 +36,7 @@ export async function login(email: string, password: string): Promise<boolean> {
   failures.delete(key);
   const token = crypto.randomBytes(32).toString("base64url");
   const exp = new Date(Date.now() + SESSION_DAYS * 86400000);
-  run("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?,?,?,?)", hash(token), u.id, now(exp), now());
+  await run("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?,?,?,?)", hash(token), u.id, now(exp), now());
   const c = await cookies();
   c.set(SESSION_COOKIE, token, { httpOnly: true, sameSite: "lax", path: "/", expires: exp, secure: process.env.NODE_ENV === "production" && process.env.APP_URL?.startsWith("https") });
   return true;
@@ -45,7 +45,7 @@ export async function login(email: string, password: string): Promise<boolean> {
 export async function logout() {
   const c = await cookies();
   const t = c.get(SESSION_COOKIE)?.value;
-  if (t) run("DELETE FROM sessions WHERE token_hash=?", hash(t));
+  if (t) await run("DELETE FROM sessions WHERE token_hash=?", hash(t));
   c.delete(SESSION_COOKIE);
 }
 
@@ -61,17 +61,17 @@ export const currentCtx = cache(async (): Promise<AppCtx | null> => {
   const c = await cookies();
   const t = c.get(SESSION_COOKIE)?.value;
   if (!t) return null;
-  const s = one<any>("SELECT * FROM sessions WHERE token_hash=?", hash(t));
+  const s = await one<any>("SELECT * FROM sessions WHERE token_hash=?", hash(t));
   if (!s || s.expires_at < now()) return null;
-  const list = companies();
+  const list = await companies();
   if (!list.length) return null;
   const want = Number(c.get(COMPANY_COOKIE)?.value);
   const company = list.find((x) => x.id === want) || list[0];
-  const who = loadWho(s.user_id, company.id);
+  const who = await loadWho(s.user_id, company.id);
   if (!who) return null;
-  const u = one<any>("SELECT has_construction FROM users WHERE id=?", who.id);
+  const u = await one<any>("SELECT has_construction FROM users WHERE id=?", who.id);
   if (!u?.has_construction && !who.isAdmin) return null;
-  return { cid: company.id, who, company, companies: list, settings: getSettings(company.id) };
+  return { cid: company.id, who, company, companies: list, settings: await getSettings(company.id) };
 });
 
 /** Page start-up (mr_bootstrap): signed in, construction access, current company, the person and their roles. */

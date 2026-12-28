@@ -1,20 +1,24 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { Select } from "@base-ui/react/select";
-import {
-  BarChart3, Boxes, Ellipsis, Plus, Building2, PackageCheck, Truck, Check, ChevronsUpDown, ClipboardCheck, FileText, Inbox, LogOut, Menu, Settings, ShoppingCart, Users, Wallet, X,
-} from "lucide-react";
+import { Building2, Check, ChevronLeft, ChevronsUpDown, House, LogOut, Settings, X } from "lucide-react";
 import { logoutAction, switchCompanyAction } from "@/app/actions";
 import StackLabels from "./StackLabels";
+import FormKeeper from "./FormKeeper";
+import BusyFeedback from "@/components/BusyFeedback";
+import AgentOrb from "@/components/AgentOrb";
+import InstallApp, { useServiceWorker } from "./InstallApp";
+import NotifyButton from "./NotifyButton";
 
-const ICONS = { requests: FileText, approvals: ClipboardCheck, pos: ShoppingCart, accounts: Wallet, receiving: PackageCheck, suppliers: Truck, stock: Boxes, reports: BarChart3, settings: Settings, users: Users, outbox: Inbox };
-export type NavItem = { href: string; label: string; icon: keyof typeof ICONS; count?: number; group?: "admin" };
+import { ICONS } from "./icons";
+import type { NavItem } from "@/lib/nav";
+export type { NavItem };
 
 type Props = {
-  nav: NavItem[]; companies: { id: number; name: string }[]; cid: number;
+  nav: NavItem[]; companies: { id: number; name: string }[]; cid: number; raise?: boolean;
   user: { name: string; email: string; roles: string; admin: boolean }; children: React.ReactNode;
 };
 
@@ -65,7 +69,8 @@ function NavLinks({ nav, onNavigate }: { nav: NavItem[]; onNavigate?: () => void
   const path = usePathname();
   const render = (items: NavItem[]) => items.map((t) => {
     const Icon = ICONS[t.icon];
-    const active = path === t.href || path.startsWith(`${t.href}/`);
+    const base = t.href.split("?")[0];
+    const active = path === base || (base !== "/home" && path.startsWith(`${base}/`));
     return (
       <Link key={t.href} href={t.href} onClick={onNavigate} aria-current={active ? "page" : undefined}
         className={`group flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors max-lg:min-h-12 max-lg:text-[15px] ${active ? "bg-white text-slate-900 shadow-xs ring-1 ring-slate-900/[0.06]" : "text-slate-600 hover:bg-slate-900/[0.04] hover:text-slate-900"}`}>
@@ -75,17 +80,18 @@ function NavLinks({ nav, onNavigate }: { nav: NavItem[]; onNavigate?: () => void
       </Link>
     );
   });
-  const main = nav.filter((n) => !n.group);
-  const admin = nav.filter((n) => n.group === "admin");
+  const main: NavItem[] = [{ href: "/home", label: "Home", icon: "home", about: "" }, ...nav.filter((n) => !n.group)];
+  const groups = ([["stock", "Stock"], ["accounts", "Accounts"], ["admin", "Admin"]] as const)
+    .map(([g, title]) => ({ title, items: nav.filter((n) => n.group === g) })).filter((g) => g.items.length > 0);
   return (
-    <nav aria-label="Material Requests" className="space-y-6">
+    <nav aria-label="Procurement" className="space-y-6">
       <div className="space-y-0.5">{render(main)}</div>
-      {admin.length > 0 && (
-        <div>
-          <div className="mb-1.5 px-2.5 text-[11px] font-semibold tracking-wide text-slate-400 uppercase">Admin</div>
-          <div className="space-y-0.5">{render(admin)}</div>
+      {groups.map((g) => (
+        <div key={g.title}>
+          <div className="mb-1.5 px-2.5 text-[11px] font-semibold tracking-wide text-slate-400 uppercase">{g.title}</div>
+          <div className="space-y-0.5">{render(g.items)}</div>
         </div>
-      )}
+      ))}
     </nav>
   );
 }
@@ -96,7 +102,8 @@ function UserMenu({ user }: { user: Props["user"] }) {
     <>
       <form ref={logout} action={logoutAction} className="hidden" />
       <DropdownMenu.Root>
-        <DropdownMenu.Trigger className="flex w-full cursor-pointer items-center gap-3 rounded-xl p-2 text-left hover:bg-slate-900/[0.04] focus-visible:outline-2 focus-visible:outline-indigo-600" aria-label="Account menu">
+        <DropdownMenu.Trigger className="flex w-full cursor-pointer items-center gap-3 rounded-xl p-2 text-left hover:bg-slate-900/[0.04] focus-visible:outline-2 focus-visible:outline-indigo-600">
+          <span className="sr-only">Account menu: </span>
           <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-slate-800 text-xs font-semibold text-white">{initials(user.name)}</span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-semibold text-slate-900">{user.name}{user.admin ? " · Owner/Admin" : ""}</span>
@@ -123,10 +130,10 @@ function UserMenu({ user }: { user: Props["user"] }) {
 
 function Brand() {
   return (
-    <Link href="/requests" className="flex items-center gap-2.5 px-1">
-      <span className="flex size-8 items-center justify-center rounded-lg bg-slate-900 text-[13px] font-bold tracking-tight text-white">MR</span>
+    <Link href="/home" className="flex items-center gap-2.5 px-1">
+      <span className="flex size-8 items-center justify-center rounded-lg bg-slate-900 text-[13px] font-bold tracking-tight text-white">P</span>
       <span className="leading-tight">
-        <span className="block text-sm font-semibold text-slate-900">Material Requests</span>
+        <span className="block text-sm font-semibold text-slate-900">Procurement</span>
         <span className="block text-[11px] text-slate-500">Construction</span>
       </span>
     </Link>
@@ -139,45 +146,10 @@ function SidebarBody({ props, onNavigate }: { props: Props; onNavigate?: () => v
       <Brand />
       <CompanySwitcher companies={props.companies} cid={props.cid} />
       <div className="flex-1 overflow-y-auto"><NavLinks nav={props.nav} onNavigate={onNavigate} /></div>
+      <NotifyButton />
+      <InstallApp className="w-full justify-center" />
       <UserMenu user={props.user} />
     </div>
-  );
-}
-
-const SHORT: Record<string, string> = { "/requests": "Requests", "/approvals": "Approvals", "/pos": "Orders", "/accounts": "Accounts", "/receiving": "Receiving", "/suppliers": "Suppliers", "/stock": "Stock", "/reports": "Reports" };
-
-/** Phones and tablets: the person's first three pages, New request and the full menu, in thumb reach. */
-function TabBar({ nav }: { nav: NavItem[] }) {
-  const path = usePathname();
-  const shown = nav.filter((n) => !n.group).slice(0, 3);
-  const rest = nav.some((n) => !shown.includes(n) && n.count);
-  const cls = (on: boolean) => `relative flex h-[60px] min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[11px] font-medium ${on ? "text-indigo-700" : "text-slate-600"}`;
-  const tabs = shown.map((t) => {
-    const Icon = ICONS[t.icon];
-    const on = path !== "/requests/new" && (path === t.href || path.startsWith(`${t.href}/`));
-    return (
-      <Link key={t.href} href={t.href} aria-current={on ? "page" : undefined} className={cls(on)}>
-        <span className="relative"><Icon className="size-[22px]" aria-hidden />
-          {t.count ? <span className="absolute -top-1.5 left-3.5 min-w-[18px] rounded-full bg-rose-600 px-1 text-center text-[10px] leading-[18px] font-semibold text-white tabular-nums">{t.count > 99 ? "99+" : t.count}</span> : null}</span>
-        <span className="max-w-full truncate">{SHORT[t.href] || t.label}</span>
-      </Link>
-    );
-  });
-  const make = (
-    <Link key="new" href="/requests/new" aria-current={path === "/requests/new" ? "page" : undefined} className={cls(path === "/requests/new")} aria-label="New request">
-      <span className="flex size-9 items-center justify-center rounded-full bg-indigo-600 text-white"><Plus className="size-5" aria-hidden /></span>
-      <span className="-mt-0.5">New</span>
-    </Link>
-  );
-  tabs.splice(Math.min(2, tabs.length), 0, make); // in the middle
-  return (
-    <nav aria-label="Quick menu" className="tabbar no-print fixed inset-x-0 bottom-0 z-30 flex border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">
-      {tabs}
-      <Dialog.Trigger className={cls(false)} aria-label="More pages">
-        <span className="relative"><Ellipsis className="size-[22px]" aria-hidden />{rest && <span className="absolute -top-0.5 -right-1 size-2 rounded-full bg-rose-600" />}</span>
-        <span>More</span>
-      </Dialog.Trigger>
-    </nav>
   );
 }
 
@@ -196,30 +168,102 @@ function useFreshOnBack() {
   }, [router]);
 }
 
+/** "Saturday, 26 December" in Dubai time. */
+function today() {
+  const d = new Date();
+  const wd = d.toLocaleDateString("en-GB", { weekday: "short", timeZone: "Asia/Dubai" });
+  const dm = d.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "Asia/Dubai" });
+  return `${wd}, ${dm}`;
+}
+
+/** The page's own title (its h1), shown big in the phone's top bar; the nav name until the page has drawn. */
+function usePageTitle(nav: NavItem[]) {
+  const path = usePathname();
+  const fallback = path === "/home" ? "Procurement" : nav.find((n) => path === n.href.split("?")[0] || path.startsWith(`${n.href.split("?")[0]}/`))?.label || "Procurement";
+  const [title, setTitle] = useState(fallback);
+  useEffect(() => {
+    const main = document.querySelector("main");
+    // The title text only, without a status badge or other pieces drawn inside the heading.
+    const read = () => {
+      const h = document.querySelector("main .page-title");
+      const own = h ? [...h.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(" ").replace(/\s+/g, " ").trim() : "";
+      setTitle(own || h?.textContent?.trim() || fallback);
+    };
+    read();
+    if (!main) return;
+    const mo = new MutationObserver(read);
+    mo.observe(main, { childList: true, subtree: true, characterData: true });
+    return () => mo.disconnect();
+  }, [path, fallback]);
+  return title;
+}
+
+/** Phones and tablets: Home, the page title with a greeting, and the gear for company, install and sign out. */
+function PhoneBar({ props }: { props: Props }) {
+  const path = usePathname();
+  const title = usePageTitle(props.nav);
+  const [date, setDate] = useState("");
+  useEffect(() => setDate(today()), []);
+  const first = props.user.name.split(/\s+/)[0];
+  // Inner pages (a request, a new form, a chat) get a Back arrow to the list they came from; the list pages get Home.
+  const parts = path.split("/").filter(Boolean);
+  const inner = parts.length > 1;
+  const back = inner ? "/" + parts.slice(0, -1).join("/") : "/home";
+  const logout = useRef<HTMLFormElement>(null);
+  return (
+    <Dialog.Root>
+      <header className="no-print sticky top-0 z-30 bg-[var(--page-bg)]/90 backdrop-blur lg:hidden">
+        <div className="flex items-center gap-2 px-3 py-3">
+          {path === "/home"
+            ? <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-indigo-700 font-display text-lg font-bold text-white" aria-hidden>P</span>
+            : inner
+              ? <Link href={back} aria-label="Back" className="grid size-11 shrink-0 place-items-center rounded-full text-indigo-700 hover:bg-white"><ChevronLeft className="size-8" aria-hidden /></Link>
+              : <Link href="/home" aria-label="Home" className="grid size-11 shrink-0 place-items-center rounded-full text-indigo-700 hover:bg-white"><House className="size-7" aria-hidden /></Link>}
+          <div className="min-w-0 flex-1 px-1">
+            <div aria-hidden className={`line-clamp-2 font-display leading-tight font-semibold break-words text-slate-900 ${title.length > 16 ? "text-[21px]" : "text-[26px]"}`}>{title}</div>
+            {!inner && <div className="truncate text-sm text-slate-500">Hello, {first}{date ? ` · ${date}` : ""}</div>}
+          </div>
+          <Dialog.Trigger aria-label="Account, company and sign out" className="grid size-11 shrink-0 place-items-center rounded-full text-indigo-700 hover:bg-white">
+            <Settings className="size-7" aria-hidden />
+          </Dialog.Trigger>
+        </div>
+      </header>
+      <Dialog.Portal>
+        <Dialog.Overlay className="anim-overlay fixed inset-0 z-40 bg-slate-900/40 lg:hidden" />
+        <Dialog.Content className="anim-sheet fixed inset-x-0 bottom-0 z-50 space-y-4 rounded-t-3xl bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-pop focus:outline-none lg:hidden">
+          <div className="flex items-start gap-3">
+            <span className="grid size-12 shrink-0 place-items-center rounded-full bg-indigo-700 text-base font-semibold text-white">{initials(props.user.name)}</span>
+            <div className="min-w-0 flex-1">
+              <Dialog.Title className="truncate text-lg font-semibold text-slate-900">{props.user.name}</Dialog.Title>
+              <Dialog.Description className="truncate text-sm text-slate-500">{props.user.email} · {props.user.admin ? "Owner/Admin" : props.user.roles}</Dialog.Description>
+            </div>
+            <Dialog.Close aria-label="Close" className="grid size-11 shrink-0 place-items-center rounded-full bg-slate-100 text-slate-700"><X className="size-5" aria-hidden /></Dialog.Close>
+          </div>
+          {props.companies.length > 1 && <CompanySwitcher companies={props.companies} cid={props.cid} />}
+          <NotifyButton />
+          <InstallApp className="w-full justify-center" />
+          <form ref={logout} action={logoutAction}>
+            <button type="submit" className="flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-slate-100 text-base font-semibold text-slate-800 hover:bg-slate-200">
+              <LogOut className="size-5" aria-hidden />Sign out
+            </button>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 export default function AppShell(props: Props) {
-  const [open, setOpen] = useState(false);
   useFreshOnBack();
+  useServiceWorker();
   return (
     <div className="min-h-screen lg:pl-64">
-      <aside className="no-print fixed inset-y-0 left-0 hidden w-64 border-r border-slate-200/80 bg-slate-50/80 lg:block">
+      <aside className="no-print fixed inset-y-0 left-0 hidden w-64 border-r border-slate-200/80 bg-white/60 lg:block">
         <SidebarBody props={props} />
       </aside>
-      <Dialog.Root open={open} onOpenChange={setOpen}>
-        <header className="no-print sticky top-0 z-30 flex items-center gap-3 border-b border-slate-200 bg-white/90 px-4 py-2.5 backdrop-blur lg:hidden">
-          <Dialog.Trigger className="btn btn-ghost btn-sm" aria-label="Open menu"><Menu className="size-5" aria-hidden /></Dialog.Trigger>
-          <Brand />
-        </header>
-        <TabBar nav={props.nav} />
-        <Dialog.Portal>
-          <Dialog.Overlay className="anim-overlay fixed inset-0 z-40 bg-slate-900/40 lg:hidden" />
-          <Dialog.Content className="anim-drawer fixed inset-y-0 left-0 z-50 w-[min(20rem,86vw)] bg-slate-50 pb-[env(safe-area-inset-bottom)] shadow-pop focus:outline-none lg:hidden">
-            <Dialog.Title className="sr-only">Menu</Dialog.Title>
-            <Dialog.Close className="btn btn-ghost btn-sm absolute top-4 right-3" aria-label="Close menu"><X className="size-4" aria-hidden /></Dialog.Close>
-            <SidebarBody props={props} onNavigate={() => setOpen(false)} />
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-      <main className="mx-auto min-w-0 max-w-[1280px] px-4 py-4 sm:px-6 sm:py-6 lg:px-10 lg:py-8">{props.children}<StackLabels /></main>
+      <PhoneBar props={props} />
+      <main className={`mx-auto min-w-0 max-w-[1280px] px-4 pt-1 sm:px-6 lg:px-10 lg:pt-8 ${props.user.admin ? "pb-28" : "pb-6 lg:pb-8"}`}>{props.children}<StackLabels /><Suspense fallback={null}><FormKeeper /></Suspense><Suspense fallback={null}><BusyFeedback /></Suspense></main>
+      {props.user.admin && <AgentOrb name={props.user.name} />}
     </div>
   );
 }

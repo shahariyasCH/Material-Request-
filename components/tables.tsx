@@ -64,7 +64,7 @@ const reqColumns = [
     cell: (i) => (
       <div>
         <div className="flex items-center gap-2">
-          {i.row.original.open && <span className="blink inline-block size-2.5 shrink-0 rounded-full bg-rose-500 ring-2 ring-rose-200" title="Not closed yet" aria-label="Not closed yet" />}
+          {i.row.original.open && <span className="blink inline-block size-2.5 shrink-0 rounded-full bg-rose-500 ring-2 ring-rose-200" title="Not closed yet" role="img" aria-label="Not closed yet" />}
           <Link className="whitespace-nowrap font-semibold text-slate-900 hover:text-indigo-600" href={`/requests/${i.row.original.id}`}>{i.getValue()}</Link>
         </div>
         <div className="flex items-center gap-1 text-xs text-slate-500">{i.row.original.type !== "material" && <Wrench className="size-3" aria-label={REQUEST_TYPE[i.row.original.type]} />}{i.row.original.site_name}</div>

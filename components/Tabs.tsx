@@ -6,7 +6,8 @@ import { Tabs as T } from "radix-ui";
 export default function Tabs({ id, tabs }: { id: string; tabs: { value: string; label: string; content: React.ReactNode }[] }) {
   const [value, setValue] = useState(tabs[0].value);
   useEffect(() => {
-    const saved = sessionStorage.getItem(`tab:${id}`);
+    // A link can open a tab: ?tab=agents. Otherwise the last tab used in this browser tab.
+    const saved = new URLSearchParams(location.search).get("tab") || sessionStorage.getItem(`tab:${id}`);
     if (saved && tabs.some((t) => t.value === saved)) setValue(saved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);

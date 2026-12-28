@@ -4,6 +4,7 @@ import { Building2, Check, ChevronDown, Phone, Plus, Search, X } from "lucide-re
 
 export type Sup = { id: number; name: string; phone?: string | null; email?: string | null; contact_person?: string | null };
 type Opt = { value: string; sup?: Sup; group: string; isNew?: boolean };
+const LIST_MAX = 50; // the list shows this many at once; typing narrows it
 
 /**
  * One search box that opens a list of suppliers; picking one shows it as a card with a "Change" link.
@@ -31,8 +32,9 @@ export default function SupplierPicker(props: {
   const shown: Opt[] = useMemo(() => {
     const hit = all.filter((o) => !q || [o.sup!.name, o.sup!.phone, o.sup!.contact_person].some((f) => f && String(f).toLowerCase().includes(q)));
     const exact = all.some((o) => o.sup!.name.trim().toLowerCase() === q);
-    return [...hit, ...(exact ? [] : [{ value: "new", group: "", isNew: true }])];
+    return [...hit.slice(0, LIST_MAX), ...(exact ? [] : [{ value: "new", group: "", isNew: true }])];
   }, [all, q]);
+  const hidden = useMemo(() => Math.max(0, all.filter((o) => !q || [o.sup!.name, o.sup!.phone, o.sup!.contact_person].some((f) => f && String(f).toLowerCase().includes(q))).length - LIST_MAX), [all, q]);
 
   useEffect(() => setActive(0), [q]);
   useEffect(() => {
@@ -144,6 +146,7 @@ export default function SupplierPicker(props: {
               </li>
             );
           })}
+          {hidden > 0 && <li className="border-t border-slate-100 px-3 py-2 text-xs text-slate-500">{hidden} more: type part of the name or phone to find them.</li>}
           {shown.length === 1 && q && <li className="px-3 pb-2 text-xs text-slate-500">No supplier matches “{query.trim()}”.</li>}
         </ul>
       )}

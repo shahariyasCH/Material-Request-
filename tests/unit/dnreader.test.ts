@@ -131,5 +131,5 @@ test("readDeliveryNote: API errors become messages; other errors are thrown", as
   answer = () => { throw err(Anthropic.APIError, { status: 529 }); };
   assert.equal((await msg()).message, "The photo reader failed (529). Fill in the form by hand.");
   answer = () => { throw new TypeError("bug"); };
-  await assert.rejects(() => readDeliveryNote(img, "image/jpeg", po, lines), TypeError);
+  await assert.rejects(async () => await readDeliveryNote(img, "image/jpeg", po, lines), TypeError);
 });

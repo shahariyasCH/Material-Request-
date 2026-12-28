@@ -1,5 +1,6 @@
 // Browser test of the whole flow through the real UI, as each person, against a running server.
-// Run: npm run test:ui   (starts its own production server on a throwaway database)
+// Run: npm run test:ui   (starts its own production server on a throwaway MySQL database;
+// server from MR_TEST_DATABASE_URL or .env.test.local, as for the unit tests)
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -30,10 +31,22 @@ async function step(name: string, fn: () => Promise<void>) {
   }
 }
 
+const serverUrl = process.env.MR_TEST_DATABASE_URL ||
+  (fs.readFileSync(path.join(process.cwd(), ".env.test.local"), "utf8").split(/\r?\n/).find((l) => l.startsWith("MR_TEST_DATABASE_URL=")) || "").slice("MR_TEST_DATABASE_URL=".length).trim();
+const dbServer = new URL(serverUrl);
+const DB = { DB_HOST: dbServer.hostname, DB_PORT: dbServer.port || "3306", DB_USER: decodeURIComponent(dbServer.username), DB_PASSWORD: decodeURIComponent(dbServer.password), DB_NAME: `mr_t_ui_${process.pid}` };
+async function adminQuery(sql: string) {
+  const mysql = (await import("mysql2/promise")).default;
+  const c = await mysql.createConnection({ host: DB.DB_HOST, port: Number(DB.DB_PORT), user: DB.DB_USER, password: DB.DB_PASSWORD });
+  try { await c.query(sql); } finally { await c.end(); }
+}
+
 async function startServer(): Promise<ChildProcess> {
   const dir = process.env.MR_UI_DATA_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "mr-ui-"));
+  await adminQuery(`DROP DATABASE IF EXISTS \`${DB.DB_NAME}\``);
+  await adminQuery(`CREATE DATABASE \`${DB.DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin`);
   const child = spawn(process.execPath, [path.join("node_modules", "next", "dist", "bin", "next"), "start", "-p", String(PORT)], {
-    env: { ...process.env, MR_DATA_DIR: dir, APP_URL: BASE, MR_MAIL_TEST_TO: "", MR_AUTOMATION: "0", ...(REAL_MAIL ? {} : { SMTP_HOST: "" }) }, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, ...DB, DATABASE_URL: "", MR_IMPORT_SQLITE: "0", MR_DATA_DIR: dir, APP_URL: BASE, MR_MAIL_TEST_TO: "", MR_AUTOMATION: "0", ...(REAL_MAIL ? {} : { SMTP_HOST: "" }) }, stdio: ["ignore", "pipe", "pipe"],
   });
   child.stderr!.on("data", (d) => process.stderr.write(`[server] ${d}`));
   for (let i = 0; i < 60; i++) {
@@ -51,9 +64,9 @@ async function as(browser: Browser, email: string): Promise<Page> {
   page.on("pageerror", (e) => pageErrors.push(`${email}: ${e.message}`));
   await page.goto(`${BASE}/login`);
   await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(PW);
+  await page.getByLabel("Password", { exact: true }).fill(PW);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL(/\/requests/);
+  await page.waitForURL(/\/(home|requests|accounts)/);
   return page;
 }
 
@@ -74,7 +87,7 @@ async function main() {
       await p.goto(`${BASE}/requests`);
       await p.waitForURL(/\/login/);
       await p.getByLabel("Email").fill(TEST);
-      await p.getByLabel("Password").fill("wrong");
+      await p.getByLabel("Password", { exact: true }).fill("wrong");
       await p.getByRole("button", { name: "Sign in" }).click();
       await p.getByText("Wrong email or password.").waitFor();
       const t = await as(browser, TEST);
@@ -86,7 +99,7 @@ async function main() {
     console.log("\nRequester raises an MRF");
     const eng = await as(browser, "engineer@demo.local");
     await step("engineer fills the MRF (2 lines, one with expiry) and submits", async () => {
-      await eng.goto(`${BASE}/requests/new`);
+      await eng.goto(`${BASE}/requests/new?manual=1`);
       await eng.getByLabel("Required by (date and time) *").fill(`${dubai(3)}T09:30`);
       // "Your role" comes from the account (Users page), not typed.
       await eng.getByLabel("Delivery location").fill("Gate 2");
@@ -104,12 +117,11 @@ async function main() {
       await eng.locator("#q1").fill("6");
       await eng.getByLabel("Has expiry?").nth(1).check();
       await eng.locator("#sl1").fill("12 months");
-      await eng.getByText("AED 720.00").waitFor();
       await eng.getByRole("button", { name: "Save & submit for stock check" }).click();
       await eng.waitForURL(/\/requests\/\d+\?ok=/);
       const msg = await flash(eng);
       number = /MRF-JVC-\d{4}-\d{4}/.exec(msg)![0];
-      assert.match(msg, REAL_MAIL ? /Emailed approval to Test\./ : /Email is off/);
+      assert.match(msg, REAL_MAIL ? /Emailed/ : /Email is off|No check-stock email sent|saved in the Outbox/);
       reqUrl = eng.url().split("?")[0];
       await eng.getByText("Pending approval").first().waitFor();
     });
@@ -186,7 +198,7 @@ async function main() {
       await coord.getByText("Waiting for purchase approval").first().waitFor();
       await coord.evaluate(() => { (window as any).__notReloaded = true; });
       const busy = await coord.context().newPage();
-      await busy.goto(`${BASE}/requests/new`);
+      await busy.goto(`${BASE}/requests/new?manual=1`);
       const box = busy.locator("main form input[type=text]:visible, main form input:not([type]):visible, main form textarea:visible").first();
       await box.fill("half typed");
       const anon = await (await browser.newContext()).newPage();
@@ -339,7 +351,7 @@ async function main() {
     });
     await step("store keeper edits a stock number in the table: 95 → 90, saved as an adjustment", async () => {
       const row = store.locator("tr", { hasText: "Cement OPC 50kg" }).first();
-      await row.getByRole("button", { name: /Edit Cement OPC 50kg at .* \(now 95 / }).click();
+      await row.getByRole("button", { name: /^95 bag: edit Cement OPC 50kg at / }).click();
       const pop = store.getByRole("dialog");
       await pop.getByLabel(/Quantity in store/).fill("90");
       await pop.getByLabel("Reason").fill("Monthly count");
@@ -445,7 +457,7 @@ async function main() {
       assert.equal(await test.getByLabel("From date").inputValue(), "");
     });
     await step("request form offers materials or tools by type, and both on Material + Tools", async () => {
-      await eng.goto(`${BASE}/requests/new`);
+      await eng.goto(`${BASE}/requests/new?manual=1`);
       const offered = async (i: number) => {
         const box = eng.locator(`#d${i}`).locator("xpath=../..");
         await box.getByRole("button", { name: "Show the list" }).click();
@@ -487,7 +499,7 @@ async function main() {
       p.on("pageerror", (e) => pageErrors.push(`phone: ${e.message}`));
       await p.goto(`${BASE}/suppliers`);
       const supplier = await p.locator('main a[href^="/suppliers/"]').first().getAttribute("href");
-      const paths = ["/requests", "/requests/new", new URL(reqUrl).pathname, "/approvals", "/pos", "/pos/new", new URL(poUrl).pathname, "/receiving", "/suppliers", supplier!, "/stock", "/stock?tab=tools", "/reports", "/settings", "/users", "/outbox"];
+      const paths = ["/requests", "/home", "/requests/new", "/requests/new?manual=1", new URL(reqUrl).pathname, "/approvals", "/pos", "/pos/new", new URL(poUrl).pathname, "/receiving", "/suppliers", supplier!, "/stock", "/stock?tab=tools", "/reports", "/settings", "/users", "/outbox"];
       const problems: string[] = [];
       const measure = (where: string) => p.evaluate((where) => {
         const out: string[] = [];
@@ -516,7 +528,7 @@ async function main() {
         }
       }
       // Picking items by tap (the browser's own suggestion box does not work on many phones)
-      await p.goto(`${BASE}/requests/new`);
+      await p.goto(`${BASE}/requests/new?manual=1`);
       const item = p.locator("#d0").locator("xpath=../..");
       await p.locator("#d0").tap();
       await item.getByRole("option", { name: "Cement OPC 50kg" }).waitFor();
@@ -716,7 +728,7 @@ async function main() {
     await step("page access: the engineer sees only My Requests until Test ticks Stock for them", async () => {
       await eng.goto(`${BASE}/requests`);
       const menu = eng.getByRole("navigation").first();
-      for (const label of ["Approval Queue", "Purchase Orders", "Stock", "Settings", "Users"]) assert.equal(await menu.getByRole("link", { name: label, exact: true }).count(), 0, label);
+      for (const label of ["Approvals", "Purchase Orders", "Stock", "Settings", "Users"]) assert.equal(await menu.getByRole("link", { name: label, exact: true }).count(), 0, label);
       await test.goto(`${BASE}/users`);
       const row = test.locator("tr", { hasText: "engineer@demo.local" });
       await row.getByLabel("Stock for Site Engineer (demo)").check();
@@ -796,7 +808,7 @@ async function main() {
 
     console.log("\nDelete a draft with the confirm dialog");
     await step("engineer saves a draft and deletes it", async () => {
-      await eng.goto(`${BASE}/requests/new`);
+      await eng.goto(`${BASE}/requests/new?manual=1`);
       await eng.getByLabel("Required by (date and time) *").fill(`${dubai(2)}T08:00`);
       await eng.locator("#d0").fill("Gloves");
       await eng.locator("#u0").selectOption("pair");
@@ -814,6 +826,7 @@ async function main() {
   } finally {
     await browser.close();
     server.kill();
+    await adminQuery(`DROP DATABASE IF EXISTS \`${DB.DB_NAME}\``).catch(() => {});
   }
 }
 

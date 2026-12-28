@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { saveSupplierAction } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
-import { canSeeSuppliers, canSettings, poCanEdit, canPage, NO_PAGE } from "@/lib/queries";
+import { canSeeBank, canSettings, poCanEdit, canPage, NO_PAGE } from "@/lib/queries";
 import { supplierList } from "@/lib/suppliers";
 import { Flash, PageHead, Tile } from "@/components/ui";
 import { SuppliersTable, type SupRow } from "@/components/tables";
@@ -12,7 +12,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
   const w = ctx.who;
   if (!canPage(w, "suppliers")) redirect(NO_PAGE);
   const sp = await searchParams;
-  const list = supplierList(ctx.cid);
+  const list = await supplierList(ctx.cid);
   const rows: SupRow[] = list.map((s) => ({
     id: s.id, name: s.name, contact: [s.contact_person, s.phone].filter(Boolean).join(" · "), categories: s.categories || "",
     pos: s.pos, spend: Math.round(s.spend * 100) / 100, last_quote: s.last_quote || "", last_delivery: s.last_delivery || "", active: !!s.active,
@@ -35,7 +35,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
         <section className="card">
           <h2 className="card-title">Add supplier</h2>
           <form action={saveSupplierAction} className="space-y-4">
-            <SupplierFields />
+            <SupplierFields bank={canSeeBank(w)} />
             <div className="flex justify-end"><button className="btn btn-primary" type="submit">Add supplier</button></div>
           </form>
         </section>

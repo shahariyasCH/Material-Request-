@@ -4,8 +4,8 @@ export default function EmailShell({ title, children }: { title: string; childre
   return (
     <main className="mx-auto max-w-2xl p-4 py-10">
       <div className="mb-4 flex items-center gap-2">
-        <span className="flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-sm font-bold text-white">MR</span>
-        <span className="font-semibold">Material Requests</span>
+        <span className="flex h-8 w-8 items-center justify-center rounded-md bg-indigo-600 text-sm font-bold text-white">P</span>
+        <span className="font-semibold">Procurement</span>
       </div>
       <div className="card">
         <h1 className="mb-3 text-lg font-semibold">{title}</h1>

@@ -56,12 +56,12 @@ export function mrfFooter(req: { site_name: string; number?: string | null; id: 
  * The MRF form. `onlyStatuses` lists only those lines (e.g. the lines waiting for approval);
  * `reference` adds the shelf-life reference table and practical notes (printed form).
  */
-export function mrfHtml(requestId: number, cid: number, opts: { onlyStatuses?: string[]; reference?: boolean } = {}): string {
-  const req = getRequest(requestId, cid);
+export async function mrfHtml(requestId: number, cid: number, opts: { onlyStatuses?: string[]; reference?: boolean } = {}): Promise<string> {
+  const req = await getRequest(requestId, cid);
   if (!req) return "";
-  const all = getLines(requestId);
+  const all = await getLines(requestId);
   const lines = opts.onlyStatuses ? all.filter((l) => opts.onlyStatuses!.includes(l.status)) : all;
-  const hist = history("request", requestId);
+  const hist = await history("request", requestId);
   const first = (re: RegExp) => hist.find((h: any) => re.test(h.action));
   const submitted = first(/^Submitted/);
   const checked = first(/stock checked/);

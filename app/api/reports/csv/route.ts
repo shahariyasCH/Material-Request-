@@ -16,7 +16,7 @@ export async function GET(req: Request) {
   if (!canReports(ctx.who)) return new Response("Forbidden", { status: 403 });
   const u = new URL(req.url).searchParams;
   const d = defaultFilter();
-  const rows = filteredRequests(ctx.cid, { from: u.get("from") || d.from, to: u.get("to") || d.to, site: Number(u.get("site")) || undefined, status: u.get("status") || undefined });
+  const rows = await filteredRequests(ctx.cid, { from: u.get("from") || d.from, to: u.get("to") || d.to, site: Number(u.get("site")) || undefined, status: u.get("status") || undefined });
   const head = ["MRF", "Project", "Type", "Raised by", "Submitted", "Required by", "Lines", "Estimated AED", "Status"];
   const body = rows.map((r) => [r.number, r.site_name, r.type, r.requester_name, r.submitted_at, r.required_by, r.lines, r.value.toFixed(2), REQUEST_STATUS[r.status] || r.status].map(cell).join(","));
   return new Response("\uFEFF" + [head.join(","), ...body].join("\r\n"), {

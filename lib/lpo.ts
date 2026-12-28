@@ -34,12 +34,12 @@ function deliveryDate(s?: string | null): string {
 }
 
 /** The LPO in the company's LPO layout (as LPO 022, Green Sand). Used by the PO page, the print page and the PO emails. */
-export function lpoHtml(poId: number, cid: number): string {
-  const po = getPo(poId, cid);
+export async function lpoHtml(poId: number, cid: number): Promise<string> {
+  const po = await getPo(poId, cid);
   if (!po) return "";
-  const lines = getPoLines(poId);
-  const st = getSettings(cid);
-  const company = one<any>("SELECT name FROM companies WHERE id=?", cid)?.name || "";
+  const lines = await getPoLines(poId);
+  const st = await getSettings(cid);
+  const company = (await one<any>("SELECT name FROM companies WHERE id=?", cid))?.name || "";
   const t = poTotals(lines, Number(po.vat_rate));
   const approved = ["approved", "sent", "confirmed", "partially_delivered", "fully_delivered", "closed"].includes(po.status);
   const letter = imageData(st.lpo_letterhead);
