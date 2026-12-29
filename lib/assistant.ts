@@ -3,12 +3,14 @@
 // outside service or key. The chat only fills in a draft; the person presses Confirm, and the same checks as
 // the normal forms run (lib/mr.ts). Nothing is saved by the chat itself.
 import { all } from "@/lib/db";
-import { YES, norm, receiveTurn, requestTurn, stockTurn } from "@/lib/chat-engine";
+import { MAX_LINES, keptUnit, receiveTurn, requestReply, requestTurn, saysYes, stockTurn, unitsOf } from "@/lib/chat-engine";
 import { geminiRewrite, type GeminiContext } from "@/lib/gemini";
 import { canPage, canRaise, freeStock, getPoLines, keepsSite, poCanEdit, sites, stockSites } from "@/lib/queries";
 import { cleanLpoDraft, describeLpo, lpoData, lpoMissing, lpoTurn, type LpoData, type LpoDraft } from "@/lib/chat-lpo";
 import { receivingSites, waitingPos } from "@/lib/receiving";
 import { UNITS, qtyFmt } from "@/lib/shared";
+import { floorsBySite } from "@/lib/floors";
+import { fromAlt, hasAlt, qtyBoth } from "@/lib/units";
 import type { Who } from "@/lib/auth";
 
 export type Mode = "request" | "receive" | "stock" | "lpo";
@@ -30,7 +32,7 @@ export async function dataFor(mode: Mode, cid: number, w: Who): Promise<AnyData>
 
 export type RequestData = {
   sites: { id: number; name: string; code: string; store: string; zones: string[] }[];
-  items: { id: number; name: string; unit: string; tool: boolean; free: Record<number, number> }[];
+  items: { id: number; name: string; unit: string; tool: boolean; free: Record<number, number>; alt_unit?: string | null }[];
 };
 export type ReceiveData = {
   pos: { id: number; number: string; supplier: string; site_id: number; store: string; delivery_date: string | null; zones: string[];
@@ -38,20 +40,21 @@ export type ReceiveData = {
 };
 export type StockData = {
   stores: { id: number; name: string; store: string; canChange: boolean }[];
-  items: { id: number; name: string; unit: string; tool: boolean; reorder: number; bal: Record<number, number> }[];
+  items: { id: number; name: string; unit: string; tool: boolean; reorder: number; bal: Record<number, number>; alt_unit?: string | null; alt_per?: number | null }[];
 };
 
 async function zonesBySite(cid: number): Promise<Record<number, string[]>> {
   const out: Record<number, string[]> = {};
   for (const z of await all<any>("SELECT z.site_id, z.name FROM mr_zones z JOIN mr_sites s ON s.id=z.site_id WHERE s.company_id=? ORDER BY z.name", cid)) (out[z.site_id] ||= []).push(z.name);
+  for (const [site, floors] of Object.entries(await floorsBySite(cid))) { const list = (out[Number(site)] ||= []); for (const f of floors) if (!list.some((z) => z.toLowerCase() === f.name.toLowerCase())) list.push(f.name); }
   return out;
 }
 
 export async function requestData(cid: number): Promise<RequestData> {
   const zones = await zonesBySite(cid);
   const siteList = (await sites(cid)).map((s) => ({ id: Number(s.id), name: String(s.name), code: String(s.code || ""), store: String(s.store_name), zones: zones[s.id] || [] }));
-  const items = (await all<any>("SELECT id, name, unit, is_tool FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", cid))
-    .map((i) => ({ id: Number(i.id), name: String(i.name), unit: String(i.unit), tool: !!i.is_tool, free: {} as Record<number, number> }));
+  const items = (await all<any>("SELECT id, name, unit, is_tool, alt_unit FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", cid))
+    .map((i) => ({ id: Number(i.id), name: String(i.name), unit: String(i.unit), tool: !!i.is_tool, free: {} as Record<number, number>, alt_unit: (i.alt_unit as string | null) || null }));
   const held = await all<any>(
     `SELECT l.item_id, l.site_id FROM mr_stock_ledger l JOIN mr_items i ON i.id=l.item_id
      WHERE i.company_id=? AND i.hidden=0 GROUP BY l.item_id, l.site_id HAVING SUM(l.qty) > 0`, cid);
@@ -80,8 +83,8 @@ export async function receiveData(cid: number, w: Who): Promise<ReceiveData> {
 export async function stockData(cid: number, w: Who): Promise<StockData> {
   const seen = await stockSites(cid, w);
   const stores = seen.map((s) => ({ id: Number(s.id), name: String(s.name), store: String(s.store_name), canChange: keepsSite(w, Number(s.id)) }));
-  const items = (await all<any>("SELECT id, name, unit, is_tool, reorder_level FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", cid))
-    .map((i) => ({ id: Number(i.id), name: String(i.name), unit: String(i.unit), tool: !!i.is_tool, reorder: Number(i.reorder_level || 0), bal: {} as Record<number, number> }));
+  const items = (await all<any>("SELECT id, name, unit, is_tool, reorder_level, alt_unit, alt_per FROM mr_items WHERE company_id=? AND hidden=0 ORDER BY name", cid))
+    .map((i) => ({ id: Number(i.id), name: String(i.name), unit: String(i.unit), tool: !!i.is_tool, reorder: Number(i.reorder_level || 0), bal: {} as Record<number, number>, alt_unit: i.alt_unit as string | null, alt_per: i.alt_per === null ? null : Number(i.alt_per) }));
   const ids = new Set(stores.map((s) => s.id));
   for (const b of await all<any>(
     `SELECT l.item_id, l.site_id, SUM(l.qty) bal FROM mr_stock_ledger l JOIN mr_items i ON i.id=l.item_id
@@ -99,7 +102,9 @@ export type RequestDraft = {
   site_id: number | null; required_by: string | null; delivery_location: string | null; notes: string | null;
   lines: { description: string; unit: string; qty: number | null; is_tool: boolean; purpose: string | null }[];
   ask?: string | null; when_date?: string | null; when_time?: string | null;
-  choose?: { qty: number | null; unit: string | null; options: string[] } | null;
+  /** "Which one do you mean?", and the ones to ask after it. other = the person's own words, when they fit nothing on the list. */
+  choose?: { qty: number | null; unit: string | null; options: string[]; other?: string; more?: number } | null; // more: 1 = added to the quantity there, -1 = taken off it
+  choose_more?: { qty: number | null; unit: string | null; options: string[]; other?: string; more?: number }[] | null;
   /** "No more items" was said, so the chat moves on to site and time. */
   items_done?: boolean;
 };
@@ -107,8 +112,10 @@ export type ReceiveDraft = {
   po_id: number | null; location: string | null; dn_ref: string | null;
   lines: { po_line_id: number; qty: number | null; rejected: number | null; reject_reason: string | null; batch_date: string | null; expiry_date: string | null }[];
   ask?: string | null; po_options?: number[] | null;
+  /** The LPO lines to choose from when it asks "which one is it?". */
+  line_options?: number[] | null;
 };
-export type StockDraft = { kind: "count" | "adjust" | null; item_id: number | null; site_id: number | null; qty: number | null; reason: string | null; ask?: string | null };
+export type StockDraft = { kind: "count" | "adjust" | null; item_id: number | null; site_id: number | null; qty: number | null; reason: string | null; ask?: string | null; /** The unit qty is in. */ unit?: string | null; /** The person counts it in the second unit (wheelbarrows): a plain number is that too. */ alt?: boolean; /** Items to choose from when it asks "which item do you mean?". */ options?: number[] | null };
 export type Draft = RequestDraft | ReceiveDraft | StockDraft | LpoDraft;
 
 const str = (v: unknown, max = 200) => (typeof v === "string" ? v.trim().slice(0, max) : "") || null;
@@ -131,23 +138,32 @@ export function cleanWhen(v: unknown): string | null {
 export function cleanRequestDraft(data: RequestData, raw: any): RequestDraft {
   const site = data.sites.find((s) => s.id === Number(raw?.site_id)) || (data.sites.length === 1 ? data.sites[0] : null);
   const lines: RequestDraft["lines"] = [];
-  for (const l of Array.isArray(raw?.lines) ? raw.lines.slice(0, 30) : []) {
+  for (const l of Array.isArray(raw?.lines) ? raw.lines.slice(0, MAX_LINES) : []) {
     const description = str(l?.description, 120);
     if (!description) continue;
-    const item = data.items.find((i) => lower(i.name) === lower(description));
-    // The catalogue's own unit when it is one the form offers; otherwise the unit that was said.
-    const unit = item && UNITS.includes(item.unit) ? item.unit : UNITS.includes(String(l?.unit)) ? String(l.unit) : "pcs";
-    const qty = numOrNull(l?.qty);
+    // The unit said when the store keeps the item in it. Another unit is never swapped with the same number
+    // (20 kg of nails is not 20 boxes): the quantity is cleared, so it is asked again.
+    const said = UNITS.includes(String(l?.unit)) ? String(l.unit) : null;
+    const units = unitsOf(data, description);
+    const kept = said && units.length ? keptUnit(said, units) : said;
+    const unit = kept || units[0] || "pcs";
+    const named = data.items.filter((i) => lower(i.name) === lower(description));
+    const item = named.find((i) => i.unit === unit) || named[0];
+    const qty = said && !kept ? null : numOrNull(l?.qty);
     lines.push({ description: item ? item.name : description, unit, qty: qty !== null && qty > 0 ? qty : null, is_tool: item ? item.tool : !!l?.is_tool, purpose: str(l?.purpose, 200) });
   }
   const when_date = dateOnly(raw?.when_date);
   const when_time = timeOnly(raw?.when_time);
   const required_by = when_date && when_time ? cleanWhen(`${when_date}T${when_time}`) : cleanWhen(raw?.required_by);
-  const ch = raw?.choose;
-  const options = Array.isArray(ch?.options) ? ch.options.map((o: unknown) => str(o, 120)).filter((o: string | null) => o && data.items.some((i) => i.name === o)).slice(0, 5) : [];
-  const choose = options.length ? { qty: numOrNull(ch.qty), unit: UNITS.includes(String(ch.unit)) ? String(ch.unit) : null, options } : null;
+  const choice = (ch: any): NonNullable<RequestDraft["choose"]> | null => {
+    const other = str(ch?.other, 120);
+    const known = (o: string) => o === other || data.items.some((i) => i.name === o) || lines.some((l) => l.description === o);
+    const options = (Array.isArray(ch?.options) ? ch.options : []).map((o: unknown) => str(o, 120)).filter((o: string | null) => o && known(o)).slice(0, 5);
+    return options.length ? { qty: numOrNull(ch.qty), unit: UNITS.includes(String(ch.unit)) ? String(ch.unit) : null, options, ...(other ? { other } : {}), ...(ch.more === 1 || ch.more === -1 ? { more: ch.more } : {}) } : null;
+  };
+  const [choose = null, ...more] = [raw?.choose, ...(Array.isArray(raw?.choose_more) ? raw.choose_more.slice(0, MAX_LINES) : [])].map(choice).filter((c) => c !== null);
   return { site_id: site?.id ?? null, required_by, delivery_location: str(raw?.delivery_location, 120), notes: str(raw?.notes, 500), lines,
-    ask: askOf(raw?.ask), when_date: when_date ?? (required_by ? required_by.slice(0, 10) : null), when_time: when_time ?? (required_by ? required_by.slice(11, 16) : null), choose, items_done: raw?.items_done === true };
+    ask: askOf(raw?.ask), when_date: when_date ?? (required_by ? required_by.slice(0, 10) : null), when_time: when_time ?? (required_by ? required_by.slice(11, 16) : null), choose, choose_more: more.length ? more : null, items_done: raw?.items_done === true };
 }
 
 export function cleanReceiveDraft(data: ReceiveData, raw: any): ReceiveDraft {
@@ -166,7 +182,8 @@ export function cleanReceiveDraft(data: ReceiveData, raw: any): ReceiveDraft {
     }
   }
   const po_options = Array.isArray(raw?.po_options) ? raw.po_options.map(Number).filter((id: number) => data.pos.some((p) => p.id === id)).slice(0, 5) : [];
-  return { po_id: po?.id ?? null, location: str(raw?.location, 120), dn_ref: str(raw?.dn_ref, 60), lines, ask: askOf(raw?.ask), po_options: po_options.length ? po_options : null };
+  const line_options = Array.isArray(raw?.line_options) ? raw.line_options.map(Number).filter((id: number) => po?.lines.some((x) => x.id === id)).slice(0, 60) : [];
+  return { po_id: po?.id ?? null, location: str(raw?.location, 120), dn_ref: str(raw?.dn_ref, 60), lines, ask: askOf(raw?.ask), po_options: po_options.length ? po_options : null, ...(line_options.length ? { line_options } : {}) };
 }
 
 export function cleanStockDraft(data: StockData, raw: any): StockDraft {
@@ -174,8 +191,12 @@ export function cleanStockDraft(data: StockData, raw: any): StockDraft {
   const item = data.items.find((i) => i.id === Number(raw?.item_id)) || null;
   const changeable = data.stores.filter((s) => s.canChange);
   const site = changeable.find((s) => s.id === Number(raw?.site_id)) || (changeable.length === 1 && kind ? changeable[0] : null);
-  const qty = numOrNull(raw?.qty);
-  return { kind, item_id: item?.id ?? null, site_id: site?.id ?? null, qty, reason: str(raw?.reason, 200), ask: askOf(raw?.ask) };
+  let qty = numOrNull(raw?.qty);
+  // Counted in another unit than when it was said (changed over to m³ meanwhile): worked out again, or asked again.
+  const was = str(raw?.unit, 40);
+  if (item && was && was !== item.unit && qty !== null) qty = hasAlt(item) && item.alt_unit === was ? fromAlt(item, qty) : null;
+  const options = Array.isArray(raw?.options) ? raw.options.map(Number).filter((id: number) => data.items.some((i) => i.id === id)).slice(0, 6) : [];
+  return { kind, item_id: item?.id ?? null, site_id: site?.id ?? null, qty, reason: str(raw?.reason, 200), ask: askOf(raw?.ask), ...(item && was ? { unit: item.unit } : {}), ...(item && hasAlt(item) && raw?.alt === true ? { alt: true } : {}), ...(options.length ? { options } : {}) };
 }
 
 /** What is still needed before Confirm can send it, in plain words. Empty = ready. */
@@ -257,7 +278,7 @@ export function describeDraft(mode: Mode, data: AnyData, d: Draft): Row[] {
     if (store) rows.push({ label: "Store", value: store.store });
     if (s.qty !== null && item) {
       const now = store ? item.bal[store.id] || 0 : null;
-      rows.push({ label: s.kind === "count" ? "Counted" : "Quantity", value: `${s.kind === "adjust" && s.qty > 0 ? "+" : ""}${qtyFmt(s.qty)} ${item.unit}${now !== null ? ` (now ${qtyFmt(now)})` : ""}` });
+      rows.push({ label: s.kind === "count" ? "Counted" : "Quantity", value: `${s.kind === "adjust" && s.qty > 0 ? "+" : ""}${qtyBoth(item, s.qty)}${now !== null ? ` · now ${qtyBoth(item, now)}` : ""}` });
     }
     if (s.reason) rows.push({ label: "Reason", value: s.reason });
   }
@@ -320,12 +341,14 @@ export async function chatTurn(mode: Mode, data: AnyData, history: ChatMsg[], dr
   if (!assistantReady()) return { ok: false, message: "The chat helper is switched off on this server. Use the normal form." };
   const last = history[history.length - 1];
   if (!last || last.role !== "user") return { ok: false, message: "Say or type something first." };
-  // At the last step "yes" saves it: the screen presses Confirm when the draft says "send".
-  const said = norm(last.text);
-  if ((draft as { ask?: string | null }).ask === "ready" && YES.test(said) && !/\d/.test(said) && isReady(mode, draft, missingFor(mode, data, draft))) {
+  // At the last step a plain "yes" saves it: the screen presses Confirm when the draft says "send".
+  // "ok remove cement" or "send it to Villa" is a change: it goes on below, and the summary is read back again.
+  const atEnd = (draft as { ask?: string | null }).ask === "ready" && isReady(mode, draft, missingFor(mode, data, draft));
+  const sendIt = (): TurnOut => {
     const send = { ...draft, ask: "send" } as Draft;
     return { ok: true, reply: mode === "request" ? "Sending your request now." : mode === "lpo" ? "Saving the draft LPO now." : "Saving it now.", draft: send, missing: [], ready: true, rows: describeDraft(mode, data, send) };
-  }
+  };
+  if (atEnd && saysYes(last.text)) return sendIt();
   // With a Gemini key, a long or mixed-language message is first tidied into plain English, with what is filled in so far.
   const gctx = { ...geminiContext(mode, data, history), mode, state: describeDraft(mode, data, draft).map((r) => `${r.label}: ${r.value}`).join("\n") };
   const tidy = await geminiRewrite(last.text, gctx);
@@ -333,18 +356,34 @@ export async function chatTurn(mode: Mode, data: AnyData, history: ChatMsg[], dr
     : mode === "receive" ? receiveTurn(data as ReceiveData, draft as ReceiveDraft, text)
     : mode === "lpo" ? lpoTurn(data as LpoData, draft as LpoDraft, text)
     : stockTurn(data as StockData, draft as StockDraft, text);
+  // Gemini says it is a yes ("theek hai bhej do"): only when the person's own words change nothing on the draft.
+  if (atEnd && tidy && saysYes(tidy)) {
+    const own = run(last.text);
+    const same = (d: Draft) => JSON.stringify({ ...cleanDraft(mode, data, d), ask: null });
+    if (same(own.draft) === same(draft) && !/\b(but|not|no|dont|don't|change|remove|cancel|wait|instead|except)\b/i.test(last.text)) return sendIt();
+    return finish(own);
+  }
   let out = run(tidy || last.text);
   // When the tidied words are not understood but the person's own words are, go with their words.
   if (tidy && tidy !== last.text && confused(out.reply)) {
     const own = run(last.text);
     if (!confused(own.reply)) out = own;
   }
-  const next = cleanDraft(mode, data, out.draft);
-  const missing = missingFor(mode, data, next);
-  // Confirm shows only once every question is answered and the summary was read back.
-  const asked = (next as { ask?: string | null }).ask;
-  const ready = isReady(mode, next, missing) && (asked === "ready" || asked === "send");
-  return { ok: true, reply: out.reply, draft: next, missing, ready, rows: describeDraft(mode, data, next), quick: quickFor(mode, data, next, ready) };
+  return finish(out);
+
+  function finish(out: { reply: string; draft: Draft }): TurnOut {
+    let next = cleanDraft(mode, data, out.draft);
+    // What is read back is always what will be saved: if the check above changed a line, say it again from the checked draft.
+    if (mode === "request") {
+      const items = (d: Draft) => JSON.stringify((d as RequestDraft).lines.map((l) => [l.description, l.unit, l.qty]));
+      if (items(next) !== items(out.draft)) { const again = requestReply(data as RequestData, next as RequestDraft); out = again; next = again.draft; }
+    }
+    const missing = missingFor(mode, data, next);
+    // Confirm shows only once every question is answered and the summary was read back.
+    const asked = (next as { ask?: string | null }).ask;
+    const ready = isReady(mode, next, missing) && (asked === "ready" || asked === "send");
+    return { ok: true, reply: out.reply, draft: next, missing, ready, rows: describeDraft(mode, data, next), quick: quickFor(mode, data, next, ready) };
+  }
 }
 
 /**
@@ -363,6 +402,14 @@ export function quickFor(mode: Mode, data: AnyData, draft: Draft, ready: boolean
   if (mode === "receive") {
     const r = draft as ReceiveDraft, rd = data as ReceiveData;
     if (r.ask === "po_choice" && r.po_options?.length) return num(r.po_options.map((id) => rd.pos.find((p) => p.id === id)).filter(Boolean).map((p) => `${p!.number} · ${p!.supplier}`));
+    // Which one of the items on the LPO: only when every choice fits, and they do not read the same.
+    const po = rd.pos.find((p) => p.id === r.po_id);
+    const names = (r.line_options || []).map((id) => po?.lines.find((x) => x.id === id)?.description || "");
+    if (names.length > 1 && names.length <= 6 && new Set(names).size === names.length) return num(names);
+  }
+  if (mode === "stock") {
+    const s = draft as StockDraft, sd = data as StockData;
+    if (/^item(_off)?$/.test(s.ask || "") && s.options?.length) return num(s.options.map((id) => sd.items.find((i) => i.id === id)?.name || "").filter(Boolean));
   }
   if (mode === "lpo") {
     const l = draft as LpoDraft, ld = data as LpoData;

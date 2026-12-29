@@ -18,7 +18,7 @@ export default async function EditPoPage({ params, searchParams }: { params: Pro
     <div>
       <PageHead title={`Edit ${po.number}`} sub="Any change sends it back for purchase approval. Lines taken off go back to “to buy”." />
       <Flash sp={sp} />
-      <PoForm id={po.id} siteId={po.site_id} sites={d.sites} candidates={d.candidates} suppliers={d.suppliers} selected={d.selected} direct={d.direct} items={d.items} store={d.store} vatDefault={d.vatDefault} header={po} advice={d.advice} itemQuotes={d.itemQuotes} />
+      <PoForm id={po.id} siteId={po.site_id} sites={d.sites} candidates={d.candidates} suppliers={d.suppliers} selected={d.selected} direct={d.direct} items={d.items} store={d.store} vatDefault={d.vatDefault} header={po} advice={d.advice} itemQuotes={d.itemQuotes} web={d.web} />
     </div>
   );
 }

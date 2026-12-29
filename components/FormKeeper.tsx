@@ -5,9 +5,21 @@
 // Passwords, files and hidden fields are never kept. A form with data-keep="own" keeps its own state (see useKeepForm).
 import { useEffect } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
+import { formId } from "./form-id";
 
 const PREFIX = "mr-keep:";
-const MAX_AGE = 15 * 60_000;
+const CRASH = "mr-crash";
+const MAX_AGE = 60 * 60_000; // the signal can be away for a while
+/** The error page was shown while saving on this address (app/error.tsx): what was typed comes back after "Try again". */
+export const noteCrash = () => { try { sessionStorage.setItem(CRASH, JSON.stringify({ at: Date.now(), path: location.pathname })); } catch { /* storage off */ } };
+function crashed(): boolean {
+  try {
+    const c = JSON.parse(sessionStorage.getItem(CRASH) || "null");
+    return !!c && c.path === location.pathname && Date.now() - c.at < MAX_AGE;
+  } catch { return false; }
+}
+/** Something is being sent again, or the person went elsewhere: the crash is over, a later form must start empty. */
+const crashOver = () => { try { sessionStorage.removeItem(CRASH); } catch { /* storage off */ } };
 type Saved = { at: number; fields: [string, string | boolean][] };
 
 const skip = (el: Element) => {
@@ -43,40 +55,56 @@ function put(el: Element, v: string | boolean) {
   el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-export const keepKey = (path: string, i: number) => `${PREFIX}${path}:${i}`;
+const pageKey = (path: string) => `${PREFIX}${path}:`;
 const formsOnPage = () => Array.from(document.querySelectorAll<HTMLFormElement>("main form"));
 
 export default function FormKeeper() {
   const path = usePathname();
   const sp = useSearchParams();
-  const err = sp.get("err");
+  const err = sp.get("err"), n = sp.get("n"); // n changes with every answer: the same error twice counts too
 
   // Save on submit (capture, so it runs before the page changes).
   useEffect(() => {
     const onSubmit = (e: Event) => {
+      crashOver();
       const form = e.target as HTMLFormElement;
       if (!(form instanceof HTMLFormElement) || form.dataset.keep === "off" || form.dataset.keep === "own") return;
-      const i = formsOnPage().indexOf(form);
-      if (i < 0) return;
+      if (!formsOnPage().includes(form)) return;
       const fields = keys(form).map(([k, el]) => [k, el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio") ? el.checked : (el as HTMLInputElement).value] as [string, string | boolean]);
-      try { sessionStorage.setItem(keepKey(location.pathname, i), JSON.stringify({ at: Date.now(), fields } satisfies Saved)); } catch { /* storage full or off */ }
+      try { sessionStorage.setItem(pageKey(location.pathname) + formId(form), JSON.stringify({ at: Date.now(), fields } satisfies Saved)); } catch { /* storage full or off */ }
     };
     document.addEventListener("submit", onSubmit, true);
     return () => document.removeEventListener("submit", onSubmit, true);
   }, []);
 
+  // Enter (or "Go" on a phone keyboard) in a one-line box must not send a longer form half-filled. Search boxes and
+  // one- or two-box forms still go with Enter.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target;
+      if (e.key !== "Enter" || e.defaultPrevented || !(t instanceof HTMLInputElement) || ["submit", "button", "checkbox", "radio", "file"].includes(t.type)) return;
+      const form = t.form;
+      if (!form || !/^javascript:/i.test(form.getAttribute("action") || "") && form.method !== "post") return;
+      if (Array.from(form.elements).filter((el) => !skip(el) || (el as HTMLInputElement).type === "file").length > 2) e.preventDefault();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
   // Put back after an error; forget after a success.
   useEffect(() => {
+    const back = !!err || crashed();
+    if (!crashed()) crashOver(); // it was on another page
     const t = setTimeout(() => {
-      const mine = Object.keys(sessionStorage).filter((k) => k.startsWith(`${PREFIX}${path}:`));
-      if (!err) { mine.forEach((k) => sessionStorage.removeItem(k)); return; }
-      const forms = formsOnPage();
+      const mine = Object.keys(sessionStorage).filter((k) => k.startsWith(pageKey(path)));
+      if (!back) { mine.forEach((k) => sessionStorage.removeItem(k)); return; }
       for (const k of mine) {
-        const i = Number(k.slice(k.lastIndexOf(":") + 1));
+        // Only into the very same form (the same LPO, the same line), never the one that took its place in the list.
+        const same = formsOnPage().filter((f) => formId(f) === k.slice(pageKey(path).length));
         let saved: Saved | null = null;
         try { saved = JSON.parse(sessionStorage.getItem(k) || "null"); } catch { saved = null; }
         sessionStorage.removeItem(k);
-        const form = forms[i];
+        const form = same.length === 1 ? same[0] : null;
         if (!saved || !form || Date.now() - saved.at > MAX_AGE) continue;
         const now = new Map(keys(form));
         // Ticks first: they can switch on boxes that are greyed out until then.
@@ -86,7 +114,7 @@ export default function FormKeeper() {
       }
     }, 60);
     return () => clearTimeout(t);
-  }, [path, err]);
+  }, [path, err, n]);
 
   return null;
 }
@@ -97,12 +125,13 @@ export default function FormKeeper() {
  */
 export function useKeepForm<T>(key: string, snapshot: () => T, restore: (t: T) => void) {
   const storeKey = `${PREFIX}own:${key}`;
-  const err = useSearchParams().get("err");
+  const sp = useSearchParams();
+  const err = sp.get("err"), n = sp.get("n");
   // Runs when the page opens and again when an error arrives (the form may stay on screen with its plain boxes reset).
   useEffect(() => {
     const raw = sessionStorage.getItem(storeKey);
     sessionStorage.removeItem(storeKey);
-    if (!err || !raw) return;
+    if ((!err && !crashed()) || !raw) return;
     try {
       const saved = JSON.parse(raw) as { at: number; state: T; fields: [string, string][] };
       if (Date.now() - saved.at > MAX_AGE) return;
@@ -117,7 +146,7 @@ export function useKeepForm<T>(key: string, snapshot: () => T, restore: (t: T) =
       }, 60);
     } catch { /* bad JSON: start empty */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [err]);
+  }, [err, n]);
   /** Pass to the form's onSubmit. */
   return (e: React.FormEvent<HTMLFormElement>) => {
     const fields: [string, string][] = [];

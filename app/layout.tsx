@@ -4,6 +4,7 @@ import { Tooltip } from "radix-ui";
 import "./globals.css";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { EMAIL_CSS } from "@/lib/emailcss";
+import { INSTALL_SCRIPT } from "@/lib/install";
 
 // Inter (Latin, variable weight) is kept in the project, so building never depends on reaching Google Fonts.
 const inter = localFont({ src: "./fonts/inter-latin.woff2", weight: "100 900", variable: "--font-inter", display: "swap" });
@@ -22,6 +23,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`${inter.variable} ${playfair.variable}`}>
       <body className="min-h-screen antialiased">
+        {/* keeps the browser's one-time install offer for the "Install app" buttons */}
+        <script dangerouslySetInnerHTML={{ __html: INSTALL_SCRIPT }} />
         {/* the MRF/LPO forms shown in the app stack on a phone, as in the emails */}
         <style dangerouslySetInnerHTML={{ __html: EMAIL_CSS }} />
         <Tooltip.Provider delayDuration={300}>

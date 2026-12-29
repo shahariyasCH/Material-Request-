@@ -51,5 +51,5 @@ export async function movements(cid: number, tools: boolean, r: Range, page = 1,
   const only = siteIds ? ` AND l.site_id IN (${siteIds.map(() => "?").join(",") || "0"})` : "";
   return await pageOf("l.*, i.name item_name, i.unit, s.store_name, u.name user_name",
     `FROM mr_stock_ledger l JOIN mr_items i ON i.id=l.item_id JOIN mr_sites s ON s.id=l.site_id LEFT JOIN users u ON u.id=l.user_id
-     WHERE l.company_id=? AND i.is_tool=?${only}`, "l", [cid, tools ? 1 : 0, ...(siteIds ?? [])], r, page, size);
+     WHERE l.company_id=? AND i.is_tool=? AND (l.ref_type IS NULL OR l.ref_type<>'start')${only}`, "l", [cid, tools ? 1 : 0, ...(siteIds ?? [])], r, page, size);
 }

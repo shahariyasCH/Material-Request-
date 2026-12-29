@@ -11,6 +11,7 @@ import { History } from "lucide-react";
 import Link from "next/link";
 import DeliveryNoteReader from "@/components/DeliveryNoteReader";
 import Combo from "@/components/Combo";
+import PhotoInput from "@/components/PhotoInput";
 import { all } from "@/lib/db";
 import { dnReaderReady } from "@/lib/dnreader";
 
@@ -63,6 +64,15 @@ export default async function ReceivePage({ params, searchParams }: { params: Pr
           id: l.id, description: l.description, unit: l.unit, qty: Number(l.qty), received: Number(l.received_qty),
           rest: Number(l.qty) - Number(l.received_qty), has_expiry: l.has_expiry ? 1 : 0, note: l.req_number || "Direct purchase · goes into stock",
         }))} />
+        <section className="card" aria-labelledby="tax-h">
+          <h2 className="card-title" id="tax-h">Tax invoice from the driver <span className="font-normal text-slate-500">(only if you got one)</span></h2>
+          <p className="mb-3 text-sm text-slate-600">Take a photo of it. It may be for only what came today: that is fine. Accounts gets it by email. If it comes later, add it on the LPO.</p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div><label className="label" htmlFor="tax_file">Photo or PDF</label><PhotoInput id="tax_file" name="tax_file" accept="image/jpeg,image/png,image/webp,application/pdf" className="input py-2" /></div>
+            <div><label className="label" htmlFor="tax_ref">Invoice number</label><input id="tax_ref" name="tax_ref" className="input" autoComplete="off" /></div>
+            <div><label className="label" htmlFor="tax_amount">Total on the invoice (AED)</label><input id="tax_amount" name="tax_amount" type="number" step="any" min="0" inputMode="decimal" className="input" /></div>
+          </div>
+        </section>
         <div className="form-actions flex justify-end"><button className="btn btn-primary" type="submit">Save GRN</button></div>
       </form>
     </div>

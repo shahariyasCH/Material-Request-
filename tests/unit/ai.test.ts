@@ -7,7 +7,7 @@ import http from "node:http";
 import { run, val } from "../../lib/db";
 import * as mr from "../../lib/mr";
 import * as q from "../../lib/queries";
-import { TOOLS, askAi, docsFrom, geminiStatus, allowAsk, visualFrom } from "../../lib/ai";
+import { TOOLS, askAi, docsFrom, geminiStatus, allowAsk, uaeSuppliers, visualFrom } from "../../lib/ai";
 import { heardName } from "../../lib/wake";
 
 let H: Awaited<ReturnType<typeof helpers>>;
@@ -68,6 +68,8 @@ test("lookups: every one runs on the company's data and gives links to pages and
   assert.equal(visualFrom("price_history", ph)!.rows[0].value, 40);
   const tools: any = await TOOLS.tools_issued.run(H.madar, { still_out: true });
   assert.equal(tools.count, 0);
+  assert.equal(tools.tools_out_now_count, 0);
+  assert.equal(((await TOOLS.tool_complaints.run(H.madar, { still_open: true })) as any).count, 0);
   const pp: any = await TOOLS.people_and_sites.run(H.madar, {});
   assert.ok(pp.users.length && pp.sites.length);
   assert.equal(/password|email/.test(JSON.stringify(pp)), false, "no sign-in details go to the AI");
@@ -124,6 +126,33 @@ test("askAi: Gemini asks for a lookup, gets the result, and answers with the app
     assert.equal(s.state, "ok");
     assert.equal(JSON.stringify(s).includes("test-key"), false, "the key is never shown");
   } finally {
+    for (const k of ["GEMINI_API_KEY", "GEMINI_BASE_URL", "MR_GEMINI"]) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
+  }
+});
+
+test("suppliers on the internet: a live Google search for the item only; a refused key says billing", async () => {
+  const asked: any[] = []; let status = 200;
+  const web = http.createServer((rq, res) => { let b = ""; rq.on("data", (c) => (b += c)); rq.on("end", () => { asked.push(JSON.parse(b)); res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(status === 200
+    ? { candidates: [{ content: { parts: [{ text: "1. **Gulf Sand Trading**, Dubai: AED 75 per m³, 10% off above 20 m³." }] }, groundingMetadata: { groundingChunks: [{ web: { title: "gulfsand.ae", uri: "https://vertexaisearch.cloud.google.com/x" } }, { web: { title: "bad", uri: "javascript:1" } }], searchEntryPoint: { renderedContent: "<div>sand</div>" } } }] }
+    : { error: { message: "billing" } })); }); });
+  await new Promise<void>((r) => web.listen(0, "127.0.0.1", () => r()));
+  const env = { ...process.env };
+  Object.assign(process.env, { GEMINI_API_KEY: "test-key", GEMINI_BASE_URL: `http://127.0.0.1:${(web.address() as any).port}`, MR_GEMINI: "1" });
+  try {
+    const out = await uaeSuppliers("Black sand", "m³", 30);
+    assert.match(out.answer!, /AED 75 per m³/);
+    assert.deepEqual(out.sources, [{ title: "gulfsand.ae", url: "https://vertexaisearch.cloud.google.com/x" }]);
+    assert.equal(out.suggestions, "<div>sand</div>");
+    assert.deepEqual(asked[0].tools, [{ google_search: {} }]);
+    const said = JSON.stringify(asked[0]);
+    assert.match(said, /30 m³ of \\"Black sand\\"/);
+    assert.equal(/Madar|JVC|MRF/i.test(said), false, "the company is not named to Google");
+    status = 403;
+    assert.equal((await uaeSuppliers("Black sand", "m³", 1)).billing, true);
+    assert.equal((await uaeSuppliers("Cement", "bag", 1)).billing, true);
+    assert.equal(asked.length, 2, "a refused key is not asked again straight away");
+  } finally {
+    web.close();
     for (const k of ["GEMINI_API_KEY", "GEMINI_BASE_URL", "MR_GEMINI"]) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
   }
 });

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Radio } from "@base-ui/react/radio";
 import { approveAction } from "@/app/actions";
-import { money, qtyFmt } from "@/lib/shared";
+import { qtyFmt } from "@/lib/shared";
 
 const CHOICES = [
   { value: "approve", label: "Approve", on: "bg-emerald-600 text-white shadow-xs" },
@@ -27,7 +27,7 @@ export default function ApproveForm({ requestId, lines, back }: { requestId: num
               <div className="md:col-span-4">
                 <div className="text-sm font-medium text-slate-900"><span className="text-slate-400">{l.line_no}.</span> {l.description}{l.is_tool ? <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">Tool</span> : null}</div>
                 <div className="text-xs text-slate-500">
-                  To buy {qtyFmt(l.qty)} {l.unit} (not in stock){l.est_price > 0 ? ` · est. AED ${money(l.qty * l.est_price)}` : ""}
+                  To buy {qtyFmt(l.qty)} {l.unit} (not in stock)
                   {[l.location_of_use, l.purpose].filter(Boolean).length ? ` · ${[l.location_of_use, l.purpose].filter(Boolean).join(" · ")}` : ""}
                 </div>
               </div>

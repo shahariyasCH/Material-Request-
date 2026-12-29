@@ -435,11 +435,11 @@ test("returnTool: back into stock as “return”, on time, condition kept", asy
   const rid = await toolOut(2);
   const vib = await h.item("Concrete vibrator");
   assert.equal(await q.balance(vib, await JVC()), 0);
-  const r = await mr.returnTool(await h.store(), (await line(rid, 1)).id, { condition: " Good " });
-  assert.equal(r.notice, "Tool returned.");
+  const r = await mr.returnTool(await h.store(), (await line(rid, 1)).id, { condition: "good", photo: "ret-c1-t.jpg" });
+  assert.equal(r.notice, "Concrete vibrator: 2 pcs back in stock.");
   const l = await line(rid, 1);
   assert.equal(l.status, "returned");
-  assert.equal(l.return_condition, "Good");
+  assert.equal(l.return_condition, "good");
   assert.equal(l.return_late, 0);
   assert.ok(l.returned_at);
   assert.equal(await q.balance(vib, await JVC()), 2);
@@ -448,23 +448,34 @@ test("returnTool: back into stock as “return”, on time, condition kept", asy
   assert.equal(await status(rid), "ready_to_close");
 });
 
-test("returnTool: not put back into stock when restock is off (broken tool)", async () => {
-  for (const restock of ["0", "false", "no"]) {
-    const rid = await toolOut();
-    const before = await q.balance(await h.item("Concrete vibrator"), await JVC());
-    await mr.returnTool(await h.store(), (await line(rid, 1)).id, { condition: "Broken", restock });
-    assert.equal((await line(rid, 1)).status, "returned");
-    assert.equal(await q.balance(await h.item("Concrete vibrator"), await JVC()), before, restock);
-    assert.match((await q.history("request", rid)).at(-1).note, /not put back into stock/);
-    await mr.stockMove(await h.store(), { item_id: await h.item("Concrete vibrator"), site_id: await JVC(), kind: "adjust", qty: 1, reason: "Repaired" });
-  }
+test("returnTool: in parts; damaged opens a complaint and stays out of stock, lost is written off", async () => {
+  const rid = await toolOut(2);
+  const id = (await line(rid, 1)).id, vib = await h.item("Concrete vibrator");
+  const before = await q.balance(vib, await JVC());
+  await refuses(async () => await mr.returnTool(await h.store(), id, { qty: 1, condition: "damaged", photo: "ret-c1-t.jpg" }), /what is damaged/);
+  await refuses(async () => await mr.returnTool(await h.store(), id, { qty: 1, condition: "good" }), /photo of the tool/);
+  await refuses(async () => await mr.returnTool(await h.store(), id, { qty: 3, condition: "good", photo: "ret-c1-t.jpg" }), /Only 2 pcs/);
+  const a = await mr.returnTool(await h.store(), id, { qty: 1, condition: "damaged", note: "Motor burnt", photo: "ret-c1-t.jpg" });
+  assert.match(a.notice!, /Complaint TC-JVC-\d{4}-0001 is open/);
+  assert.equal((await line(rid, 1)).status, "tools_out", "one is still out");
+  assert.equal(await status(rid), "tools_out");
+  await mr.returnTool(await h.store(), id, { condition: "lost", note: "Left on site" });
+  const l = await line(rid, 1);
+  assert.equal(l.status, "returned");
+  assert.equal(l.return_condition, "1 damaged (Motor burnt), 1 lost (Left on site)");
+  assert.equal(await q.balance(vib, await JVC()), before, "nothing went back into stock");
+  assert.equal(await status(rid), "ready_to_close");
+  const c = (await all<any>("SELECT * FROM mr_tool_complaints"))[0];
+  assert.deepEqual([c.source, c.ref_id, Number(c.qty), c.problem, c.status], ["request", rid, 1, "Motor burnt", "reported"]);
+  await mr.finishComplaint(await h.store(), c.id, { result: "fixed" });
+  assert.equal(await q.balance(vib, await JVC()), before + 1, "fixed: back in stock");
 });
 
 test("returnTool: after the due date it is logged as late", async () => {
   const rid = await toolOut();
   await run("UPDATE mr_request_lines SET expected_return=? WHERE id=?", daysFromToday(-3), (await line(rid, 1)).id);
-  const r = await mr.returnTool(await h.store(), (await line(rid, 1)).id, { condition: "Dirty" });
-  assert.equal(r.notice, "Tool returned (late).");
+  const r = await mr.returnTool(await h.store(), (await line(rid, 1)).id, { condition: "good", photo: "ret-c1-t.jpg" });
+  assert.equal(r.notice, "Concrete vibrator: 1 pcs back in stock (late).");
   assert.equal((await line(rid, 1)).return_late, 1);
   const hist = (await q.history("request", rid)).at(-1);
   assert.equal(hist.action, "Line 1 tool returned LATE");
@@ -474,21 +485,21 @@ test("returnTool: after the due date it is logged as late", async () => {
 test("returnTool: returned on the due date is not late", async () => {
   const rid = await toolOut();
   await run("UPDATE mr_request_lines SET expected_return=? WHERE id=?", today(), (await line(rid, 1)).id);
-  await mr.returnTool(await h.store(), (await line(rid, 1)).id, { condition: "Good" });
+  await mr.returnTool(await h.store(), (await line(rid, 1)).id, { condition: "good", photo: "ret-c1-t.jpg" });
   assert.equal((await line(rid, 1)).return_late, 0);
 });
 
 test("returnTool: refusals — condition, not out, twice, wrong person, other company", async () => {
   const rid = await toolOut();
   const id = (await line(rid, 1)).id;
-  await refuses(async () => await mr.returnTool(await h.store(), id, { condition: "" }), /^Log the condition the tool came back in\.$/);
-  for (const who of [await h.eng(), await h.acc(), await keeperOf("AYL")]) await refuses(async () => await mr.returnTool(who, id, { condition: "Good" }), /^Only the store keeper of this site, or a manager, can log a return\.$/);
-  await refuses(async () => await mr.returnTool(await h.ctx("store@demo.local", await mankhool()), id, { condition: "Good" }), /Line not found/);
-  await mr.returnTool(await h.coord(), id, { condition: "Good" });
-  await refuses(async () => await mr.returnTool(await h.store(), id, { condition: "Good" }), /^This tool is not out\.$/);
+  await refuses(async () => await mr.returnTool(await h.store(), id, { condition: "" }), /^Choose the condition: good, damaged or lost\.$/);
+  for (const who of [await h.eng(), await h.acc(), await keeperOf("AYL")]) await refuses(async () => await mr.returnTool(who, id, { condition: "good", photo: "ret-c1-t.jpg" }), /^Only the store keeper of this site, or a manager, can log a return\.$/);
+  await refuses(async () => await mr.returnTool(await h.ctx("store@demo.local", await mankhool()), id, { condition: "good", photo: "ret-c1-t.jpg" }), /Line not found/);
+  await mr.returnTool(await h.coord(), id, { condition: "good", photo: "ret-c1-t.jpg" });
+  await refuses(async () => await mr.returnTool(await h.store(), id, { condition: "good", photo: "ret-c1-t.jpg" }), /^This tool is not out\.$/);
   assert.equal(await q.balance(await h.item("Concrete vibrator"), await JVC()), 2, "returned into stock only once");
   const m = await checked();
-  await refuses(async () => await mr.returnTool(await h.store(), (await line(m, 1)).id, { condition: "Good" }), /This tool is not out/);
+  await refuses(async () => await mr.returnTool(await h.store(), (await line(m, 1)).id, { condition: "good", photo: "ret-c1-t.jpg" }), /This tool is not out/);
 });
 
 // ---------------------------------------------------------------- close
@@ -511,7 +522,7 @@ test("closeRequest: issued + rejected lines can close; returned tools can close"
   await mr.closeRequest(await h.coord(), rid);
   assert.equal(await status(rid), "closed");
   const t = await toolOut();
-  await mr.returnTool(await h.store(), (await line(t, 1)).id, { condition: "Good" });
+  await mr.returnTool(await h.store(), (await line(t, 1)).id, { condition: "good", photo: "ret-c1-t.jpg" });
   await mr.closeRequest(await keeperOf("JVC"), t);
   assert.equal(await status(t), "closed");
 });

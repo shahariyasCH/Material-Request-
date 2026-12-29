@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { MessageSquareText, Plus, ShoppingCart } from "lucide-react";
+import { MessageSquareText, Plus, Send, ShoppingCart } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
 import { all, one } from "@/lib/db";
-import { canReports, canSeePos, poCanEdit, canPage, NO_PAGE } from "@/lib/queries";
+import { canReports, canSeePos, poCanEdit, canPage, NO_PAGE, unsentPos, unsentText } from "@/lib/queries";
 import { spendPoIds, reportFilterFrom } from "@/lib/report";
 import { money } from "@/lib/shared";
 import { fmtDate } from "@/lib/time";
@@ -32,6 +32,8 @@ export default async function PosPage({ searchParams }: { searchParams: Promise<
     `SELECT s.id, s.name, COUNT(*) n FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id JOIN mr_sites s ON s.id=r.site_id
      WHERE r.company_id=? AND l.status='to_buy' GROUP BY s.id`, ctx.cid,
   );
+  // Saved but not with the supplier: nothing is ordered yet, although the lines left the "to buy" list.
+  const unsent = !scope && poCanEdit(ctx.who) ? await unsentPos(ctx.cid) : [];
   return (
     <div>
       <PageHead title="Purchase Orders" sub="Orders to suppliers. They are emailed to the supplier.">
@@ -51,6 +53,17 @@ export default async function PosPage({ searchParams }: { searchParams: Promise<
             <div className="text-[13px] text-slate-600">Items not in stock, approved to buy. Raise an LPO per site: it is emailed to the supplier straight away.</div>
           </div>
           {toBuy.map((t) => <Link key={t.id} href={`/pos/new?site=${t.id}`} className="btn btn-sm">{t.name}: {t.n} line(s) → raise PO</Link>)}
+        </div>
+      )}
+      {unsent.length > 0 && (
+        <div className="card mb-6 flex flex-wrap items-center gap-3 bg-gradient-to-r from-amber-50 to-white">
+          <span className="flex size-9 items-center justify-center rounded-lg bg-amber-500 text-white"><Send className="size-4" aria-hidden /></span>
+          <div className="mr-auto">
+            <div className="text-sm font-semibold text-slate-900">{unsent.length} {unsentText(unsent.length)}</div>
+            <div className="text-[13px] text-slate-600">The supplier does not have {unsent.length === 1 ? "it" : "them"} yet. Open {unsent.length === 1 ? "it" : "each one"} and send it.</div>
+          </div>
+          {unsent.slice(0, 6).map((p) => <Link key={p.id} href={`/pos/${p.id}`} className="btn btn-sm">{p.number} · {p.mail_failed ? "email failed" : p.status === "draft" ? "draft" : "ready to send"}</Link>)}
+          {unsent.length > 6 && <span className="text-[13px] text-slate-600">and {unsent.length - 6} more in the list below</span>}
         </div>
       )}
       <PosTable key={scope ? JSON.stringify(scope) : "all"} rows={rows} />

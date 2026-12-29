@@ -2,7 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { AlertTriangle, CircleCheck, CircleX, Mic, PackageCheck, Search, Truck } from "lucide-react";
 import { requireCtx } from "@/lib/auth";
-import { canManage, canSeeLpo, canSeePos, isStoreKeeper, canPage, NO_PAGE } from "@/lib/queries";
+import { canManage, canSeeLpo, canSeePos, isStoreKeeper, canPage, NO_PAGE, PO_OUT } from "@/lib/queries";
 import { gateCheck, grnLog, receivingSites, waitingPos } from "@/lib/receiving";
 import { qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
@@ -144,7 +144,7 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
               <tbody>
                 {log.map((l, i) => (
                   <tr key={i} className={l.qty_rejected > 0 ? "bg-rose-50/50" : ""}>
-                    <td className="whitespace-nowrap"><span className="font-medium text-slate-900">{l.number}</span><div className="text-xs text-slate-500"><Link className="link" href={`/pos/${l.po_id}`}>{l.po_number}</Link> · {l.supplier_name}{l.dn_ref ? ` · DN ${l.dn_ref}` : ""}</div>{canSeePos(w) && log[i - 1]?.grn_id !== l.grn_id && <div className="mt-1.5"><PdfButton row href={`/api/pdf/grn/${l.grn_id}`} name={l.number} /></div>}</td>
+                    <td className="whitespace-nowrap"><span className="font-medium text-slate-900">{l.number}</span><div className="text-xs text-slate-500"><Link className="link" href={`/pos/${l.po_id}`}>{l.po_number}</Link> · {l.supplier_name}{l.dn_ref ? ` · DN ${l.dn_ref}` : ""}</div>{log[i - 1]?.grn_id !== l.grn_id && <div className="mt-1 text-xs">{l.tax_n ? <span className="text-emerald-700">Tax invoice saved</span> : PO_OUT.includes(l.po_status) && Number(l.accepted) > 0 ? <Link className="link" href={`/pos/${l.po_id}#received`}>Add tax invoice</Link> : null}</div>}{canSeePos(w) && log[i - 1]?.grn_id !== l.grn_id && <div className="mt-1.5"><PdfButton row href={`/api/pdf/grn/${l.grn_id}`} name={l.number} /></div>}</td>
                     <td>{l.description}</td>
                     <td className="num">{qtyFmt(l.qty_received)} {l.unit}</td>
                     <td>{l.qty_rejected > 0 ? <span className="inline-flex items-start gap-1 font-medium text-rose-700"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />{qtyFmt(l.qty_rejected)} {l.unit}: {l.reject_reason}</span> : <span className="text-slate-300">—</span>}</td>

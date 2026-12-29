@@ -47,7 +47,8 @@ test("request draft: catalogue names, units and kinds win; made-up ids, zero qua
   const d = A.cleanRequestDraft(data, {
     site_id: 99999, required_by: "tomorrow-ish", delivery_location: " Gate 2 ",
     lines: [
-      { description: "cement opc 50KG", unit: "kg", qty: 20, is_tool: true },
+      { description: "cement opc 50KG", unit: "bag", qty: 20, is_tool: true },
+      { description: "Plywood 18mm", unit: "pcs", qty: 12 }, // kept in sheets: 12 pcs is never saved as 12 sheets, it is asked again
       { description: "Concrete vibrator", unit: "pcs", qty: 1, is_tool: false },
       { description: "Blue tarpaulin", unit: "nonsense", qty: 0, is_tool: false },
       { description: "   ", unit: "pcs", qty: 3 },
@@ -58,6 +59,7 @@ test("request draft: catalogue names, units and kinds win; made-up ids, zero qua
   assert.equal(d.delivery_location, "Gate 2");
   assert.deepEqual(d.lines.map((l) => [l.description, l.unit, l.qty, l.is_tool]), [
     ["Cement OPC 50kg", "bag", 20, false],
+    ["Plywood 18mm", "sheet", null, false],
     ["Concrete vibrator", "pcs", 1, true],
     ["Blue tarpaulin", "pcs", null, false],
   ]);

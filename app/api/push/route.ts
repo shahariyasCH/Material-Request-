@@ -15,7 +15,7 @@ export async function GET() {
   return Response.json({ ok: true, key: await pushPublicKey(), phones: await pushCount(ctx.who.id) });
 }
 
-/** subscribe (this phone on), unsubscribe (this phone off), test (a notification to all my phones now). */
+/** subscribe (this phone on), unsubscribe (this phone off). */
 export async function POST(req: Request) {
   const ctx = await currentCtx();
   if (!ctx) return Response.json({ ok: false, message: "Sign in first." }, { status: 401 });
@@ -32,10 +32,6 @@ export async function POST(req: Request) {
   if (b.action === "unsubscribe") {
     if (typeof b.endpoint === "string") await removeSub(ctx.who.id, b.endpoint);
     return Response.json({ ok: true });
-  }
-  if (b.action === "test") {
-    const n = await sendPush([ctx.who.id], { title: "Test notification", body: `Hello ${ctx.who.name.split(" ")[0]}, notifications work on this phone.`, url: "/home", tag: "push-test" });
-    return Response.json({ ok: n > 0, sent: n, message: n ? `Sent to ${n} phone(s).` : "No phone has notifications on for you yet." });
   }
   return Response.json({ ok: false, message: "Unknown action." }, { status: 400 });
 }

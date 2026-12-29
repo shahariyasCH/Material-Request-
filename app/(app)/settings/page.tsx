@@ -1,5 +1,5 @@
 import { redirect } from "next/navigation";
-import { addRoleAction, addZoneAction, emailReportAction, removeRoleAction, removeZoneAction, runAutomationAction, saveEmailSettingsAction, saveSettingsAction, saveSiteAction, saveWaSettingsAction, testEmailAction, testWhatsAppAction } from "@/app/actions";
+import { addFloorAction, addRoleAction, addZoneAction, moveFloorAction, removeFloorAction, emailReportAction, removeRoleAction, removeZoneAction, runAutomationAction, saveEmailSettingsAction, saveSettingsAction, saveSiteAction, saveWaSettingsAction, testEmailAction, testWhatsAppAction } from "@/app/actions";
 import { AUTO_SETTINGS, autoSetting, automationOn, lastAutomationRun } from "@/lib/automation";
 import { AGENTS, agentOn } from "@/lib/agents";
 import { fmtDateTime } from "@/lib/time";
@@ -10,9 +10,11 @@ import { all } from "@/lib/db";
 import { imageData } from "@/lib/lpo";
 import { canSettings, sites, canPage, NO_PAGE } from "@/lib/queries";
 import { ROLES } from "@/lib/shared";
+import { floorsBySite } from "@/lib/floors";
 import { Flash, PageHead } from "@/components/ui";
 import Tabs from "@/components/Tabs";
 import Toggle from "@/components/Toggle";
+import { InstallBanner } from "@/components/InstallApp";
 import { CheckCircle2, CircleAlert, Mail, Send, X } from "lucide-react";
 
 function RoleCard({ role, help, rows, users, stores }: { role: string; help: string; rows: any[]; users: any[]; stores?: any[] }) {
@@ -182,6 +184,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     `SELECT r.*, u.name, u.email, s.store_name FROM mr_roles r JOIN users u ON u.id=r.user_id LEFT JOIN mr_sites s ON s.id=r.site_id WHERE r.company_id=? ORDER BY u.name`, ctx.cid,
   );
   const siteList = await sites(ctx.cid, false);
+  const floors = await floorsBySite(ctx.cid);
   const zones = await all<any>("SELECT z.* FROM mr_zones z JOIN mr_sites s ON s.id=z.site_id WHERE s.company_id=? ORDER BY z.name", ctx.cid);
   const images: [string, string][] = [["lpo_letterhead", "Letterhead banner"], ["lpo_signature", "Signature"], ["lpo_stamp", "Stamp"]];
 
@@ -189,6 +192,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     <div>
       <PageHead eyebrow={ctx.company.name} title="Settings" sub="Everything here is per company. Changes to rules, LPO print and roles are logged in history." />
       <Flash sp={sp} />
+      <div className="mb-4 empty:hidden lg:hidden"><InstallBanner /></div>
       <Tabs id="settings" tabs={[
         { value: "access", label: "Access & roles", content: <>
       <section className="card">
@@ -235,6 +239,35 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
             ))}
           </tbody>
         </table>
+      </section>
+
+      <section className="card">
+        <h2 className="card-title">Floors</h2>
+        <p className="mb-3 text-xs text-slate-500">When something leaves the store, the floor is asked, and Stock → Floors shows what each floor used. A site with no floors here is not asked. The top floor is on top.</p>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {siteList.filter((s) => s.active).map((s) => (
+            <div key={s.id} className="rounded-xl bg-white p-4 ring-1 ring-slate-900/8">
+              <div className="mb-2 font-medium">{s.name}</div>
+              <ul className="mb-2 space-y-1">
+                {[...(floors[s.id] || [])].reverse().map((f, i, all) => (
+                  <li key={f.id} className="flex items-center justify-between gap-2 text-sm"><span className="min-w-0 break-words">{f.name}</span>
+                    <span className="flex shrink-0 gap-1">
+                      {(["up", "down"] as const).map((dir) => (
+                        <form key={dir} action={moveFloorAction}><input type="hidden" name="id" value={f.id} /><input type="hidden" name="dir" value={dir} /><button className="btn btn-sm" type="submit" disabled={dir === "up" ? i === 0 : i === all.length - 1} aria-label={`Move ${f.name} ${dir}`}>{dir === "up" ? "↑" : "↓"}</button></form>
+                      ))}
+                      <form action={removeFloorAction} data-confirm={`Remove “${f.name}” from ${s.name}? What already went there stays in the history.`} data-confirm-title="Remove floor" data-confirm-ok="Remove"><input type="hidden" name="id" value={f.id} /><button className="btn btn-sm" type="submit" aria-label={`Remove ${f.name}`}>×</button></form>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <form action={addFloorAction} className="flex gap-2">
+                <input type="hidden" name="site_id" value={s.id} />
+                <input name="name" className="input" placeholder="e.g. 4th floor" required maxLength={80} aria-label={`New floor for ${s.name}`} />
+                <button className="btn btn-sm" type="submit">Add</button>
+              </form>
+            </div>
+          ))}
+        </div>
       </section>
 
       <section className="card">
@@ -298,7 +331,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         { value: "auto", label: "Automatic reminders", content: <>
       <section className="card">
         <h2 className="card-title">Automatic reminders</h2>
-        <p className="mb-4 text-sm text-slate-600">The app checks every 15 minutes and emails only between 07:00 and 21:00 Dubai time. Each reminder goes out once per step. Set a number to 0 to switch that reminder off.
+        <p className="mb-4 text-sm text-slate-600">The app checks every 15 minutes and emails only between 07:00 and 21:00 Dubai time. Each reminder goes out once per step; the one about LPOs not sent yet goes out once a day until they are sent. Set a number to 0 to switch that reminder off.
           {lastRun ? <> Last check: <b>{fmtDateTime(lastRun)}</b>.</> : <> It has not run yet.</>}</p>
         <form action={saveSettingsAction} className="space-y-4">
           <input type="hidden" name="auto_form" value="1" />

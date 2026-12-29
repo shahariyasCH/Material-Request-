@@ -38,7 +38,6 @@ test("empty company: every tile is zero", async () => {
   const taj = await h.company("TAJ ALSULTAN");
   const t = await rep.tiles(taj);
   assert.equal(t.awaiting, 0);
-  assert.equal(t.awaitingValue, 0);
   assert.equal(t.stale, 7);
   assert.deepEqual(t.staleList, []);
   assert.deepEqual(t.overdue, []);
@@ -46,7 +45,7 @@ test("empty company: every tile is zero", async () => {
   assert.deepEqual(t.byAge.map((b) => [b.label, b.list.length]), [["0–2 days", 0], ["3–7 days", 0], ["8–14 days", 0], ["Over 14 days", 0]]);
   const html = await rep.reportHtml(taj);
   assert.match(html, /Procurement report — TAJ ALSULTAN/);
-  assert.match(html, /Awaiting approval: <b>0<\/b> requests worth <b>AED 0\.00<\/b>/);
+  assert.match(html, /Awaiting approval: <b>0<\/b> requests\.<\/p>/);
   assert.match(html, /Spend in the last 30 days: <b>AED 0\.00<\/b> · New requests this week: <b>0<\/b>/);
   assert.match(html, /<h3>Requests sitting too long<\/h3><p>None\.<\/p>/);
   assert.match(html, /<h3>Overdue tools<\/h3><p>None\.<\/p>/);
@@ -65,7 +64,7 @@ test("low stock: items at or below a reorder level above 0; hidden items and reo
   assert.deepEqual(await rep.lowStock(await h.company("AL MANKHOOL")), [], "per company");
 });
 
-test("awaiting approval (to buy, after the stock check): count and estimated value; drafts, unchecked, in stock, cancelled and decided lines left out", async () => {
+test("awaiting approval (to buy, after the stock check): count; drafts, unchecked, in stock, cancelled and decided lines left out", async () => {
   const h = await setup();
   await h.checked();
   const b = await h.checked();
@@ -81,22 +80,21 @@ test("awaiting approval (to buy, after the stock check): count and estimated val
   await mr.approve(await h.test(), b, [{ line_id: (await h.line(b, 1)).id, action: "approve" }]);
   const t = await rep.tiles(h.madar);
   assert.equal(t.awaiting, 2, "a and b still have a line waiting");
-  assert.equal(t.awaitingValue, 70 + 30);
   const html = await rep.reportHtml(h.madar);
-  assert.match(html, /Awaiting approval: <b>2<\/b> requests worth <b>AED 100\.00<\/b> \(estimated\)/);
+  assert.match(html, /Awaiting approval: <b>2<\/b> requests\.<\/p>/);
+  assert.doesNotMatch(html, /estimated|Est\. AED/i);
   assert.match(html, /New requests this week: <b>5<\/b>/, "submitted ones, including the cancelled and unchecked ones; not the draft");
 });
 
-test("awaiting approval: a request part-way through the stock check with a line already waiting is counted like its value", async () => {
+test("awaiting approval: a request part-way through the stock check with a line already waiting is counted", async () => {
   const h = await setup();
   const r = await h.submitted();
   await mr.stockCheck(await h.store(), (await h.line(r, 1)).id, { result: "buy" }); // line 1 (AED 40) waits for approval, line 2 still to check
   assert.equal((await h.line(r, 1)).status, "pending_approval");
   assert.ok((await q.approvableRequests(h.madar, (await h.test()).who)).some((x: any) => x.id === r), "the approver can already decide line 1");
-  assert.deepEqual((await rep.waitingFor(h.madar, await h.uid(h.TEST))).requests, { n: 1, value: 40 });
+  assert.deepEqual((await rep.waitingFor(h.madar, await h.uid(h.TEST))).requests, { n: 1 });
   const t = await rep.tiles(h.madar);
-  assert.equal(t.awaitingValue, 40);
-  assert.equal(t.awaiting, 1, "the count should agree with the value");
+  assert.equal(t.awaiting, 1);
 });
 
 test("open requests by age and 'sitting too long' follow the stale-days setting", async () => {
@@ -124,7 +122,7 @@ test("open requests by age and 'sitting too long' follow the stale-days setting"
   assert.match(html, /Red: older than 3 days/);
 });
 
-test("filteredRequests: dates, site and status filters, value and line count", async () => {
+test("filteredRequests: dates, site and status filters, line count", async () => {
   const h = await setup();
   const a = await h.checked();
   const b = await h.submitted({ site_id: await h.site("AYL") });
@@ -132,7 +130,6 @@ test("filteredRequests: dates, site and status filters, value and line count", a
   await run("UPDATE mr_requests SET submitted_at=? WHERE id=?", "2025-01-15 10:00:00", b);
   const all1 = await rep.filteredRequests(h.madar, { from: "2000-01-01", to: "2999-12-31" });
   assert.deepEqual(all1.map((r) => r.id), [a, b], "newest first, no drafts");
-  assert.equal(all1[0].value, 70);
   assert.equal(all1[0].lines, 2);
   assert.equal(all1[0].status, "pending_approval", "stock checked, nothing in stock: waiting for approval to buy");
   assert.equal(all1[1].status, "approved_stock_check", "just submitted: waiting for the stock check");
@@ -223,14 +220,14 @@ test("waitingFor: requests for request approvers (not their own unless allowed),
   const p2 = await h.po(await h.alnoor(), "JVC", 1, 10);
   await mr.decidePo(await h.buyer(), p2, true, "");
   void p;
-  assert.deepEqual(await rep.waitingFor(h.madar, await h.uid(h.TEST)), { requests: { n: 1, value: 70 }, pos: null }, "own request left out");
+  assert.deepEqual(await rep.waitingFor(h.madar, await h.uid(h.TEST)), { requests: { n: 1 }, pos: null }, "own request left out");
   await mr.saveSettings(await h.test(), { allow_self_approve: "1" });
-  assert.deepEqual((await rep.waitingFor(h.madar, await h.uid(h.TEST))).requests, { n: 2, value: 80 });
+  assert.deepEqual((await rep.waitingFor(h.madar, await h.uid(h.TEST))).requests, { n: 2 });
   assert.deepEqual(await rep.waitingFor(h.madar, await h.uid("purchase@demo.local")), { requests: null, pos: { n: 1, value: 105 } });
   assert.deepEqual(await rep.waitingFor(h.madar, await h.uid("store@demo.local")), { requests: null, pos: null });
-  assert.deepEqual(await rep.waitingFor(await h.company("AL MANKHOOL"), await h.uid(h.TEST)), { requests: { n: 0, value: 0 }, pos: null });
+  assert.deepEqual(await rep.waitingFor(await h.company("AL MANKHOOL"), await h.uid(h.TEST)), { requests: { n: 0 }, pos: null });
   const mine = await rep.reportHtml(h.madar, await h.uid(h.TEST));
-  assert.match(mine, /Waiting for your approval: <b>2<\/b> requests \(AED 80\.00\)\. <a href="http:\/\/localhost:3999\/approvals">/);
+  assert.match(mine, /Waiting for your approval: <b>2<\/b> requests\. <a href="http:\/\/localhost:3999\/approvals">/);
   assert.match(await rep.reportHtml(h.madar, await h.uid("purchase@demo.local")), /Waiting for your approval: <b>1<\/b> purchase order \(AED 105\.00 incl\. VAT\)/);
   assert.doesNotMatch(await rep.reportHtml(h.madar, await h.uid("store@demo.local")), /Waiting for your approval/);
   assert.doesNotMatch(await rep.reportHtml(h.madar), /Waiting for your approval/);
@@ -271,7 +268,7 @@ test("emailReport: each approver/coordinator gets a personal report, the PDF is 
     assert.doesNotMatch(files[0].html, /Waiting for your approval/, "the PDF is not personal");
     assert.equal(r.from_name, "Test via Procurement");
   }
-  assert.match(rows.find((r) => r.intended_to === h.TEST)!.html, /Waiting for your approval: <b>1<\/b> request \(AED 70\.00\)/);
+  assert.match(rows.find((r) => r.intended_to === h.TEST)!.html, /Waiting for your approval: <b>1<\/b> request\. /);
   assert.doesNotMatch(rows.find((r) => r.intended_to === "coordinator@demo.local")!.html, /Waiting for your approval/);
   assert.equal(rows.find((r) => r.intended_to === "coordinator@demo.local")!.status, "skipped", "demo address");
   assert.match(msg, /report email to Test was not sent, only saved in the Outbox\. Not sent to Coordinator \(demo\): not a real email address/);
@@ -324,7 +321,7 @@ test("waitingFor follows the tool/equipment limit: an over-limit tool request wa
   const big = await h.checked({ type: "tool" }, [{ description: "Generator", unit: "pcs", qty: 1, est_price: 2500 }]);
   assert.ok(!(await q.approvableRequests(h.madar, (await h.test()).who)).some((r: any) => r.id === big), "the app agrees: not Test's to approve");
   assert.ok((await q.approvableRequests(h.madar, (await h.buyer()).who)).some((r: any) => r.id === big));
-  assert.deepEqual((await rep.waitingFor(h.madar, await h.uid(h.TEST))).requests, { n: 0, value: 0 });
+  assert.deepEqual((await rep.waitingFor(h.madar, await h.uid(h.TEST))).requests, { n: 0 });
   const p = await rep.waitingFor(h.madar, await h.uid("purchase@demo.local"));
   assert.equal(p.requests?.n, 1, "the purchase approver should see the tool request waiting for them");
 });

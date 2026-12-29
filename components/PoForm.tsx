@@ -7,9 +7,10 @@ import { AGENT_NAME, UNITS, money, qtyFmt } from "@/lib/shared";
 import { recommend, type Advice, type Quote } from "@/lib/price-pick";
 import Combo from "./Combo";
 import SupplierPicker, { type Sup } from "./SupplierPicker";
+import WebSuppliers from "./WebSuppliers";
 import { useKeepForm } from "./FormKeeper";
 
-type Cand = { id: number; req_id: number; req_number: string; line_no: number; description: string; unit: string; approved_qty: number; est_price: number };
+type Cand = { id: number; req_id: number; req_number: string; line_no: number; description: string; unit: string; approved_qty: number };
 type Direct = { description: string; unit: string; qty: number | string; unit_price: number | string; item_id: number | null; has_expiry: boolean };
 type Item = { id: number; name: string; unit: string };
 const blank = (): Direct => ({ description: "", unit: "pcs", qty: "", unit_price: "", item_id: null, has_expiry: false });
@@ -19,7 +20,7 @@ export default function PoForm(props: {
   suppliers: { mine: Sup[]; groups: Record<string, Sup[]> };
   header: Record<string, any>; selected: Record<number, { qty: number; unit_price: number }>; vatDefault: number;
   direct: Direct[]; items: Item[]; store: string;
-  advice?: Record<string, Advice>; itemQuotes?: Record<number, Quote[]>;
+  advice?: Record<string, Advice>; itemQuotes?: Record<number, Quote[]>; /** The server can search the internet (it has a Gemini key). */ web?: boolean;
 }) {
   const router = useRouter();
   const [sel, setSel] = useState<Record<number, { on: boolean; qty: string; price: string }>>(() =>
@@ -137,9 +138,10 @@ export default function PoForm(props: {
                   <tr key={c.id} className={s.on ? "bg-indigo-50/50" : ""}>
                     <td><label className="flex items-center gap-2"><input type="checkbox" aria-label={`Add ${c.description}`} checked={s.on} onChange={(e) => upd(c.id, "on", e.target.checked)} /><span className="font-medium md:hidden">Add to this PO</span></label></td>
                     <td className="whitespace-nowrap">{c.req_number} · L{c.line_no}</td>
-                    <td>{c.description}{c.est_price > 0 && <div className="text-xs text-slate-500">estimated AED {money(c.est_price)}</div>}{cheapestNote(quotesOf(c), props.advice?.[String(c.id)])}</td>
+                    <td>{c.description}{cheapestNote(quotesOf(c), props.advice?.[String(c.id)])}</td>
                     <td className="whitespace-nowrap">{qtyFmt(c.approved_qty)} {c.unit}</td>
-                    <td><input type="number" step="any" min="0.001" max={c.approved_qty} className="input w-24" disabled={!s.on} required={s.on} value={s.qty} onChange={(e) => upd(c.id, "qty", e.target.value)} aria-label="PO quantity" /></td>
+                    <td><input type="number" step="any" min="0.001" max={c.approved_qty} className="input w-24" disabled={!s.on} required={s.on} value={s.qty} onChange={(e) => upd(c.id, "qty", e.target.value)} aria-label="PO quantity" />
+                      {s.on && Number(s.qty) > 0 && Number(s.qty) < c.approved_qty && <p role="status" className="mt-1 max-w-48 text-xs font-medium text-amber-700">Less than approved. The other {qtyFmt(c.approved_qty - Number(s.qty))} {c.unit} will not be bought: raise a new request for them.</p>}</td>
                     <td><input type="number" step="any" min="0.01" className="input w-28" disabled={!s.on} required={s.on} value={s.price} onChange={(e) => upd(c.id, "price", e.target.value)} aria-label={`Unit price of ${c.description}`} placeholder={s.on ? "Price" : ""} /></td>
                     <td className="text-right tabular-nums">{s.on ? money((Number(s.qty) || 0) * (Number(s.price) || 0)) : ""}</td>
                   </tr>
@@ -214,6 +216,10 @@ export default function PoForm(props: {
             )}
           </div>
         )}
+        <div className="mb-4"><WebSuppliers on={!!props.web} items={[
+          ...(ticked.length ? ticked : direct.some((d) => d.description.trim()) ? [] : props.candidates).map((c) => ({ name: c.description, unit: c.unit, qty: Number(sel[c.id]?.qty) || c.approved_qty })),
+          ...direct.filter((d) => d.description.trim()).map((d) => ({ name: d.description.trim(), unit: d.unit, qty: Number(d.qty) || 0 })),
+        ]} /></div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="sm:col-span-2">
             <label className="label" htmlFor="supsearch">Supplier *</label>

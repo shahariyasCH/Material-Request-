@@ -133,7 +133,7 @@ test("saveDraft: line rules name the line number", async () => {
   const save = (ls: mr.LineIn[]) => async () => await mr.saveDraft(await h.eng(), null, h.header(), ls);
   await refuses(save([L(), L({ description: "" })]), /^Line 2: item description is required\.$/);
   await refuses(save([L({ description: "   " })]), /^Line 1: item description is required/);
-  await refuses(save([L({ unit: "bucket" })]), /^Line 1: choose a unit\.$/);
+  await refuses(save([L({ unit: "crate" })]), /^Line 1: choose a unit\.$/);
   await refuses(save([L({ unit: "" })]), /Line 1: choose a unit/);
   for (const qty of [0, -1, "abc", "", "Infinity", null]) await refuses(save([L({ qty })]), /^Line 1: quantity must be above 0\.$/);
   for (const est_price of [-5, "x"]) await refuses(save([L({ est_price })]), /^Line 1: estimated unit price cannot be negative\.$/);

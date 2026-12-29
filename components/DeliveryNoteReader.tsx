@@ -1,6 +1,7 @@
 "use client";
 import { useRef, useState } from "react";
 import { Camera, LoaderCircle, Sparkles } from "lucide-react";
+import PhotoInput from "@/components/PhotoInput";
 
 type Line = { po_line_id: number; qty_delivered: number; qty_rejected: number | null; reject_reason: string | null; batch_date: string | null; expiry_date: string | null };
 type Reading = { readable: boolean; dn_ref: string | null; lines: Line[]; unmatched: string[]; notes: string | null };
@@ -75,7 +76,7 @@ export default function DeliveryNoteReader({ poId, ready }: { poId: number; read
     <div className="sm:col-span-3">
       <label className="label" htmlFor="photo">Photo of the delivery note {ready ? "" : "(optional)"}</label>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <input ref={input} id="photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="input sm:max-w-sm" onChange={() => setMsg(null)} />
+        <PhotoInput ref={input} id="photo" name="photo" accept="image/jpeg,image/png,image/webp" capture="environment" className="input sm:max-w-sm" onChange={() => setMsg(null)} />
         {ready && (
           <button type="button" className="btn" onClick={read} disabled={busy} aria-describedby="dn-help">
             {busy ? <LoaderCircle className="size-4 animate-spin" aria-hidden /> : <Sparkles className="size-4" aria-hidden />}

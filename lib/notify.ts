@@ -5,7 +5,7 @@
 // 8 report (lib/report.ts) · 9 tool overdue · 11 stock running low · 12 part delivery.
 // (10, transfers, belongs to a stock-transfer feature this app does not have.)
 import { APP_URL, button, createLink, emailOffReason, esc, layout, replaceLinks, sendToMany, table, undeliverable, type PdfFile, type Sender } from "./mail";
-import { lpoHtml } from "./lpo";
+import { lpoDoc, lpoHtml } from "./lpo";
 import { mrfFooter, mrfHtml } from "./mrf";
 import { getLines, getPo, getPoLines, getRequest, poTotals, requestRef, setting, toolLimit, usersWithRole, userById, companyHasPurchaseApprover } from "./queries";
 import { AGENT_NAME, REQUEST_TYPE, LINE_STATUS, money, qtyFmt } from "./shared";
@@ -13,6 +13,7 @@ import { all, run } from "./db";
 import { supplierLink } from "./agents";
 import { adviceFor, recommend } from "./price-advice";
 import { fmtDateTime, now } from "./time";
+import { grnValue, poInvoiceSums } from "./invoices";
 
 /** Short summary (used where the full form is not needed). */
 function requestSummary(req: any, lines: any[], onlyStatuses?: string[]): string {
@@ -29,7 +30,10 @@ const fileName = (s: string) => `${s.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/
 /** The request as a PDF (the printed MRF, with the shelf-life reference). */
 const mrfPdf = async (cid: number, req: any): Promise<PdfFile[]> => [{ filename: fileName(requestRef(req)), html: await mrfHtml(req.id, cid, { reference: true }), landscape: true, footer: mrfFooter(req) }];
 /** The LPO as a PDF. */
-const lpoPdf = async (cid: number, po: any): Promise<PdfFile[]> => [{ filename: fileName(po.number), html: await lpoHtml(po.id, cid) }];
+const lpoPdf = async (cid: number, po: any): Promise<PdfFile[]> => [{ filename: fileName(po.number), html: await lpoHtml(po.id, cid), lpo: (await lpoDoc(po.id, cid)) ?? undefined }];
+
+/** The LPO itself in the text of an email. */
+const lpoBox = (html: string) => `<div style="margin-top:14px;border:1px solid #e5e7eb;padding:12px">${html}</div>`;
 
 /** Addresses typed in a Settings email box (comma-separated). */
 async function addressBox(cid: number, key: string) {
@@ -198,7 +202,7 @@ async function poSummary(po: any, extra: [string, string][] = []): Promise<strin
 }
 
 /**
- * 13. The LPO to the supplier, with the LPO PDF. Replies go to whoever sent it, so the proforma invoice comes back to them.
+ * 13. The LPO to the supplier, with the LPO PDF attached (and the LPO in the text too). Replies go to whoever sent it, so the proforma invoice comes back to them.
  * `delivered`: the email really goes out (email on, a real address), so the PO can be marked Sent.
  */
 export async function notifyPoToSupplier(cid: number, poId: number, by?: Sender | null, again = false): Promise<{ notice: string; delivered: boolean }> {
@@ -215,8 +219,8 @@ export async function notifyPoToSupplier(cid: number, poId: number, by?: Sender 
     layout(`Local Purchase Order ${po.number}`, `<p>Dear ${esc(contact)},</p>
       <p>Please find ${again ? "again " : ""}our Local Purchase Order <b>${esc(po.number)}</b> attached${po.delivery_date ? `, for delivery by <b>${esc(po.delivery_date)}</b>` : ""} to ${esc(po.site_name)} (${esc(po.store_name)}).</p>
       ${upload}<p>Payment is made against the proforma invoice; deliver once you have our confirmation of payment${po.payment_terms ? ` (payment terms: ${esc(po.payment_terms)})` : ""}.</p>
-      <div style="margin-top:14px;border:1px solid #e5e7eb;padding:12px">${await lpoHtml(poId, cid)}</div>`),
-    { by, nobody: "the supplier has no email address", what: "LPO", files: await lpoPdf(cid, po) });
+      ${lpoBox(await lpoHtml(poId, cid))}`),
+    { by, nobody: "the supplier has no email address", what: "LPO", files: await lpoPdf(cid, po), poId });
   return { notice, delivered: !!email && !await emailOffReason() && !undeliverable(email) };
 }
 
@@ -225,7 +229,7 @@ export async function notifyPoToAccounts(cid: number, poId: number, by?: Sender 
   const po = await getPo(poId, cid);
   const subject = `LPO sent to supplier (for Accounts): ${po.number} · ${po.supplier_name}`;
   return await sendToMany(cid, await accountsTeam(cid), subject, async (p) =>
-    layout(subject, `<p>Dear ${esc(p.name)},</p><p>${esc(po.number)} was sent to <b>${esc(po.supplier_name)}</b>. The supplier's proforma invoice will be uploaded on the LPO when it comes, and you will get it by email for payment.</p>
+    layout(subject, `<p>Dear ${esc(p.name)},</p><p>${esc(po.number)} was sent to <b>${esc(po.supplier_name)}</b>. The supplier's proforma invoice will be uploaded on the LPO when it comes, and you will get it by email for payment. The LPO is attached.</p>
       ${await poSummary(po, [["Payment terms", esc(po.payment_terms || "—")]])}${button(`${APP_URL}/accounts`, "Open Accounts")}${button(`${APP_URL}/pos/${poId}`, "Open LPO", "#374151")}`),
     { by, nobody: "no Accounts user or Accounts team email is set (Settings)", what: "Accounts copy", files: await lpoPdf(cid, po) });
 }
@@ -271,17 +275,31 @@ export async function notifyProforma(cid: number, poId: number, docId: number, b
 export async function notifyTaxInvoice(cid: number, poId: number, docId: number, by?: Sender | null): Promise<string> {
   const po = await getPo(poId, cid);
   const doc = (await all<any>("SELECT * FROM mr_po_docs WHERE id=?", docId))[0];
-  const t = poTotals(await getPoLines(poId), Number(po.vat_rate));
+  const vat = Number(po.vat_rate), sums = await poInvoiceSums(poId, vat);
+  const came = doc.grn_id ? await grnValue(doc.grn_id, vat) : null;
   const ext = (String(doc.file).match(/\.\w+$/) || [".pdf"])[0];
   const filename = doc.original_name || `${po.number}-tax-invoice${ext}`;
-  const diff = doc.amount != null && Math.abs(Number(doc.amount) - t.grand) > 0.009;
+  const amount = doc.amount == null ? null : Number(doc.amount), more = (a: number, b: number) => a - b > 0.05;
+  const worth = amount ?? came?.value ?? null; // no amount written: what the delivery is worth
+  const part = more(sums.total, sums.invoiced) && worth != null && more(sums.total, worth);
+  const rest = part && po.status !== "closed" && more(sums.total, sums.delivered);
+  // Something for Accounts to look at before paying: too much for this delivery, or for the whole LPO.
+  const check = more(sums.invoiced, sums.total) ? `the tax invoices on this LPO now add up to AED ${money(sums.invoiced)}, more than the LPO total (AED ${money(sums.total)}).`
+    : po.status === "closed" && more(sums.invoiced, sums.delivered) ? `the LPO is closed and goods for AED ${money(sums.delivered)} came, but AED ${money(sums.invoiced)} is invoiced.`
+    : came && amount != null && Math.abs(amount - came.value) > 0.05 ? `the tax invoice amount (AED ${money(amount)}) is not the value of this delivery at the LPO prices (AED ${money(came.value)}).`
+    : amount == null ? "no amount was written. Read it from the invoice before paying." : "";
   const people = [...await accountsTeam(cid), (await userById(po.created_by))!].filter(Boolean);
-  const subject = `Tax invoice received: ${po.number} · ${po.supplier_name}${doc.doc_ref ? ` · No. ${doc.doc_ref}` : ""}`;
+  const subject = `${part ? "Part tax invoice" : "Tax invoice"} received: ${po.number} · ${po.supplier_name}${doc.doc_ref ? ` · No. ${doc.doc_ref}` : ""}`;
+  const from = !doc.uploaded_by ? `${esc(po.supplier_name)} sent the tax invoice for <b>${esc(po.number)}</b> through the LPO's upload link.`
+    : came ? `A tax invoice from ${esc(po.supplier_name)} for delivery ${esc(came.number)} on <b>${esc(po.number)}</b> was added${by?.name ? ` by ${esc(by.name)}` : ""}.` : `${esc(po.supplier_name)} sent the tax invoice for <b>${esc(po.number)}</b>.`;
   return await sendToMany(cid, people, subject, async (p) =>
-    layout(subject, `<p>Dear ${esc(p.name)},</p><p>${esc(po.supplier_name)} sent the tax invoice for <b>${esc(po.number)}</b>${doc.uploaded_by ? "" : " through the LPO's upload link"}. It is attached and saved on the LPO.</p>
-      ${await poSummary(po, [["Tax invoice no.", esc(doc.doc_ref || "—")], ["Invoice date", esc(doc.doc_date || "—")], ["Amount", doc.amount != null ? `AED ${money(doc.amount)}` : "—"]])}
-      ${diff ? `<p style="color:#b45309"><b>Check:</b> the tax invoice amount (AED ${money(doc.amount)}) is not the LPO total (AED ${money(t.grand)}).</p>` : ""}
-      ${doc.notes ? `<p>Note from the supplier: ${esc(doc.notes)}</p>` : ""}
+    layout(subject, `<p>Dear ${esc(p.name)},</p><p>${from} It is attached and saved on the LPO.</p>
+      ${await poSummary(po, [["Tax invoice no.", esc(doc.doc_ref || "—")], ["Invoice date", esc(doc.doc_date || "—")], ["Amount", amount != null ? `AED ${money(amount)}` : "—"],
+        ...(came ? [["For delivery", `${esc(came.number)}: ${esc(came.items)}`], ["Value of this delivery", `AED ${money(came.value)}`]] as [string, string][] : []),
+        ...(part || sums.count > 1 ? [["Invoiced so far", `AED ${money(sums.invoiced)} of AED ${money(sums.total)}`], ["Delivered so far", `AED ${money(sums.delivered)}`]] as [string, string][] : [])])}
+      ${check ? `<p style="color:#b45309"><b>Check:</b> ${check}</p>` : ""}
+      ${part ? `<p>This is a part invoice.${rest ? " The rest comes with the next delivery." : ""}</p>` : ""}
+      ${doc.notes ? `<p>Note${doc.uploaded_by ? "" : " from the supplier"}: ${esc(doc.notes)}</p>` : ""}
       ${button(`${APP_URL}/pos/${poId}#invoices`, "Open LPO")}`),
     { by, nobody: "no Accounts user or Accounts team email is set (Settings)", what: "tax invoice", files: [{ filename, html: "", upload: doc.file }] });
 }

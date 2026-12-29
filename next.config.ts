@@ -9,8 +9,19 @@ const nextConfig: NextConfig = {
   typescript: { tsconfigPath: "tsconfig.build.json" },
   cacheComponents: false,
   poweredByHeader: false,
-  serverExternalPackages: ["nodemailer", "playwright-core"],
+  serverExternalPackages: ["nodemailer", "playwright-core", "pdfkit"],
+  // The LPO PDF is drawn on the server: its fonts must be packed with the app (lib/lpo-pdf.ts).
+  outputFileTracingIncludes: { "/**": ["./assets/fonts/*", "./node_modules/pdfkit/js/**/*"] },
   // The app never asks for the phone's location: delivery and issue places are typed text.
+  // Tools have their own page now: old links and bookmarks still open.
+  async redirects() {
+    return [
+      { source: "/issue", has: [{ type: "query" as const, key: "view", value: "out" }], destination: "/tools?view=out", permanent: false },
+      { source: "/issue", has: [{ type: "query" as const, key: "view", value: "direct" }], destination: "/tools?view=all", permanent: false },
+      { source: "/issue/direct", destination: "/tools?view=all", permanent: false },
+      { source: "/issue/direct/:id", destination: "/tools/:id", permanent: false },
+    ];
+  },
   async headers() {
     return [
       {
@@ -30,7 +41,7 @@ const nextConfig: NextConfig = {
     ];
   },
   experimental: {
-    serverActions: { bodySizeLimit: "10mb" },
+    serverActions: { bodySizeLimit: "20mb" },
     // Hosting build sandboxes (e.g. Hostinger) block the loopback sockets that loader child processes use.
     turbopackPluginRuntimeStrategy: "workerThreads",
   },

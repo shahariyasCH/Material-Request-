@@ -1,6 +1,7 @@
 import { all, one, run } from "./db";
 import { APP_URL, esc, layout, sendToMany, table, type Sender } from "./mail";
 import { notifyToolOverdue } from "./notify";
+import { toolsOut } from "./tools";
 import { companyHasPurchaseApprover, getLines, loadWho, mayApproveRequest, requestStatus, setting, usersWithRole, companies } from "./queries";
 import { REQUEST_STATUS, money, qtyFmt } from "./shared";
 import { daysAgo, now, today } from "./time";
@@ -21,13 +22,13 @@ export async function filteredRequests(cid: number, f: ReportFilter) {
     ...(f.site ? [cid, f.from, f.to, f.site] : [cid, f.from, f.to]),
   );
   const lines = await all<any>(
-    `SELECT l.request_id, l.status, l.qty, l.est_price FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id WHERE r.company_id=? AND r.is_draft=0`, cid,
+    `SELECT l.request_id, l.status FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id WHERE r.company_id=? AND r.is_draft=0`, cid,
   );
   const byReq = new Map<number, any[]>();
   for (const l of lines) (byReq.get(l.request_id) || byReq.set(l.request_id, []).get(l.request_id)!).push(l);
   const out = rows.map((r) => {
     const ls = byReq.get(r.id) || [];
-    return { ...r, status: requestStatus(r, ls), lines: ls.length, value: ls.reduce((s, l) => s + l.qty * l.est_price, 0) };
+    return { ...r, status: requestStatus(r, ls), lines: ls.length };
   });
   return f.status ? out.filter((r) => r.status === f.status) : out;
 }
@@ -38,50 +39,51 @@ const AGE_BUCKETS = [
   { label: "8–14 days", min: 8, max: 14 }, { label: "Over 14 days", min: 15, max: 1e9 },
 ];
 
-/** What is waiting for this one person: requests to approve (and their value), POs to approve. */
+/** What is waiting for this one person: requests to approve, POs to approve. */
 export async function waitingFor(cid: number, userId: number) {
   const roles = (await all<any>("SELECT role FROM mr_roles WHERE company_id=? AND user_id=?", cid, userId)).map((r) => r.role);
   const selfOk = await setting(cid, "allow_self_approve") === "1";
   // Requests waiting for this person's approval, by the same rule as the Approval Queue: tool/equipment over the limit
   // waits for the purchase approver, everything else for the request approver.
-  let req: { n: number; v: number } | null = null;
+  let req: { n: number } | null = null;
   const w = roles.includes("request_approver") || roles.includes("purchase_approver") ? await loadWho(userId, cid) : null;
   if (w) {
-    const cands = await all<any>(`SELECT r.id, r.type, COALESCE(SUM(l.qty*l.est_price),0) v FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
+    const cands = await all<any>(`SELECT r.id, r.type FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
         WHERE r.company_id=? AND r.is_draft=0 AND r.closed_at IS NULL AND r.cancelled_at IS NULL AND l.status='pending_approval' ${selfOk ? "" : "AND r.requested_by<>?"}
         GROUP BY r.id, r.type`, ...(selfOk ? [cid] : [cid, userId]));
-    let n = 0, v = 0;
-    for (const r of cands) if (await mayApproveRequest(cid, w, r, await getLines(r.id))) { n++; v += Number(r.v); }
-    req = roles.includes("request_approver") || n > 0 ? { n, v } : null;
+    let n = 0;
+    for (const r of cands) if (await mayApproveRequest(cid, w, r, await getLines(r.id))) n++;
+    req = roles.includes("request_approver") || n > 0 ? { n } : null;
   }
   // POs: the purchase approver, or a request approver when the company has no purchase approver (as canDecidePo).
   const po = roles.includes("purchase_approver") || (roles.includes("request_approver") && !await companyHasPurchaseApprover(cid))
     ? await one<any>(`SELECT COUNT(DISTINCT p.id) n, COALESCE(SUM(pl.qty*pl.unit_price*(1+p.vat_rate/100.0)),0) v FROM mr_pos p JOIN mr_po_lines pl ON pl.po_id=p.id
         WHERE p.company_id=? AND p.status='pending_approval'`, cid)
     : null;
-  return { requests: req ? { n: Number(req.n), value: Number(req.v) } : null, pos: po ? { n: Number(po.n), value: Number(po.v) } : null };
+  return { requests: req, pos: po ? { n: Number(po.n), value: Number(po.v) } : null };
 }
 
 export async function tiles(cid: number) {
   const stale = Number(await setting(cid, "stale_days", "7")) || 7;
   const reqs = await filteredRequests(cid, { from: "2000-01-01", to: "2999-12-31" });
-  // Requests with a line waiting for approval, and the value of those lines (estimated prices). The stock check is per line,
+  // Requests with a line waiting for approval. The stock check is per line,
   // so a request can wait for approval on one line while another is still being checked.
   const waitingAppr = await one<any>(
-    `SELECT COUNT(DISTINCT r.id) n, COALESCE(SUM(l.qty*l.est_price),0) v FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
+    `SELECT COUNT(DISTINCT r.id) n FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
      WHERE r.company_id=? AND r.is_draft=0 AND r.closed_at IS NULL AND r.cancelled_at IS NULL AND l.status='pending_approval'`, cid);
-  const awaiting = Number(waitingAppr?.n || 0), awaitingValue = Number(waitingAppr?.v || 0);
+  const awaiting = Number(waitingAppr?.n || 0);
   // Open requests by age (days since submitted).
   const open = reqs.filter((r) => !OPEN_EXCLUDE.includes(r.status));
   const ageDays = (r: any) => Math.floor((Date.parse(today()) - Date.parse(String(r.submitted_at).slice(0, 10))) / 86400_000);
   const byAge = AGE_BUCKETS.map((b) => ({ ...b, list: open.filter((r) => ageDays(r) >= b.min && ageDays(r) <= b.max) }));
   const staleCutoff = daysAgo(stale);
   const staleList = reqs.filter((r) => !OPEN_EXCLUDE.includes(r.status) && r.submitted_at < staleCutoff);
-  const overdue = await overdueTools(cid);
+  const overdue = (await toolsOut(cid)).filter((o) => o.late);
   const low = await lowStock(cid);
-  return { awaiting, awaitingValue, stale, staleList, overdue, low, byAge, open };
+  return { awaiting, stale, staleList, overdue, low, byAge, open };
 }
 
+/** Late tools of requests only (the one-time alert below); the reports use toolsOut, which has the ones given out directly too. */
 export async function overdueTools(cid: number) {
   return await all<any>(
     `SELECT l.*, r.number req_number, r.site_id, s.name site_name, u.name requester_name FROM mr_request_lines l
@@ -158,7 +160,7 @@ export async function reportHtml(cid: number, forUserId?: number): Promise<strin
   const sp = await spend(cid, f);
   const mine = forUserId ? await waitingFor(cid, forUserId) : null;
   const mineParts = mine ? [
-    mine.requests ? `<b>${mine.requests.n}</b> request${mine.requests.n === 1 ? "" : "s"} (AED ${money(mine.requests.value)})` : "",
+    mine.requests ? `<b>${mine.requests.n}</b> request${mine.requests.n === 1 ? "" : "s"}` : "",
     mine.pos ? `<b>${mine.pos.n}</b> purchase order${mine.pos.n === 1 ? "" : "s"} (AED ${money(mine.pos.value)} incl. VAT)` : "",
   ].filter(Boolean) : [];
   const mineHtml = mineParts.length
@@ -170,7 +172,7 @@ export async function reportHtml(cid: number, forUserId?: number): Promise<strin
   };
   return layout(`Procurement report — ${company}`, `
     ${mineHtml}
-    <p style="margin:0 0 10px">Awaiting approval: <b>${t.awaiting}</b> request${t.awaiting === 1 ? "" : "s"} worth <b>AED ${money(t.awaitingValue)}</b> (estimated).</p>
+    <p style="margin:0 0 10px">Awaiting approval: <b>${t.awaiting}</b> request${t.awaiting === 1 ? "" : "s"}.</p>
     <p style="margin:0 0 10px">Spend in the last 30 days: <b>AED ${money(spend30)}</b> · New requests this week: <b>${newThisWeek}</b></p>
     <table style="border-collapse:collapse;width:100%"><tr>${tile("Awaiting approval", t.awaiting)}${tile(`Open > ${t.stale} days`, t.staleList.length)}${tile("Tools overdue", t.overdue.length)}${tile("Stock running low", t.low.length)}</tr></table>
     <h3>Open requests by age</h3>${table(["Age", "Requests", "Which"], t.byAge.map(ageRow))}
@@ -178,7 +180,7 @@ export async function reportHtml(cid: number, forUserId?: number): Promise<strin
     <h3>Requests by status (last 90 days)</h3>${table(["Status", "Requests"], countBy(reqs, (r) => REQUEST_STATUS[r.status] || r.status).map(([k, v]) => [esc(k), v]))}
     <h3>Requests by project</h3>${table(["Project", "Requests"], countBy(reqs, (r) => r.site_name).map(([k, v]) => [esc(k), v]))}
     <h3>Requests sitting too long</h3>${t.staleList.length ? table(["Request", "Project", "Status", "Submitted"], t.staleList.map((r) => [esc(r.number), esc(r.site_name), esc(REQUEST_STATUS[r.status]), esc(r.submitted_at)])) : "<p>None.</p>"}
-    <h3>Overdue tools</h3>${t.overdue.length ? table(["Tool", "Request", "Who has it", "Due"], t.overdue.map((l) => [esc(l.description), esc(l.req_number), esc(l.requester_name), esc(l.expected_return)])) : "<p>None.</p>"}
+    <h3>Overdue tools</h3>${t.overdue.length ? table(["Tool", "Request / issue", "Who has it", "Due"], t.overdue.map((l) => [esc(l.description), esc(l.number), esc(l.holder), esc(l.expected_return)])) : "<p>None.</p>"}
     <h3>Spend by supplier (last 90 days)</h3>${sp.bySupplier.length ? table(["Supplier", "POs", "AED incl. VAT"], sp.bySupplier.map((r) => [esc(r.k), r.pos, money(r.amount)])) : "<p>No spend.</p>"}
     <h3>Spend by project</h3>${sp.byProject.length ? table(["Project", "POs", "AED incl. VAT"], sp.byProject.map((r) => [esc(r.k), r.pos, money(r.amount)])) : "<p>No spend.</p>"}
     <h3>Spend by month (last 6 months)</h3>${sixMonths.byMonth.length ? table(["Month", "POs", "AED incl. VAT"], sixMonths.byMonth.map((r) => [esc(r.k), r.pos, money(r.amount)])) : "<p>No spend.</p>"}

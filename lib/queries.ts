@@ -70,6 +70,8 @@ export const canLogPayment = (w: Who) => w.isAdmin || has(w, "accounts");
 export const canAccounts = (w: Who) => canLogPayment(w) || canPage(w, "accounts");
 /** Whoever buys (raises LPOs) or pays can upload the supplier's proforma invoice. */
 export const canUploadProforma = (w: Who) => poCanEdit(w) || canLogPayment(w);
+/** The tax invoice often comes with the truck: the store keeper of that store can add it too. */
+export const canUploadTaxInvoice = (w: Who, siteId: number) => canUploadProforma(w) || (canPage(w, "receiving") && keepsSite(w, siteId));
 /** Supplier bank details: purchasing, settings and Accounts only (never store keepers). */
 export const canSeeBank = (w: Who) => poCanEdit(w) || canSettings(w) || canPage(w, "accounts");
 export const canSeeSuppliers = (w: Who) => poCanEdit(w) || canReports(w) || canSettings(w);
@@ -78,6 +80,9 @@ export async function companyHasPurchaseApprover(cid: number): Promise<boolean> 
   return Number(await val("SELECT COUNT(*) FROM mr_roles WHERE company_id=? AND role='purchase_approver'", cid)) > 0;
 }
 /** Only a purchase approver decides; if the company has none, its request approvers do. */
+/** May open the LPO page: Purchase Orders page, Accounts, the purchase approver, or whoever receives for its store. */
+export const canOpenPo = async (cid: number, w: Who, siteId: number) =>
+  canPage(w, "pos") || canAccounts(w) || (canPage(w, "receiving") && keepsSite(w, siteId)) || (canPage(w, "approvals") && await canDecidePo(cid, w));
 export async function canDecidePo(cid: number, w: Who): Promise<boolean> {
   if (has(w, "purchase_approver")) return true;
   return !await companyHasPurchaseApprover(cid) && has(w, "request_approver");
@@ -130,6 +135,19 @@ export const FINAL_LINE = ["issued", "returned", "kept_in_store", "rejected", "c
 export const COMMITTED_LINE = ["po_raised", "partially_delivered", "delivered", "issued", "tools_out", "returned", "kept_in_store"];
 /** Issuing to site is optional: a request can be closed while these lines are still in the store (they become "Kept in store"). */
 export const CLOSE_IN_STORE = ["in_stock", "delivered"];
+
+/** Lines with goods in the store that can go to the site: in stock, delivered, or the part of an order that has arrived. */
+export const ISSUABLE_LINE = ["in_stock", "delivered", "partially_delivered"];
+/**
+ * How much of a line can be issued now. From a part delivery: what was accepted minus what already went to the site.
+ * Tools wait until all of them are in, because a tool line is given out, and comes back, in one go.
+ */
+export function readyQty(l: { status: string; is_tool?: number; stock_qty?: number | null; received_qty?: number | null; issued_qty?: number | null }): number {
+  if (l.status === "in_stock") return Number(l.stock_qty) || 0;
+  if (l.status !== "delivered" && (l.status !== "partially_delivered" || l.is_tool)) return 0;
+  // Rounded, so 0.3 - 0.1 is 0.2 and not 0.19999999999999998.
+  return Math.max(0, Math.round(((Number(l.received_qty) || 0) - (Number(l.issued_qty) || 0)) * 1e6) / 1e6);
+}
 
 /** Can the request be closed now? Every line is final, or waits in the store (in stock / delivered) to be issued later or never. */
 export function closable(req: any, lines: { status: string }[]): boolean {
@@ -212,18 +230,33 @@ export async function balance(itemId: number, siteId: number): Promise<number> {
 
 /**
  * Stock promised to open lines at a store: In Stock lines (their stock qty), Pending Approval lines that still
- * carry a stock qty, and Delivered goods received for a line but not yet issued.
+ * carry a stock qty, and goods received for a line (all or a part of them) but not yet issued.
  */
 export async function promised(itemId: number, siteId: number, exceptLineId = 0): Promise<number> {
   return Number(
     await val(
       `SELECT COALESCE(SUM(CASE
           WHEN l.status IN ('in_stock','pending_approval') THEN COALESCE(l.stock_qty,0)
-          WHEN l.status IN ('delivered','partially_delivered') THEN l.received_qty
+          WHEN l.status IN ('delivered','partially_delivered') THEN GREATEST(0, l.received_qty - COALESCE(l.issued_qty,0))
           ELSE 0 END),0)
        FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
        WHERE l.item_id=? AND r.site_id=? AND l.id<>? AND r.closed_at IS NULL`, itemId, siteId, exceptLineId) || 0,
   );
+}
+
+/** The same for every item at these stores at once: { item: { store: qty } }. */
+export async function promisedAll(cid: number, siteIds: number[]): Promise<Map<number, Record<number, number>>> {
+  const out = new Map<number, Record<number, number>>();
+  if (!siteIds.length) return out;
+  for (const r of await all<any>(
+    `SELECT l.item_id, r.site_id, SUM(CASE
+        WHEN l.status IN ('in_stock','pending_approval') THEN COALESCE(l.stock_qty,0)
+        WHEN l.status IN ('delivered','partially_delivered') THEN GREATEST(0, l.received_qty - COALESCE(l.issued_qty,0))
+        ELSE 0 END) q
+     FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id
+     WHERE r.company_id=? AND l.item_id IS NOT NULL AND r.closed_at IS NULL AND r.site_id IN (${siteIds.map(() => "?").join(",")}) GROUP BY l.item_id, r.site_id HAVING q > 1e-9`, cid, ...siteIds,
+  )) out.set(r.item_id, { ...out.get(r.item_id), [r.site_id]: Number(r.q) });
+  return out;
 }
 
 /** Free stock = balance − stock promised to other open lines at that store. */
@@ -270,10 +303,38 @@ export async function getPoLines(poId: number) {
 /** Proforma invoices (and later other papers) uploaded on a PO, newest first. */
 export async function poDocs(poId: number) {
   return await all<any>(
-    `SELECT d.*, COALESCE(u.name, d.uploaded_via) uploaded_by_name FROM mr_po_docs d LEFT JOIN users u ON u.id=d.uploaded_by WHERE d.po_id=? ORDER BY d.id DESC`, poId);
+    `SELECT d.*, COALESCE(u.name, d.uploaded_via) uploaded_by_name, g.number grn_number FROM mr_po_docs d LEFT JOIN users u ON u.id=d.uploaded_by LEFT JOIN mr_grns g ON g.id=d.grn_id WHERE d.po_id=? ORDER BY d.id DESC`, poId);
 }
 /** A PO that went out to the supplier (or is past that), so a proforma invoice and payment make sense. */
 export const PO_OUT = ["sent", "confirmed", "partially_delivered", "fully_delivered", "closed"];
+
+/**
+ * The emails that take an LPO to the supplier (only they carry its po_id). `failed`: the newest one did not go out, and the
+ * supplier has not confirmed or delivered since. `reached`: the supplier has the LPO, by email or in another way.
+ */
+export async function supplierMail(po: { id: number; sent_at?: string | null; confirmed_at?: string | null }): Promise<{ failed: boolean; reached: boolean }> {
+  const last = await one<any>("SELECT status, created_at FROM mr_mail_log WHERE po_id=? ORDER BY id DESC LIMIT 1", po.id);
+  const acted = [po.confirmed_at, await val<string>("SELECT MAX(created_at) FROM mr_grns WHERE po_id=?", po.id)].filter(Boolean) as string[];
+  const failed = last?.status === "failed" && !acted.some((t) => t >= last.created_at);
+  const before = failed && (acted.length > 0 || !!await val("SELECT 1 FROM mr_pos WHERE id=? AND supplier_emailed_at IS NOT NULL", po.id) || !!await val("SELECT 1 FROM mr_mail_log WHERE po_id=? AND status='sent' LIMIT 1", po.id));
+  return { failed, reached: !!po.sent_at && (!failed || before) };
+}
+
+/**
+ * LPOs the supplier does not have yet: drafts, approved ones that were not emailed or marked sent, and sent ones whose last
+ * email failed (mail_failed) without any earlier one arriving and with nothing delivered. `since` = last touched.
+ */
+export async function unsentPos(cid: number) {
+  return await all<any>(
+    `SELECT p.id, p.number, p.status, p.created_by, s.name site_name, sp.name supplier_name, sp.email supplier_email, u.name created_by_name,
+       COALESCE((SELECT MAX(h.created_at) FROM mr_history h WHERE h.entity='po' AND h.entity_id=p.id), p.created_at) since, (p.status='sent') mail_failed
+     FROM mr_pos p JOIN mr_sites s ON s.id=p.site_id JOIN co_suppliers sp ON sp.id=p.supplier_id JOIN users u ON u.id=p.created_by
+     LEFT JOIN (SELECT po_id, MAX(id) id, SUM(status='sent') arrived FROM mr_mail_log WHERE po_id IS NOT NULL GROUP BY po_id) lm ON lm.po_id=p.id LEFT JOIN mr_mail_log m ON m.id=lm.id
+     WHERE p.company_id=? AND ((p.status IN ('draft','approved') AND p.sent_at IS NULL)
+       OR (p.status='sent' AND m.status='failed' AND lm.arrived=0 AND p.supplier_emailed_at IS NULL AND NOT EXISTS (SELECT 1 FROM mr_grns g WHERE g.po_id=p.id))) ORDER BY p.id`, cid);
+}
+/** "1 LPO not sent yet" / "2 LPOs not sent yet" (without the number). */
+export const unsentText = (n: number) => `${n === 1 ? "LPO" : "LPOs"} not sent yet`;
 
 export function poTotals(lines: { qty: number; unit_price: number }[], vatRate: number) {
   // Round the subtotal to fils first, so the printed TOTAL + VAT always adds up to the printed GRAND TOTAL.

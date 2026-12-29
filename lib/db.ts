@@ -3,9 +3,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { now } from "./time";
+import { daysFromToday, now } from "./time";
 import { ROLE_PAGES } from "./shared";
 import { SCHEMA } from "./schema";
+import { USUAL_FLOORS, floorIn } from "./floor-names";
 
 // Uploaded files (photos, proforma invoices) and backups stay on disk; all records are in MySQL.
 export const DATA_DIR = process.env.MR_DATA_DIR || path.join(process.cwd(), "data");
@@ -117,7 +118,10 @@ async function init() {
   await migrateFlow(p);
   await migrateIssuePage(p);
   await migrateStrictPages(p);
+  await migrateToolReturns(p);
   await migrateRaisePage(p);
+  await clearOutboxOnce(p).catch((e) => console.error("[db] the Outbox was not cleared:", e)); // never a reason to keep the site closed
+  await seedFloorsOnce(p).catch((e) => console.error("[db] the floors were not set up:", e));
   if (fresh) await backfillPages(p);
 }
 
@@ -154,6 +158,9 @@ export async function val<T = any>(sql: string, ...p: Param[]): Promise<T | unde
   return r ? (Object.values(r)[0] as T) : undefined;
 }
 
+/** The write lock could not be had in time: nothing was saved. Shown to the person like a rule refusal. */
+export class BusyError extends Error {}
+
 /** True while inside tx(). */
 export const inTx = () => !!txConn.getStore();
 
@@ -169,7 +176,7 @@ export async function tx<T>(fn: () => Promise<T>): Promise<T> {
   let locked = false, committed = false;
   try {
     const [[got]] = (await c.query("SELECT GET_LOCK(?, 30) ok", [lockName()])) as any;
-    if (Number(got?.ok) !== 1) throw new Error("The database is busy. Try again in a moment.");
+    if (Number(got?.ok) !== 1) throw new BusyError("The app is busy for a moment. Nothing was saved. Please try again.");
     locked = true;
     await c.beginTransaction();
     try {
@@ -220,17 +227,30 @@ async function addColumns(p: mysql.Pool) {
     ["mr_pos", "cc_emails", "TEXT NULL"], ["co_suppliers", "bank_account", "TEXT NULL"],
     // Agents (lib/agents.ts): who did a step when it was not a person; the supplier's private upload link; the unpaid reminder.
     ["mr_history", "agent", "VARCHAR(60) NULL"], ["mr_pos", "supplier_token", "VARCHAR(64) NULL"], ["mr_pos", "unpaid_reminded_at", "TEXT NULL"],
-    ["mr_po_docs", "doc_date", "TEXT NULL"], ["mr_po_docs", "uploaded_via", "VARCHAR(60) NULL"],
+    ["mr_po_docs", "doc_date", "TEXT NULL"], ["mr_po_docs", "uploaded_via", "VARCHAR(60) NULL"], ["mr_po_docs", "grn_id", "INT NULL"], // the delivery a tax invoice is for
     // A phone number on each user account, and whether that number is on WhatsApp.
     ["users", "phone", "VARCHAR(20) NULL"], ["users", "phone_whatsapp", "INT NOT NULL DEFAULT 0"],
     // Issue to Site: why a line in the store was not issued (it is kept in store and the request can close).
     ["mr_request_lines", "not_issued_reason", "TEXT NULL"], ["mr_request_lines", "not_issued_by", "INT NULL"], ["mr_request_lines", "not_issued_at", "TEXT NULL"],
     // Direct issue: a photo of the tool as it came back.
     ["mr_issue_returns", "photo", "TEXT NULL"],
+    // Tools: how many of a request line are accounted for (back or lost), and how far the reminders of a direct issue went.
+    ["mr_request_lines", "back_qty", "DOUBLE NOT NULL DEFAULT 0"], ["mr_issues", "overdue_stage", "INT NOT NULL DEFAULT 0"],
+    // Given out as a material and made a tool after: moving the item back to Materials undoes it.
+    ["mr_issue_lines", "made_tool", "INT NOT NULL DEFAULT 0"],
+    // Emails that did not go out are tried again by the cron job; an LPO email that never got out is shown on its LPO.
+    ["mr_mail_log", "tries", "INT NOT NULL DEFAULT 0"], ["mr_mail_log", "po_id", "INT NULL"],
+    // When an email took the LPO to the supplier: stays known after the Outbox is cleared.
+    ["mr_pos", "supplier_emailed_at", "TEXT NULL"],
+    // Bought and kept in one unit, given out in another (1 m³ = 15 wheelbarrows); and the floor things went to.
+    ["mr_items", "alt_unit", "VARCHAR(40) NULL"], ["mr_items", "alt_per", "DOUBLE NULL"], ["mr_issues", "floor_id", "INT NULL"], ["mr_gins", "floor_id", "INT NULL"],
+    // The rule things went out with, kept when the item's rule is changed later.
+    ["mr_issue_lines", "alt_unit", "VARCHAR(40) NULL"], ["mr_issue_lines", "alt_per", "DOUBLE NULL"], ["mr_gin_lines", "alt_unit", "VARCHAR(40) NULL"], ["mr_gin_lines", "alt_per", "DOUBLE NULL"],
   ];
   for (const [table, col, type] of add) {
     const has = await first(p, "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?", [table, col]);
-    if (!has) await p.query(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+    // The cron job and the site can start together: the column the other one just added is fine.
+    if (!has) await p.query(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`).catch((e) => { if (e?.code !== "ER_DUP_FIELDNAME") throw e; });
   }
 }
 
@@ -251,6 +271,92 @@ async function migrateFlow(p: mysql.Pool) {
     throw e;
   } finally {
     c.release();
+  }
+}
+
+/**
+ * Once: every tool given out must come back. Items given out directly while they still counted as materials, and marked as
+ * tools since, are tools out again; tools out without a return date get one, a week from now.
+ */
+async function migrateToolReturns(p: mysql.Pool) {
+  if (await first(p, "SELECT 1 FROM mr_jobs WHERE name='migrate:tool-returns'")) return;
+  const c = await p.getConnection();
+  try {
+    await c.beginTransaction();
+    const [rows] = (await c.query(
+      `SELECT l.id, l.issue_id, l.qty, i.company_id, i.number, i.closed_at, i.expected_return, it.name, it.unit FROM mr_issue_lines l JOIN mr_issues i ON i.id=l.issue_id JOIN mr_items it ON it.id=l.item_id
+       WHERE l.is_tool=0 AND it.is_tool=1 AND l.qty - l.returned_qty - l.lost_qty > 1e-9`,
+    )) as any;
+    for (const r of rows as Row[]) {
+      await c.query("UPDATE mr_issue_lines SET is_tool=1, made_tool=1 WHERE id=?", [r.id]);
+      // An issue still open has another tool out: its own date and reminders stay.
+      if (r.closed_at) await c.query("UPDATE mr_issues SET closed_at=NULL, overdue_stage=0, expected_return=? WHERE id=?",
+        [String(r.expected_return || "") >= daysFromToday(0) ? r.expected_return : daysFromToday(7), r.issue_id]);
+      await c.query("INSERT INTO mr_history (company_id, entity, entity_id, ref, action, note, created_at) VALUES (?,'issue',?,?,'Opened again: the tool must come back',?,?)",
+        [r.company_id, r.issue_id, r.number, `${r.name} ${r.qty} ${r.unit}: it counted as a material when it was given out`, now()]);
+    }
+    // Request lines still on their way follow their stock item (what already went out as a material stays used up).
+    await c.query(`UPDATE mr_request_lines l JOIN mr_items it ON it.id=l.item_id JOIN mr_requests r ON r.id=l.request_id SET l.is_tool=1, l.back_qty=COALESCE(l.issued_qty,0)
+      WHERE l.is_tool=0 AND it.is_tool=1 AND r.closed_at IS NULL AND r.cancelled_at IS NULL AND l.status NOT IN ('issued','returned','tools_out','kept_in_store','rejected','cancelled')`);
+    // The request's type follows its lines, or a costly tool would skip the approval limit for tools.
+    await c.query(`UPDATE mr_requests r JOIN (SELECT request_id, MIN(is_tool) lo, MAX(is_tool) hi FROM mr_request_lines GROUP BY request_id) x ON x.request_id=r.id
+      SET r.type=IF(x.lo=1,'tool','mixed') WHERE x.hi=1 AND r.type='material' AND r.closed_at IS NULL AND r.cancelled_at IS NULL`);
+    await c.query("UPDATE mr_issues SET expected_return=? WHERE closed_at IS NULL AND (expected_return IS NULL OR expected_return='')", [daysFromToday(7)]);
+    await c.query("INSERT INTO mr_jobs (name, ran_at) VALUES ('migrate:tool-returns', ?)", [now()]);
+    await c.commit();
+  } catch (e) {
+    await c.rollback();
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+/** Empties the Outbox: every email but those still on their way, and those of an LPO whose newest email did not get out (it must still be sent again) or that has one on its way (the newer ones stop it from going twice). */
+export const CLEAR_OUTBOX = `DELETE m FROM mr_mail_log m LEFT JOIN
+  (SELECT x.po_id FROM mr_mail_log x JOIN (SELECT MAX(id) id FROM mr_mail_log WHERE po_id IS NOT NULL GROUP BY po_id) n ON n.id=x.id WHERE x.status='failed'
+   UNION SELECT po_id FROM mr_mail_log WHERE status='queued' AND po_id IS NOT NULL) f ON f.po_id=m.po_id
+  WHERE m.status<>'queued' AND f.po_id IS NULL`;
+
+/** Once, asked for at go-live (29 Dec 2026): the emails of the test weeks go. After that the button on the Outbox page does it. */
+export async function clearOutboxOnce(p: mysql.Pool) {
+  if (await first(p, "SELECT 1 FROM mr_jobs WHERE name='clear:outbox-2026-12-29'")) return;
+  // Emails from before the LPO was noted on them: find it by the subject, then write on each LPO that the supplier got it.
+  await p.query(`UPDATE mr_mail_log m JOIN mr_pos p ON p.company_id=m.company_id
+    AND (m.subject LIKE CONCAT('%Local Purchase Order ', p.number) OR m.subject LIKE CONCAT('%Local Purchase Order ', p.number, ' (deliver by %')) SET m.po_id=p.id WHERE m.po_id IS NULL`);
+  await p.query(`UPDATE mr_pos p JOIN (SELECT po_id, MAX(created_at) at FROM mr_mail_log WHERE status='sent' AND po_id IS NOT NULL GROUP BY po_id) m ON m.po_id=p.id
+    SET p.supplier_emailed_at=m.at WHERE p.supplier_emailed_at IS NULL`);
+  await p.query(CLEAR_OUTBOX);
+  await p.query("INSERT IGNORE INTO mr_jobs (name, ran_at) VALUES ('clear:outbox-2026-12-29', ?)", [now()]);
+}
+
+/** Once: the JVC school gets its floors, and what already went out is put on the floor its place names. */
+export async function seedFloorsOnce(p: mysql.Pool) {
+  if (await first(p, "SELECT 1 FROM mr_jobs WHERE name='seed:floors'")) return;
+  const c = await p.getConnection();
+  try {
+    await c.beginTransaction();
+    // Two starting at once: the second waits here, then finds it done. All of it is saved, or nothing.
+    const [job] = (await c.query("INSERT IGNORE INTO mr_jobs (name, ran_at) VALUES ('seed:floors', ?)", [now()])) as any;
+    if (job.affectedRows) await seedFloors(c);
+    await c.commit();
+  } catch (e) {
+    await c.rollback();
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+async function seedFloors(p: mysql.PoolConnection) {
+  const [sites] = (await p.query("SELECT id FROM mr_sites s WHERE (UPPER(code) LIKE 'JVC%' OR UPPER(name) LIKE '%JVC%' OR UPPER(store_name) LIKE '%JVC%') AND NOT EXISTS (SELECT 1 FROM mr_floors f WHERE f.site_id=s.id)")) as any;
+  for (const s of sites as Row[]) for (const [i, name] of USUAL_FLOORS.entries()) await p.query("INSERT INTO mr_floors (site_id, name, pos) VALUES (?,?,?)", [s.id, name, i]);
+  const [floors] = (await p.query("SELECT id, site_id, name FROM mr_floors")) as any;
+  for (const table of ["mr_issues", "mr_gins"]) {
+    const [rows] = (await p.query(`SELECT id, site_id, location FROM ${table} WHERE floor_id IS NULL AND location IS NOT NULL`)) as any;
+    for (const r of rows as Row[]) {
+      const f = floorIn(r.location, (floors as any[]).filter((x) => x.site_id === r.site_id));
+      if (f) await p.query(`UPDATE ${table} SET floor_id=? WHERE id=?`, [f.id, r.id]);
+    }
   }
 }
 

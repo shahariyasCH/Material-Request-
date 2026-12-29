@@ -7,6 +7,7 @@ import { all, run } from "../../lib/db";
 import * as mr from "../../lib/mr";
 import * as q from "../../lib/queries";
 import { getDirectIssue } from "../../lib/direct";
+import { today } from "../../lib/time";
 import { pushIdle } from "../../lib/push";
 import { waIdle } from "../../lib/whatsapp";
 
@@ -31,7 +32,7 @@ test("60 saves at once (more than the database connections) all finish quickly, 
       return await mr.submitRequest(eng, id); // emails, WhatsApp and phone notifications to the approvers
     })());
     jobs.push((async () => {
-      const r = await mr.directIssue(sk, { site_id: H.jvc, to_kind: "employee", name: `Worker ${i}`, lines: [{ item_id: drill, qty: 1 }] });
+      const r = await mr.directIssue(sk, { site_id: H.jvc, to_kind: "employee", name: `Worker ${i}`, expected_return: today(), lines: [{ item_id: drill, qty: 1 }] });
       const line = (await getDirectIssue(r.id!, H.madar))!.lines[0];
       return await mr.returnDirect(sk, line.id, { qty: 1, condition: "good", photo: "ret-c1-t.jpg" });
     })());

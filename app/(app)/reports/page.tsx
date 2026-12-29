@@ -67,7 +67,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       </PageHead>
       <Flash sp={sp} />
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Tile label="Awaiting approval" value={t.awaiting} note={`AED ${money(t.awaitingValue)} estimated`} href="/requests?status=pending_approval" warn={t.awaiting > 0} />
+        <Tile label="Awaiting approval" value={t.awaiting} href="/requests?status=pending_approval" warn={t.awaiting > 0} />
         <Tile label={`Open > ${t.stale} days`} value={t.staleList.length} warn={t.staleList.length > 0} />
         <Tile label="Tools overdue" value={t.overdue.length} warn={t.overdue.length > 0} />
         <Tile label="Stock running low" value={t.low.length} href="/stock" warn={t.low.length > 0} />
@@ -101,8 +101,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       </Section>
       <Section pdf={pdf("tools")} title="Overdue tools">
         {!t.overdue.length ? <p className="text-sm text-slate-500">No tools are overdue.</p> : (
-          <table className="tbl tbl-stack"><thead><tr><th>Tool</th><th>Request</th><th>Who has it</th><th>Where</th><th>Due</th></tr></thead>
-            <tbody>{t.overdue.map((l) => <tr key={l.id}><td>{l.description}</td><td><Link className="link" href={`/requests/${l.request_id}`}>{l.req_number}</Link></td><td>{l.requester_name}</td><td>{l.issue_location}</td><td className="font-semibold text-rose-700">{l.expected_return}</td></tr>)}</tbody></table>
+          <table className="tbl tbl-stack"><thead><tr><th>Tool</th><th>Request / issue</th><th>Who has it</th><th>Where</th><th>Due</th></tr></thead>
+            <tbody>{t.overdue.map((l) => <tr key={l.key}><td>{l.description}</td><td><Link className="link" href={l.href}>{l.number}</Link></td><td>{l.holder}</td><td>{l.place}</td><td className="font-semibold text-rose-700">{l.expected_return}</td></tr>)}</tbody></table>
         )}
       </Section>
       </div>

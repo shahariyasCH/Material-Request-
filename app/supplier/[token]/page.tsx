@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { FileCheck2, FileText, Receipt, Upload } from "lucide-react";
 import { supplierUploadAction } from "@/app/actions";
@@ -7,6 +8,8 @@ import { getPoLines, poTotals } from "@/lib/queries";
 import { money, qtyFmt } from "@/lib/shared";
 import { fmtDate, fmtDateTime } from "@/lib/time";
 import { Flash } from "@/components/ui";
+import BusyFeedback from "@/components/BusyFeedback";
+import FormKeeper from "@/components/FormKeeper";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Upload invoices", robots: { index: false, follow: false } };
@@ -45,6 +48,7 @@ export default async function SupplierUpload({ params, searchParams }: { params:
         </div>
       </header>
       <Flash sp={sp} />
+      <Suspense fallback={null}><FormKeeper /><BusyFeedback /></Suspense>
 
       <section className="card">
         <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">

@@ -1,20 +1,22 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
-  amendAction, cancelRequestAction, closeRequestAction, deleteRequestAction, signGinAction, returnToolAction, stockCheckAction, submitRequestAction,
+  amendAction, cancelRequestAction, closeRequestAction, deleteRequestAction, signGinAction, stockCheckAction, submitRequestAction,
 } from "@/app/actions";
 import { requireCtx } from "@/lib/auth";
 import { all } from "@/lib/db";
 import {
-  canApproveRequests, canSeePos, mayApproveRequest, toolLimit, canManage, canSeeRequest, closable, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, requestProgress, requestRef, requestStatus, setting,
+  canApproveRequests, canOpenPo, canSeePos, mayApproveRequest, toolLimit, canManage, poCanEdit, canSeeRequest, closable, COMMITTED_LINE, freeStock, getLines, getRequest, history, keepsSite, readyQty, requestProgress, requestRef, requestStatus, setting,
 } from "@/lib/queries";
 import { REQUEST_TYPE, UNITS, money, qtyFmt } from "@/lib/shared";
-import { fmtDateTime, today } from "@/lib/time";
+import { fmtDate, fmtDateTime, today } from "@/lib/time";
 import { ginsForRequest } from "@/lib/gin";
 import PdfButton from "@/components/PdfButton";
 import { Badge, Dl, Flash, HistoryTable, PageHead, Stepper } from "@/components/ui";
-import { Printer, Pencil, Send, Trash2, XCircle, CheckCheck, FileDown, PackageOpen } from "lucide-react";
+import { Printer, Pencil, Send, Trash2, XCircle, CheckCheck, PackageOpen, Undo2 } from "lucide-react";
 import ApproveForm from "@/components/ApproveForm";
+import WebSuppliers from "@/components/WebSuppliers";
+import { aiReady } from "@/lib/ai";
 
 export default async function RequestPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
@@ -23,6 +25,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
   const req = await getRequest(Number(id), ctx.cid);
   if (!req || !canSeeRequest(ctx.who, req)) notFound();
   const w = ctx.who;
+  const opensPo = await canOpenPo(ctx.cid, w, req.site_id); // others see the LPO number as plain text
   const lines = await getLines(req.id);
   const status = requestStatus(req, lines);
   const mine = req.requested_by === w.id;
@@ -45,17 +48,17 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
     `SELECT DISTINCT p.id, p.number, p.status, p.paid_at, p.proforma_at, pl.request_line_id FROM mr_po_lines pl JOIN mr_pos p ON p.id=pl.po_id
      WHERE pl.request_line_id IN (SELECT id FROM mr_request_lines WHERE request_id=?) ORDER BY p.id`, req.id,
   );
-  const total = lines.reduce((s, l) => s + l.qty * l.est_price, 0);
   const committed = lines.some((l) => COMMITTED_LINE.includes(l.status));
   const waiting = lines.every((l) => ["draft", "approved_stock_check", "pending_approval", "rejected"].includes(l.status));
   const issued = lines.some((l) => l.issued_qty);
-  const canDelete = (mine && (req.is_draft || (waiting && !req.cancelled_at))) || (manager && !req.closed_at && !poLinks.length && !issued);
+  const canDelete = (mine && !poLinks.length && (req.is_draft || (waiting && !req.cancelled_at))) || (manager && !req.closed_at && !poLinks.length && !issued);
   const canCancel = (mine || manager) && !req.is_draft && !req.closed_at && !req.cancelled_at && !committed && status !== "rejected";
   // Issuing is optional: the request can be closed while goods still wait in the store.
   const canClose = keeper && closable(req, lines);
   const inStore = lines.filter((l) => ["in_stock", "delivered"].includes(l.status));
   const toCheck = lines.filter((l) => l.status === "approved_stock_check");
-  const toIssue = inStore;
+  // Also what has arrived of a part delivery: it can go to the site before the rest comes.
+  const toIssue = lines.filter((l) => readyQty(l) > 0);
   const toolsOut = lines.filter((l) => l.status === "tools_out");
   const amendable = !req.is_draft && (mine || manager) ? lines.filter((l) => ["approved_stock_check", "pending_approval", "to_buy", "in_stock"].includes(l.status)) : [];
 
@@ -84,7 +87,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
           <form action={submitRequestAction}><input type="hidden" name="id" value={req.id} /><button className="btn btn-primary" type="submit"><Send className="size-4" aria-hidden />Submit for stock check</button></form>
         )}
         {!req.is_draft && <Link href={`/print/request/${req.id}`} target="_blank" className="btn"><Printer className="size-4" aria-hidden />Print MRF</Link>}
-        {!req.is_draft && <a href={`/api/pdf/request/${req.id}`} target="_blank" className="btn"><FileDown className="size-4" aria-hidden />PDF</a>}
+        {!req.is_draft && <PdfButton href={`/api/pdf/request/${req.id}`} name={requestRef(req)} label="Download PDF" className="btn" />}
         {canClose && (
           <form action={closeRequestAction} data-confirm={inStore.length ? `${inStore.length} line(s) are NOT issued to site. Stock will NOT go down: the goods stay in ${req.store_name} (Kept in store).\nTo take them out of stock, cancel and use “Issue to site” instead.` : "Close this request? Every line is issued, returned, rejected or cancelled."} data-confirm-title={inStore.length ? "Close without issuing?" : "Close request"} data-confirm-ok={inStore.length ? "Close, keep in store" : "Close request"}>
             <input type="hidden" name="id" value={req.id} /><button className={inStore.length ? "btn" : "btn btn-success"} type="submit"><CheckCheck className="size-4" aria-hidden />{inStore.length ? "Close, keep in store" : "Close request"}</button>
@@ -110,11 +113,10 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
       <section className="card-flush">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
           <h2 className="text-[15px] font-semibold text-slate-900">Lines <span className="ml-1 font-normal text-slate-400">{lines.length}</span></h2>
-          <span className="text-sm text-slate-500">Estimated <span className="font-semibold tabular-nums text-slate-900">AED {money(total)}</span></span>
         </div>
         <div className="overflow-x-auto">
         <table className="tbl tbl-stack">
-          <thead><tr><th>#</th><th>Item</th><th>Qty</th><th>Source</th><th className="text-right">Est. AED</th><th>Status</th><th>Issued / PO</th></tr></thead>
+          <thead><tr><th>#</th><th>Item</th><th>Qty</th><th>Source</th><th>Status</th><th>Issued / PO</th></tr></thead>
           <tbody>
             {lines.map((l) => {
               const pos = poLinks.filter((p) => p.request_line_id === l.id);
@@ -134,13 +136,12 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
                     <div className="text-xs text-slate-500">{l.approved_qty == null || !l.approved_at ? "asked" : l.approved_qty === l.qty ? "approved to buy" : `approved of ${qtyFmt(l.qty)}`}</div>
                   </td>
                   <td className="whitespace-nowrap">{l.stock_qty != null ? `${qtyFmt(l.stock_qty)} from stock` : l.received_qty ? `${qtyFmt(l.received_qty)} received` : "—"}</td>
-                  <td className="text-right tabular-nums">{l.est_price > 0 ? money(l.qty * l.est_price) : <span className="text-slate-300">—</span>}</td>
                   <td><Badge status={l.status} kind="line" /></td>
                   <td className="min-w-[150px] text-xs">
-                    {l.issued_qty ? <div>{qtyFmt(l.issued_qty)} to <b>{l.issue_location}</b><br /><span className="text-slate-500">{fmtDateTime(l.issued_at)}</span></div> : null}
+                    {l.issued_qty ? <div>{qtyFmt(l.issued_qty)}{l.status === "partially_delivered" || (l.status === "delivered" && readyQty(l) > 0) ? " so far" : ""} to <b>{l.issue_location}</b><br /><span className="text-slate-500">{fmtDateTime(l.issued_at)}</span></div> : null}
                     {l.expected_return && l.status === "tools_out" ? <div className={l.expected_return < today() ? "font-semibold text-rose-700" : ""}>Due back {l.expected_return}</div> : null}
                     {l.returned_at ? <div>Returned {fmtDateTime(l.returned_at)} ({l.return_condition}){l.return_late ? <b className="text-rose-700"> late</b> : null}</div> : null}
-                    {pos.map((p) => <div key={p.id}><Link className="link" href={`/pos/${p.id}`}>{p.number}</Link></div>)}
+                    {pos.map((p) => <div key={p.id}>{opensPo ? <Link className="link" href={`/pos/${p.id}`}>{p.number}</Link> : p.number}</div>)}
                   </td>
                 </tr>
               );
@@ -154,10 +155,14 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
         <section className="card">
           <h2 className="card-title">Approval to buy</h2>
           <p className="mb-4 text-sm text-slate-600">The store checked stock: these items are not (enough) in stock. Approving them is the only approval: the coordinator then raises the LPO, which is emailed to the supplier straight away.</p>
-          {limit.needs && <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-amber-600/20">Tool/equipment worth AED {money(limit.value)}, at or above the AED {money(limit.threshold)} limit: only the purchase approver can approve it.</p>}
+          {limit.needs && <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-amber-600/20">Tool/equipment at or above the AED {money(limit.threshold)} limit in Settings: only the purchase approver can approve it.</p>}
           {canApprove ? <ApproveForm requestId={req.id} lines={lines} />
             : <p className="text-sm text-slate-600">{await mayApproveRequest(ctx.cid, w, req, lines) && mine ? "You raised this request, so another approver decides." : toCheck.length ? "The approver is emailed once the store has checked every line." : limit.needs ? "Waiting for the purchase approver. They were emailed." : "Waiting for the request approver. They were emailed."}</p>}
         </section>
+      )}
+
+      {poCanEdit(w) && !req.closed_at && !req.cancelled_at && lines.some((l) => ["pending_approval", "to_buy"].includes(l.status)) && (
+        <WebSuppliers on={aiReady()} items={lines.filter((l) => ["pending_approval", "to_buy"].includes(l.status)).map((l) => ({ name: l.description, unit: l.unit, qty: Number(l.approved_qty ?? l.qty) }))} />
       )}
 
       {toCheck.length > 0 && (
@@ -206,7 +211,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
         <section className="card flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0">
             <h2 className="card-title">Issue to site <span className="font-normal text-slate-500">– takes the items out of stock</span></h2>
-            <p className="text-sm text-slate-600">{toIssue.length} line(s) ready to go to site ({toIssue.map((l) => `${l.description}${l.status === "in_stock" ? " – in stock" : " – delivered"}`).join(", ")}). Stock goes down only when they are issued here. Closing the request without issuing keeps them in the store.</p>
+            <p className="text-sm text-slate-600">{toIssue.length} line(s) ready to go to site ({toIssue.map((l) => `${l.description}${l.status === "in_stock" ? " – in stock" : l.status === "delivered" ? " – delivered" : ` – ${qtyFmt(readyQty(l))} ${l.unit} arrived, more to come`}`).join(", ")}). Stock goes down only when they are issued here. Closing the request without issuing keeps them in the store.</p>
           </div>
           <Link href={`/issue/${req.id}`} className="btn btn-primary"><PackageOpen className="size-4" aria-hidden />Issue to site</Link>
         </section>
@@ -214,18 +219,15 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
 
       {toolsOut.length > 0 && keeper && (
         <section className="card">
-          <h2 className="card-title mb-4">Tool returns</h2>
-          <div className="space-y-3">
+          <h2 className="card-title mb-4">Tools to come back</h2>
+          <ul className="space-y-3">
             {toolsOut.map((l) => (
-              <form key={l.id} action={returnToolAction} className="grid grid-cols-1 gap-3 rounded-lg bg-slate-50/70 p-4 ring-1 ring-slate-900/5 lg:grid-cols-12">
-                <input type="hidden" name="request_id" value={req.id} /><input type="hidden" name="line_id" value={l.id} />
-                <div className="lg:col-span-4"><div className="font-medium">{l.description}</div><div className="text-sm text-slate-600">{qtyFmt(l.issued_qty)} {l.unit} at {l.issue_location} · due {l.expected_return}</div></div>
-                <div className="lg:col-span-4"><label className="label" htmlFor={`cond${l.id}`}>Condition it came back in *</label><input id={`cond${l.id}`} name="condition" className="input" required placeholder="Good / needs repair / damaged" /></div>
-                <div className="flex items-end lg:col-span-2"><label className="flex items-center gap-2 text-sm"><input type="checkbox" name="restock" value="1" defaultChecked /> Back into stock</label></div>
-                <div className="flex items-end lg:col-span-2"><button className="btn btn-primary w-full" type="submit">Log return</button></div>
-              </form>
+              <li key={l.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50/70 p-4 ring-1 ring-slate-900/5">
+                <div><div className="font-medium">{l.description}</div><div className="text-sm text-slate-600">{qtyFmt(l.issued_qty - l.back_qty)} {l.unit} at {l.issue_location} · due {fmtDate(l.expected_return)}</div></div>
+                <Link href={`/tools/r${l.id}`} className="btn btn-primary min-h-11 justify-center max-sm:w-full"><Undo2 className="size-4" aria-hidden />Return</Link>
+              </li>
             ))}
-          </div>
+          </ul>
         </section>
       )}
 
@@ -247,7 +249,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
                     <td>
                       <div className="flex flex-wrap gap-1.5">
                         <Link className="btn btn-sm" href={`/print/gin/${g.id}`} target="_blank">Print</Link>
-                        <a className="btn btn-sm" href={`/api/pdf/gin/${g.id}`} target="_blank">PDF</a>
+                        <PdfButton href={`/api/pdf/gin/${g.id}`} name={g.number} />
                         {manager && !g.verified_at && <form action={signGinAction}><input type="hidden" name="request_id" value={req.id} /><input type="hidden" name="gin_id" value={g.id} /><input type="hidden" name="step" value="verify" /><button className="btn btn-sm" type="submit">Verify</button></form>}
                         {w.isAdmin && !g.authorised_at && <form action={signGinAction}><input type="hidden" name="request_id" value={req.id} /><input type="hidden" name="gin_id" value={g.id} /><input type="hidden" name="step" value="authorise" /><button className="btn btn-sm" type="submit">Authorise</button></form>}
                       </div>
@@ -293,7 +295,7 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
               <tbody>
                 {deliveries.map((d, i) => (
                   <tr key={i}>
-                    <td className="whitespace-nowrap"><span className="font-medium text-slate-900">{d.number}</span><div className="text-xs text-slate-500">on <Link className="link" href={`/pos/${d.po_id}`}>{d.po_number}</Link>{d.dn_ref ? ` · DN ${d.dn_ref}` : ""}</div>{canSeePos(w) && deliveries[i - 1]?.id !== d.id && <div className="mt-1.5"><PdfButton row href={`/api/pdf/grn/${d.id}`} name={d.number} /></div>}</td>
+                    <td className="whitespace-nowrap"><span className="font-medium text-slate-900">{d.number}</span><div className="text-xs text-slate-500">on {opensPo ? <Link className="link" href={`/pos/${d.po_id}`}>{d.po_number}</Link> : d.po_number}{d.dn_ref ? ` · DN ${d.dn_ref}` : ""}</div>{canSeePos(w) && deliveries[i - 1]?.id !== d.id && <div className="mt-1.5"><PdfButton row href={`/api/pdf/grn/${d.id}`} name={d.number} /></div>}</td>
                     <td>{d.line_no}. {d.description}</td>
                     <td className="num">{qtyFmt(d.qty_received)} {d.unit}{d.qty_rejected ? <div className="text-xs text-rose-700">{qtyFmt(d.qty_rejected)} rejected: {d.reject_reason}</div> : null}</td>
                     <td className="text-xs">{d.batch_date ? <div>Batch {d.batch_date}</div> : null}{d.expiry_date ? <div>Expires {d.expiry_date}</div> : null}{!d.batch_date && !d.expiry_date ? "—" : null}</td>
@@ -324,7 +326,6 @@ export default async function RequestPage({ params, searchParams }: { params: Pr
             ["Delivery location", req.delivery_location], ["Requester's role", req.requester_role], ["Notes", req.notes],
             ["Vehicle type", req.vehicle_type], ["Offloading method", req.offloading_method], ["Offloading crew", req.offloading_crew],
             ["Access checked", req.access_checked ? (req.access_checked === "yes" ? "Yes" : "No") : ""], ["Storage location on site", req.storage_location],
-            ["Estimated value", total > 0 ? `AED ${money(total)} (last LPO prices)` : "—"],
             ["Cancelled", req.cancelled_at ? `${fmtDateTime(req.cancelled_at)} — ${req.cancel_reason}` : ""], ["Closed", fmtDateTime(req.closed_at)],
           ]} />
         </section>

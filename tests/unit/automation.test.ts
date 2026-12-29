@@ -43,7 +43,7 @@ test("thresholds: defaults, saved values, bad stored values fall back, 0 is allo
   const h = await setup();
   assert.deepEqual(auto.AUTO_SETTINGS.map((s) => [s.key, s.def]), [
     ["auto_approval_remind_hours", 24], ["auto_approval_escalate_hours", 48], ["auto_to_buy_days", 2], ["auto_ready_close_hours", 24],
-    ["auto_expiry_days", 30], ["auto_tool_supervisor_days", 3], ["auto_tool_admin_days", 7], ["auto_delivery_list_hour", 7], ["auto_unpaid_days", 3],
+    ["auto_expiry_days", 30], ["auto_tool_supervisor_days", 3], ["auto_tool_admin_days", 7], ["auto_delivery_list_hour", 7], ["auto_unpaid_days", 3], ["auto_unsent_po_hours", 4],
   ]);
   for (const s of auto.AUTO_SETTINGS) assert.equal(await auto.autoSetting(h.madar, s.key), s.def);
   await mr.saveSettings(await h.test(), { auto_to_buy_days: "5", auto_expiry_days: "0" });
@@ -102,6 +102,7 @@ test("a. a request already 48 h old gets the reminder and the escalation in the 
   assert.deepEqual(await mailsLike(`Reminder — approval to buy still needed: ${await h.ref(rid)}%`, m), [h.TEST]);
   assert.deepEqual(await mailsLike(`Escalated — approval overdue: ${await h.ref(rid)}%`, m), [ADMIN, "purchase@demo.local", h.TEST]);
   const html = String(await val("SELECT html FROM mr_mail_log WHERE subject LIKE 'Escalated%' LIMIT 1"));
+  assert.doesNotMatch(html, /Est\. AED|estimated/i); // no estimated prices in emails
   assert.match(html, /more than 48 hours/);
   assert.match(html, /Membrane/);
 });
@@ -367,6 +368,7 @@ test("e. tools: holder on the due date, coordinator after 3 days, admins and app
   let m = await lastId();
   await runAuto();
   assert.deepEqual(await mailsLike("%Core drill%", m), [], "not before the due date");
+  await run("UPDATE mr_request_lines SET issued_at=? WHERE id=?", `${daysFromToday(-2)} 09:00:00`, h.lid); // two days have passed
   await h.due(0);
   m = await lastId();
   await runAuto();
@@ -411,10 +413,57 @@ test("e. tools: first seen late goes straight to the right stage; '1 day late' w
   assert.deepEqual(await mailsLike("Tool due back%", m), [], "earlier stages are not sent too");
   const h3 = await toolSetup();
   await h3.due(-2);
-  await mr.returnTool(await h3.store(), h3.lid, { condition: "Good", restock: "1" });
+  await mr.returnTool(await h3.store(), h3.lid, { condition: "good", photo: "ret-c1-t.jpg" });
   m = await lastId();
   await runAuto();
   assert.deepEqual(await mailsLike("%Core drill%", m), []);
+});
+
+test("tools given out without a request: the giver is reminded, then the coordinator and admins; each step once", async () => {
+  const s0 = await toolSetup();
+  const sk = await s0.store();
+  const site = Number(await val("SELECT id FROM mr_sites WHERE code='JVC'"));
+  const it = (await run("INSERT INTO mr_items (company_id, name, unit, category, reorder_level, created_at, is_tool) VALUES (?,'Angle grinder','pcs','',0,'2026-01-01 00:00:00',1)", sk.cid)).id;
+  await run("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, reason, created_at) VALUES (?,?,?,'opening',2,'test','2026-01-01 00:00:00')", sk.cid, it, site);
+  const id = (await mr.directIssue(sk, { site_id: site, to_kind: "employee", name: "Raju", expected_return: daysFromToday(1), lines: [{ item_id: it, qty: 1 }] })).id!;
+  let m = await lastId();
+  await runAuto();
+  assert.deepEqual(await mailsLike("%Angle grinder%", m), [], "not due yet");
+  await run("UPDATE mr_issues SET expected_return=? WHERE id=?", daysFromToday(-1), id);
+  await runAuto();
+  assert.deepEqual(await mailsLike("Tool due back (1 day late): Angle grinder%", m), ["store@demo.local"]);
+  m = await lastId();
+  await runAuto();
+  assert.deepEqual(await mailsLike("%Angle grinder%", m), [], "once");
+  await run("UPDATE mr_issues SET expected_return=? WHERE id=?", daysFromToday(-8), id);
+  await runAuto();
+  assert.ok((await mailsLike("Escalated to admin — tool 8 days overdue: Angle grinder%", m)).includes(ADMIN));
+});
+
+test("a tool given out and due back the same day: asked for from 17:00, not minutes after it went out", async (t) => {
+  const s0 = await toolSetup();
+  const sk = await s0.store();
+  const site = Number(await val("SELECT id FROM mr_sites WHERE code='JVC'"));
+  const it = (await run("INSERT INTO mr_items (company_id, name, unit, category, reorder_level, created_at, is_tool) VALUES (?,'Tile cutter','pcs','',0,'2026-01-01 00:00:00',1)", sk.cid)).id;
+  await run("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, reason, created_at) VALUES (?,?,?,'opening',3,'test','2026-01-01 00:00:00')", sk.cid, it, site);
+  t.mock.timers.enable({ apis: ["Date"], now: at("2027-03-02T05:00:00Z") }); // 09:00 Dubai
+  const give = async (name: string, due: string) => (await mr.directIssue(sk, { site_id: site, to_kind: "employee", name, expected_return: due, lines: [{ item_id: it, qty: 1 }] })).id!;
+  await give("Same day", "2027-03-02");
+  await run("UPDATE mr_issues SET issued_at='2027-02-25 09:00:00' WHERE id=?", await give("Last week", "2027-03-02"));
+  const back = await give("Came back", "2027-03-02");
+  await run("UPDATE mr_issues SET closed_at='2027-03-02 12:00:00' WHERE id=?", back);
+  const m = await lastId(), sent = async () => (await mailsLike("Tool due back today: Tile cutter%", m)).length;
+  await runAuto();
+  assert.equal(await sent(), 1, "09:00: only the one given out last week");
+  t.mock.timers.setTime(at("2027-03-02T12:59:00Z")); // 16:59 Dubai
+  await runAuto();
+  assert.equal(await sent(), 1, "16:59: the same-day tool is still in use");
+  t.mock.timers.setTime(at("2027-03-02T13:00:00Z")); // 17:00 Dubai
+  await runAuto();
+  assert.equal(await sent(), 2, "17:00: asked for; the returned one is not");
+  await runAuto();
+  assert.equal(await sent(), 2, "once");
+  assert.deepEqual([auto.sameDayWait("2027-03-02", "2027-03-02 18:00:00", "2027-03-02", 18), auto.sameDayWait("2027-03-02", "2027-03-02 09:00:00", "2027-03-03", 7)], [false, false], "evening, and next morning");
 });
 
 test("e. tools: stage thresholds 0 skip that stage", async () => {
@@ -565,4 +614,58 @@ test("b. to buy: a cancelled PO puts the line back to 'to buy' and its clock res
   assert.equal((await h.line(h.rid, 1)).to_buy_at, (await h.line(h.rid, 1)).approved_at, "clock = COALESCE(approved_at, …)");
   // QUESTION: the reminder goes out at once (10 days since the approval), not 2 days after the PO was cancelled.
   assert.deepEqual(await mailsLike(`Reminder — still no PO: ${await h.ref(h.rid)}%`, m), ["coordinator@demo.local"]);
+});
+
+test("i. LPOs not sent yet: after 4 hours the raiser and the coordinators, once a day, until it is sent", async () => {
+  const h = await setup();
+  const raise = async (by: any, draft: boolean) => (await mr.createPo(by, { site_id: await h.site("JVC"), supplier_id: await h.alnoor() }, [{ request_line_id: (await toBuyLine()).id, qty: 4, unit_price: 10 }], draft)).id!;
+  const toBuyLine = async () => { const rid = await h.awaiting(); const l = await h.line(rid, 1); await mr.approve(await h.test(), rid, [{ line_id: l.id, action: "approve" }]); return l; };
+  const a = await raise(await h.coord(), true); // draft
+  const b = await raise(await h.buyer(), false); // ready, but the demo supplier's address is not a real one: not emailed
+  assert.deepEqual([(await q.getPo(a, h.madar)).status, (await q.getPo(b, h.madar)).status], ["draft", "approved"]);
+  assert.deepEqual((await q.unsentPos(h.madar)).map((p) => p.id), [a, b]);
+  const older = async (id: number, hours: number) => { await run("UPDATE mr_history SET created_at=? WHERE entity='po' AND entity_id=?", ago(hours), id); await run("UPDATE mr_pos SET created_at=? WHERE id=?", ago(hours), id); };
+  let m = await lastId();
+  await runAuto();
+  assert.deepEqual(await mailsLike("Reminder — %not sent yet%", m), [], "just saved");
+  await older(a, 5); await older(b, 5);
+  const out = await runAuto();
+  assert.deepEqual(await mailsLike("Reminder — 2 LPOs not sent yet%", m), ["coordinator@demo.local"], "the coordinators get every one");
+  assert.deepEqual(await mailsLike("Reminder — 1 LPO not sent yet%", m), ["purchase@demo.local"], "whoever raised one gets their own");
+  assert.ok(out.some((l) => l.startsWith("Madar Alwadi: 2 LPOs not sent yet")));
+  m = await lastId();
+  await runAuto();
+  assert.deepEqual(await mailsLike("Reminder — %not sent yet%", m), [], "once a day");
+  // the next day, only for what is still not sent
+  await run("UPDATE mr_jobs SET ran_at=? WHERE name=?", ago(24), `unsent_pos:${h.madar}`);
+  await mr.poTransition(await h.coord(), b, "sent");
+  await older(a, 29);
+  m = await lastId();
+  await runAuto();
+  assert.deepEqual(await mailsLike("Reminder — %not sent yet%", m), ["coordinator@demo.local"]);
+  // 0 switches it off
+  await mr.saveSettings(await h.test(), { auto_unsent_po_hours: "0" });
+  await run("DELETE FROM mr_jobs WHERE name=?", `unsent_pos:${h.madar}`);
+  m = await lastId();
+  await runAuto();
+  assert.deepEqual(await mailsLike("Reminder — %not sent yet%", m), []);
+});
+
+test("i. an LPO marked sent whose email failed is on the list too, unless an earlier one arrived or a truck came", async () => {
+  const h = await setup();
+  const rid = await h.awaiting(); const l = await h.line(rid, 1);
+  await mr.approve(await h.test(), rid, [{ line_id: l.id, action: "approve" }]);
+  const po = (await mr.createPo(await h.coord(), { site_id: await h.site("JVC"), supplier_id: await h.alnoor() }, [{ request_line_id: l.id, qty: 4, unit_price: 10 }], false)).id!;
+  await run("UPDATE mr_pos SET status='sent', sent_at=? WHERE id=?", ago(6), po);
+  const mail = (status: string) => run("INSERT INTO mr_mail_log (company_id, to_addr, intended_to, subject, html, status, created_at, po_id) VALUES (?,?,?,?,?,?,?,?)", h.madar, "s@s.com", "s@s.com", "LPO", "", status, ago(6), po);
+  const listed = async () => (await q.unsentPos(h.madar)).filter((p) => p.id === po).map((p) => Number(p.mail_failed));
+  assert.deepEqual(await listed(), [], "marked sent by hand");
+  await mail("failed");
+  assert.deepEqual(await listed(), [1]);
+  await run("UPDATE mr_history SET created_at=? WHERE entity='po' AND entity_id=?", ago(5), po);
+  const m = await lastId();
+  await runAuto();
+  assert.match((await all<any>("SELECT html FROM mr_mail_log WHERE id>? AND subject LIKE 'Reminder — 1 LPO not sent yet%'", m))[0].html, /email to the supplier failed/);
+  await mail("sent"); await mail("failed");
+  assert.deepEqual(await listed(), [], "only a second copy failed");
 });

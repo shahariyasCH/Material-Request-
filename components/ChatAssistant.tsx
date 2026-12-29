@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AudioLines, CheckCircle2, LoaderCircle, Mic, RotateCcw, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { chatConfirmAction } from "@/app/actions";
+import { newKey } from "@/components/BusyFeedback";
+import PdfButton from "@/components/PdfButton";
 import { canSpeak, hush, recognitionClass, sayAndWait, utterance, voiceLang, type Recognition } from "@/components/voice";
 
 type Mode = "request" | "receive" | "stock" | "lpo";
@@ -35,7 +37,8 @@ function FormPreview({ src }: { src: string }) {
         <a href={src} target="_blank" rel="noopener" className="absolute inset-0" aria-label={`Open the ${what} to print or save`} />
       </div>
       <figcaption className="flex flex-wrap gap-2">
-        <a href={src} target="_blank" rel="noopener" className="btn btn-sm btn-primary">Open the form to print or save</a>
+        <PdfButton href={src.replace("/print/", "/api/pdf/")} name={`the ${what}`} label="Download PDF" className="btn btn-sm btn-primary" />
+        <a href={src} target="_blank" rel="noopener" className="btn btn-sm">Open the form to print</a>
       </figcaption>
     </figure>
   );
@@ -96,6 +99,7 @@ export default function ChatAssistant(props: {
   const cutIn = useRef(false); // the orb was tapped while it spoke: stop and listen
   const toSpeak = useRef<string[]>([]);
   const doneRef = useRef(false);
+  const saveKey = useRef(""); // the same until this chat is saved: Confirm pressed twice saves once
   const rec = useRef<Recognition | null>(null);
   const heard = useRef("");
   const end = useRef<HTMLDivElement>(null);
@@ -157,15 +161,16 @@ export default function ChatAssistant(props: {
     if (!now && !assistRef.current) hush();
     setBusy("save");
     try {
-      const out = await chatConfirmAction(props.mode, d);
+      const out = await chatConfirmAction(props.mode, d, (saveKey.current ||= newKey()));
       if (out.ok) {
         setDone(true); doneRef.current = true; setCanConfirm(false);
         say({ role: "assistant", text: `Done. ${out.message}`, tone: "done", href: out.href, form: out.form });
       } else {
-        say({ role: "assistant", text: out.message, tone: "err" });
+        if (out.unsure) saveKey.current = ""; // they were told to look first: the next Confirm is a new save
+        say({ role: "assistant", text: out.unsure ? `${out.message} If it is not there, press Confirm again.` : out.message, tone: "err", href: out.href });
       }
     } catch {
-      say({ role: "assistant", text: "Could not save. Check the internet and press Confirm again.", tone: "err" });
+      say({ role: "assistant", text: "No answer came back, so it may be saved already. Check the internet and press Confirm again: it will not be saved twice.", tone: "err" });
     } finally {
       setBusy("");
     }
@@ -173,6 +178,7 @@ export default function ChatAssistant(props: {
 
   function restart() {
     stopAssist();
+    saveKey.current = "";
     setMsgs([{ role: "assistant", text: props.intro }]);
     setDraft(null); draftRef.current = null; setRows([]); setMissing([]); setCanConfirm(false); setDone(false); doneRef.current = false; setText(""); setQuick([]);
   }

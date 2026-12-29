@@ -2,8 +2,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { UPLOAD_DIR, afterCommit, all, one, run, val } from "./db";
-import { now } from "./time";
-import { htmlToPdf } from "./pdf";
+import { daysAgo, now } from "./time";
+import type { LpoDoc } from "./lpo-pdf";
+import { filePdf } from "./pdf";
 import { EMAIL_CSS } from "./emailcss";
 import { queueWhatsApp, waPhones } from "./whatsapp";
 import { pushFromEmail, queuePush } from "./push";
@@ -12,9 +13,9 @@ import { pushFromEmail, queuePush } from "./push";
  * An attachment: a PDF made from HTML when the email is sent, or (with `upload`) a file already saved in the uploads
  * folder, such as a supplier's proforma invoice, sent as it is.
  */
-export type PdfFile = { filename: string; html: string; landscape?: boolean; footer?: string; upload?: string };
+export type PdfFile = { filename: string; html: string; landscape?: boolean; footer?: string; upload?: string; lpo?: LpoDoc };
 
-const UPLOAD_TYPES: Record<string, string> = { ".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
+export const UPLOAD_TYPES: Record<string, string> = { ".pdf": "application/pdf", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp" };
 
 export const APP_URL = (process.env.APP_URL || "http://localhost:3000").replace(/\/$/, "");
 const LINK_DAYS = 7;
@@ -64,6 +65,11 @@ async function getTransport() {
       port: Number(process.env.SMTP_PORT || 587),
       secure: Number(process.env.SMTP_PORT) === 465,
       auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
+      // A mail server that hangs is given up on quickly (the defaults wait up to 10 minutes): the email is tried again later.
+      connectionTimeout: 20_000,
+      greetingTimeout: 20_000,
+      // Two minutes: a server that is slow to say "accepted" has often taken the email already, and trying again would send it twice.
+      socketTimeout: 120_000,
       // Greet the mail server as the company domain, not this computer's name (a local name looks like spam).
       name: mailDomain(),
     });
@@ -110,7 +116,7 @@ export function undeliverable(email: string): boolean {
   return /@([^@]+\.)?(local|test|example|invalid|localhost)$/i.test(email.trim()) || /@example\.(com|org|net)$/i.test(email.trim());
 }
 
-export async function sendMail(cid: number | null, to: Recipient, subject: string, html: string, by?: Sender | null, files: PdfFile[] = []): Promise<"sent" | "off" | "skipped"> {
+export async function sendMail(cid: number | null, to: Recipient, subject: string, html: string, by?: Sender | null, files: PdfFile[] = [], poId?: number): Promise<"sent" | "off" | "skipped"> {
   const testTo = process.env.MR_MAIL_TEST_TO;
   let addr = to.email;
   let subj = subject;
@@ -124,33 +130,90 @@ export async function sendMail(cid: number | null, to: Recipient, subject: strin
   const enabled = await emailEnabled() && !skip;
   const f = await fromHeader(by);
   const logId = (await run(
-    "INSERT INTO mr_mail_log (company_id, to_addr, intended_to, subject, html, status, created_at, from_name, reply_to, attachments) VALUES (?,?,?,?,?,?,?,?,?,?)",
-    cid, addr, to.email, subj, body, skip ? "skipped" : enabled ? "queued" : "off", now(), f.name, f.replyTo ?? null, files.length ? JSON.stringify(files) : null,
+    "INSERT INTO mr_mail_log (company_id, to_addr, intended_to, subject, html, status, created_at, from_name, reply_to, attachments, po_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    cid, addr, to.email, subj, body, skip ? "skipped" : enabled ? "queued" : "off", now(), f.name, f.replyTo ?? null, files.length ? JSON.stringify(files) : null, poId ?? null,
   )).id;
   if (skip) return "skipped";
   if (!enabled) return "off";
   // Fire and forget: the outcome is written to the log.
-  afterCommit(() => deliver(logId));
+  afterCommit(() => inBackground(deliver(logId)));
   return "sent";
 }
 
-/** Network trouble worth another try (not a wrong password or an address the server refused). */
+/** Trouble worth another try: the network, or a server that says "not now". Not a wrong password or a refused address. */
 function transient(e: any): boolean {
-  const code = String(e?.code || "");
-  if (["EAUTH", "EENVELOPE", "EMESSAGE"].includes(code)) return false;
-  if (Number(e?.responseCode) >= 500) return false;
-  return true;
+  const reply = Number(e?.responseCode) || 0;
+  if (reply >= 500) return false;
+  if (reply >= 400) return true; // "try again later", also when it is about the address (busy or greylisting servers)
+  return !["EAUTH", "EENVELOPE", "EMESSAGE"].includes(String(e?.code || ""));
 }
-const RETRY_WAIT = [10_000, 30_000, 120_000];
 
-/** Sends a logged email (PDFs are made from the stored HTML), retrying when the connection drops. */
-async function deliver(logId: number): Promise<void> {
-  const m = await one<any>("SELECT * FROM mr_mail_log WHERE id=?", logId);
-  if (!m) return;
-  const files: PdfFile[] = m.attachments ? JSON.parse(m.attachments) : [];
+/** Every try is counted on the email (mr_mail_log.tries): the first ones here, the rest by the cron job (retryMail). */
+const MAX_TRIES = 5;
+/** The wait before the quick second try, for a connection that only dropped for a moment. */
+export const RETRY_WAIT = [20_000];
+/** An email nobody touched for this long is not being sent any more (the app was restarted meanwhile). */
+const STALE_MS = 10 * 60_000;
+/** After this an email is old news: it is not sent again by itself. */
+const GIVE_UP_DAYS = 2;
+
+// A waiting email's note starts with the time of its last try, so another try never starts while one is running.
+const TRIED = "Last try at ";
+const TOUCHED_SQL = `CASE WHEN error LIKE '${TRIED}%' THEN SUBSTRING(error, ${TRIED.length + 1}, 19) ELSE created_at END`;
+const staleBefore = () => now(new Date(Date.now() - STALE_MS));
+
+/** "Send again" is offered for an email that failed, and for one that is still waiting long after its last try. */
+export function canResend(m: { status: string; error?: string | null; created_at: string }): boolean {
+  const e = String(m.error || "");
+  const touched = e.startsWith(TRIED) ? e.slice(TRIED.length, TRIED.length + 19) : m.created_at;
+  return m.status === "failed" || (m.status === "queued" && touched < staleBefore());
+}
+
+/** Takes the email for one try. Only one can win (the count must still be what it was), so it never goes out twice at once. */
+async function claim(logId: number, tries: number): Promise<boolean> {
+  return (await run("UPDATE mr_mail_log SET tries=tries+1, error=? WHERE id=? AND status='queued' AND tries=?", `${TRIED}${now()}`, logId, tries)).changes === 1;
+}
+
+/** A later email took this LPO to the supplier (or is on its way): "Email LPO to supplier" was pressed again meanwhile. */
+async function newerLpoEmail(m: { id: number; po_id?: number | null }): Promise<boolean> {
+  return !!m.po_id && !!await val("SELECT 1 FROM mr_mail_log WHERE po_id=? AND id>? AND status IN ('sent','queued') LIMIT 1", m.po_id, m.id);
+}
+const poCancelled = async (m: { po_id?: number | null }) => !!m.po_id && await val("SELECT status FROM mr_pos WHERE id=?", m.po_id) === "cancelled";
+
+/** The email will not be tried again. An LPO that did not reach the supplier is written on the LPO, and whoever raised it is told. */
+async function giveUp(m: any, why: string): Promise<void> {
+  console.error(`[mail] failed to send "${m.subject}" to ${m.to_addr}: ${why}`);
+  if ((await run("UPDATE mr_mail_log SET status='failed', error=? WHERE id=? AND status='queued'", why, m.id)).changes !== 1 || !m.po_id) return;
+  const po = await one<any>("SELECT id, company_id, number, status, created_by FROM mr_pos WHERE id=?", m.po_id);
+  if (!po || po.status === "cancelled" || await newerLpoEmail(m)) return; // no false alarm when another email got there
+  await run("INSERT INTO mr_history (company_id, entity, entity_id, ref, action, note, created_at) VALUES (?,?,?,?,?,?,?)",
+    po.company_id, "po", po.id, po.number, "LPO email did not reach the supplier", `${m.to_addr}: ${why.slice(0, 300)}`, now());
+  queuePush([po.created_by], {
+    title: `LPO email not delivered: ${po.number}`,
+    body: `The email to ${m.to_addr} did not go out. Check the supplier's email address, then send the LPO again.`,
+    url: `/pos/${po.id}`, tag: `po-mail-${po.id}`,
+  });
+}
+
+// Emails being sent in the background. Tests wait with mailIdle().
+const pending = new Set<Promise<unknown>>();
+export async function mailIdle() { await Promise.all([...pending]); }
+function inBackground(work: Promise<unknown>): void {
+  const p = work.catch((e) => console.error("[mail]", e)).finally(() => pending.delete(p));
+  pending.add(p);
+}
+
+/**
+ * Sends a logged email (PDFs are made from the stored HTML). `tries`: how often it was tried before; `waits`: the pauses
+ * before quick further tries. "waiting": it did not go out now, and the cron job tries again. "taken": someone else has it.
+ */
+async function deliver(logId: number, tries = 0, waits: number[] = RETRY_WAIT): Promise<"sent" | "failed" | "waiting" | "taken"> {
+  if (!await claim(logId, tries)) return "taken";
+  const m = (await one<any>("SELECT * FROM mr_mail_log WHERE id=?", logId))!;
   const attachments: any[] = [];
   const missing: string[] = [];
   try {
+    const files: PdfFile[] = m.attachments ? JSON.parse(m.attachments) : [];
     for (const file of files) {
       if (file.upload) {
         // Only a plain file name in the uploads folder (never a path from elsewhere on the server).
@@ -159,7 +222,7 @@ async function deliver(logId: number): Promise<void> {
         else missing.push(file.filename);
         continue;
       }
-      const pdf = await htmlToPdf(file.html, file.filename, { landscape: file.landscape, footer: file.footer });
+      const pdf = await filePdf(file);
       if (pdf) attachments.push({ filename: file.filename, content: pdf, contentType: "application/pdf" });
       else missing.push(file.filename);
     }
@@ -170,37 +233,75 @@ async function deliver(logId: number): Promise<void> {
   const box = process.env.SMTP_FROM || process.env.SMTP_USER || "";
   const fromName = String(m.from_name || (await emailSettings()).from_name).replace(/["\\\r\n]/g, "");
   for (let attempt = 0; ; attempt++) {
+    const n = tries + attempt + 1;
     try {
       const t = await getTransport();
       await t.sendMail({ from: `"${fromName}" <${box}>`, replyTo: m.reply_to || undefined, to: m.to_addr, subject: m.subject, html: m.html, text: htmlToText(m.html), headers: AUTO_HEADERS, attachDataUrls: true, attachments });
-      const notes = [missing.length ? `Sent without ${missing.join(", ")} (no Chrome/Edge found to make the PDF)` : "", attempt ? `sent on try ${attempt + 1}` : ""].filter(Boolean);
-      await run("UPDATE mr_mail_log SET status='sent', error=? WHERE id=?", notes.join(" · ") || null, logId);
-      return;
     } catch (e: any) {
       const err = String(e?.message || e);
-      if (attempt < RETRY_WAIT.length && transient(e)) {
-        console.error(`[mail] try ${attempt + 1} failed for "${m.subject}" to ${m.to_addr}: ${err}; trying again`);
-        await run("UPDATE mr_mail_log SET status='queued', error=? WHERE id=?", `Try ${attempt + 1} failed (${err}); trying again`, logId);
-        transport = null; // a dropped connection can leave the pool broken
-        await new Promise((r) => setTimeout(r, RETRY_WAIT[attempt]));
-        continue;
+      transport = null; // a dropped connection can leave the pool broken
+      if (!transient(e) || n >= MAX_TRIES) {
+        await giveUp(m, n > 1 ? `${err} (after ${n} tries)` : err);
+        return "failed";
       }
-      console.error(`[mail] failed to send "${m.subject}" to ${m.to_addr}: ${err}`);
-      await run("UPDATE mr_mail_log SET status='failed', error=? WHERE id=?", attempt ? `${err} (after ${attempt + 1} tries)` : err, logId);
-      return;
+      console.error(`[mail] try ${n} failed for "${m.subject}" to ${m.to_addr}: ${err}; trying again`);
+      await run("UPDATE mr_mail_log SET error=? WHERE id=? AND status='queued' AND tries=?", `${TRIED}${now()} failed (${err}); it is tried again automatically`, logId, n);
+      if (attempt >= waits.length) return "waiting";
+      await new Promise((r) => setTimeout(r, waits[attempt]));
+      if (!await claim(logId, n)) return "taken";
+      continue;
     }
+    // Outside the try above: the email has gone, so trouble while saving this note must not send it again.
+    const notes = [missing.length ? `Sent without ${missing.join(", ")} (this server could not make the PDF)` : "", n > 1 ? `sent on try ${n}` : ""].filter(Boolean);
+    await run("UPDATE mr_mail_log SET status='sent', error=? WHERE id=?", notes.join(" · ") || null, logId);
+    if (m.po_id) await run("UPDATE mr_pos SET supplier_emailed_at=? WHERE id=?", now(), m.po_id);
+    return "sent";
   }
 }
 
-/** Outbox "Send again" for an email that failed. */
+/**
+ * From the cron job (every 15 minutes): emails still waiting (the mail server was not reachable, or the app was restarted
+ * while sending) are tried once more: a few per run, five tries in all, never after two days. A refused address is
+ * already "failed" and is never tried again.
+ */
+export async function retryMail(limit = 10, maxMs = 45_000): Promise<string[]> {
+  if (await emailOffReason()) return [];
+  const out: string[] = [];
+  const end = Date.now() + maxMs;
+  for (let i = 0; i < limit && Date.now() < end; i++) {
+    // One at a time: an email just tried here, or taken by another run, has a new time and is not picked again.
+    const m = await one<any>(`SELECT id, tries, created_at, subject, to_addr, error, po_id FROM mr_mail_log WHERE status='queued' AND ${TOUCHED_SQL} < ? ORDER BY tries, id LIMIT 1`, staleBefore());
+    if (!m) break;
+    let r: string;
+    if (await poCancelled(m)) { await giveUp(m, "Not sent: the LPO was cancelled."); r = "not sent, the LPO was cancelled"; }
+    else if (await newerLpoEmail(m)) { await giveUp(m, "Not sent: a newer email took this LPO to the supplier."); r = "not sent, a newer email took its place"; }
+    else if (m.tries >= MAX_TRIES || m.created_at < daysAgo(GIVE_UP_DAYS)) {
+      await giveUp(m, `Not sent after ${m.tries} ${m.tries === 1 ? "try" : "tries"}. ${m.error || "The app was restarted while sending."}`);
+      r = "failed";
+    } else r = await deliver(m.id, m.tries, []);
+    if (r !== "taken") out.push(`“${m.subject}” to ${m.to_addr}: ${r}`);
+  }
+  return out;
+}
+
+/** Once a day (cron job): the text and files of emails sent over 60 days ago are cleared, so the database stays small. The line in the Outbox stays. */
+export async function clearOldMail(days = 60): Promise<number> {
+  return (await run("UPDATE mr_mail_log SET html='', attachments=NULL WHERE status='sent' AND created_at < ? AND (html<>'' OR attachments IS NOT NULL)", daysAgo(days))).changes;
+}
+
+/** Outbox "Send again" for an email that failed (or is stuck). */
 export async function resendMail(logId: number, cid: number): Promise<{ ok: boolean; message: string }> {
   const m = await one<any>("SELECT * FROM mr_mail_log WHERE id=? AND (company_id=? OR company_id IS NULL)", logId, cid);
   if (!m) return { ok: false, message: "Email not found." };
-  if (m.status !== "failed") return { ok: false, message: "Only a failed email can be sent again." };
+  if (!canResend(m)) return { ok: false, message: m.status === "queued" ? "This email is being sent. Check again in a few minutes." : "Only a failed email can be sent again." };
+  // The saved email does not say "cancelled", so the supplier could still deliver it.
+  if (await poCancelled(m)) return { ok: false, message: "This LPO was cancelled, so it is not sent to the supplier." };
   const off = await emailOffReason();
   if (off) return { ok: false, message: `Email is off: ${off}.` };
-  await run("UPDATE mr_mail_log SET status='queued', error=NULL WHERE id=?", logId);
-  afterCommit(() => deliver(logId));
+  // A failed email starts counting its tries again. Only one tap wins, so a double tap does not send it twice.
+  const tries = m.status === "failed" || m.tries >= MAX_TRIES ? 0 : m.tries;
+  const mine = (await run("UPDATE mr_mail_log SET status='queued', error=?, tries=? WHERE id=? AND status=? AND tries=? AND error <=> ?", `${TRIED}${now()}`, tries, logId, m.status, m.tries, m.error)).changes === 1;
+  if (mine) afterCommit(() => inBackground(deliver(logId, tries)));
   return { ok: true, message: `Sending “${m.subject}” to ${m.to_addr} again. Check the status in a minute.` };
 }
 
@@ -215,6 +316,8 @@ export type SendOpts = {
   what?: string;
   /** PDF attachments (the same for everyone). */
   files?: PdfFile[];
+  /** The LPO this email takes to the supplier: if it never gets out, that is written on the LPO. */
+  poId?: number;
 };
 
 function names(list: Recipient[]): string {
@@ -234,7 +337,7 @@ export async function sendToMany(cid: number, people: Recipient[], subject: stri
     if (!p?.email || seen.has(p.email.toLowerCase()) || (p.id && opts.skip?.includes(p.id))) continue;
     seen.add(p.email.toLowerCase());
     const html = await htmlFor(p);
-    (await sendMail(cid, p, subject, html, opts.by, opts.files) === "skipped" ? demo : sentTo).push(p);
+    (await sendMail(cid, p, subject, html, opts.by, opts.files, opts.poId) === "skipped" ? demo : sentTo).push(p);
     const phone = p.id ? phones.get(p.id) : undefined;
     if (phone && await queueWhatsApp(cid, { id: p.id!, phone }, subject, html, APP_URL, htmlToText(html)) === "queued") waTo.push(p);
     // And a notification on every phone where this person turned notifications on (free; see lib/push.ts).
@@ -304,8 +407,9 @@ export async function markLinkUsed(id: number, action: string) {
   await run("UPDATE mr_email_actions SET used_at=?, used_action=? WHERE id=?", now(), action, id);
 }
 
+/** The Outbox list: only what the list shows, not the emails themselves (each can be several MB). */
 export async function outbox(limit = 200) {
-  return await all<any>("SELECT * FROM mr_mail_log ORDER BY id DESC LIMIT ?", limit);
+  return await all<any>("SELECT id, subject, to_addr, intended_to, status, error, created_at FROM mr_mail_log ORDER BY id DESC LIMIT ?", limit);
 }
 
 // ---------- shared email layout ----------

@@ -5,12 +5,14 @@ import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { redirect as nextRedirect, RedirectType } from "next/navigation";
 import { login, loginLocked, logout, requireCtx, setCompany, type AppCtx } from "@/lib/auth";
-import { UPLOAD_DIR, one } from "@/lib/db";
+import { BusyError, CLEAR_OUTBOX, UPLOAD_DIR, one, run } from "@/lib/db";
+import { UnsureError, once } from "@/lib/once";
 import { APP_URL, checkLink, markLinkUsed, resendMail, saveEmailSettings, sendTestMail } from "@/lib/mail";
 import { saveWaSettings, sendTestWhatsApp } from "@/lib/whatsapp";
 import * as mr from "@/lib/mr";
+import { receivingSites } from "@/lib/receiving";
 import { AGENT_SETTINGS } from "@/lib/agents";
-import { MrError, accountsOnly, canRaise, canReports, canSettings, getLines, loadWho, type Ctx } from "@/lib/queries";
+import { MrError, accountsOnly, canPage, canRaise, canReports, canSettings, getLines, loadWho, type Ctx } from "@/lib/queries";
 import { runAutomation } from "@/lib/automation";
 import { emailReport } from "@/lib/report";
 import { saveChatDraft, type SaveOut } from "@/lib/assistant-save";
@@ -33,18 +35,36 @@ function withMsg(target: string, kind: "ok" | "err", msg: string) {
   u.searchParams.delete("ok");
   u.searchParams.delete("err");
   u.searchParams.set(kind, msg);
+  u.searchParams.set("n", Date.now().toString(36)); // the same message twice is still a new answer (forms and the busy button wait for it)
   return u.pathname + u.search + u.hash;
 }
 
-/** Run a rule; on success go to `ok` (or back) with its notice, on a rule refusal go back with the message. */
-async function act(back: string, fn: (ctx: AppCtx) => Promise<mr.Result | void> | mr.Result | void, ok?: (r: mr.Result) => string): Promise<never> {
+/** `refused`: something was saved (a draft), but the rest was refused; the person goes on from `at`. */
+type Done = mr.Result & { refused?: string; at?: string };
+const isRefusal = (e: unknown): e is Error => e instanceof MrError || e instanceof BusyError;
+
+/** What was typed, to tell a repeat of the same save from a changed one. */
+function contentOf(fd: FormData): string {
+  const h = crypto.createHash("sha256");
+  for (const [k, v] of fd.entries()) if (k !== "once" && !k.startsWith("$")) h.update(JSON.stringify([k, typeof v === "string" ? v : [v.name, v.size]]));
+  return h.digest("base64url").slice(0, 16);
+}
+const CHANGED = "Your first try was already saved, without your last changes. Check it here.";
+
+/**
+ * Run a rule; on success go to `ok` (or back) with its notice, on a rule refusal go back with the message.
+ * With the form (`fd`), the same save arriving twice is done once (lib/once.ts; the key comes from BusyFeedback).
+ */
+async function act(back: string, fn: (ctx: AppCtx) => Promise<Done | void> | Done | void, ok?: (r: mr.Result) => string, fd?: FormData): Promise<never> {
   const ctx = await requireCtx();
   let to: string;
   try {
-    const r = (await fn(ctx)) || {};
-    to = withMsg(ok ? ok(r) : back, "ok", r.notice || "Saved.");
+    const content = fd ? contentOf(fd) : "";
+    const { r, c } = await once(fd?.get("once"), ctx.who.id, async () => ({ r: ((await fn(ctx)) || {}) as Done, c: content }));
+    const target = r.at || (ok ? ok(r) : back);
+    to = r.refused ? withMsg(target, "err", r.refused) : c === content ? withMsg(target, "ok", r.notice || "Saved.") : withMsg(target, "err", CHANGED);
   } catch (e) {
-    if (e instanceof MrError) to = withMsg(back, "err", e.message);
+    if (isRefusal(e)) to = withMsg(back, "err", e.message);
     else throw e;
   }
   redirect(to);
@@ -67,6 +87,10 @@ async function saveUpload(file: FormDataEntryValue | null, prefix: string, docs 
   return name;
 }
 
+const dropUpload = (name: string) => fs.rmSync(path.join(/*turbopackIgnore: true*/ UPLOAD_DIR, name), { force: true });
+/** The name the file had on the phone or computer, safe to show and to attach. */
+const fileName = (file: FormDataEntryValue | null) => (file && typeof file !== "string" ? file.name.replace(/[^\w.() -]+/g, "_").slice(0, 120) : "");
+
 // ---------- session ----------
 export async function loginAction(fd: FormData) {
   const ok = await login(str(fd, "email"), str(fd, "password"));
@@ -81,7 +105,7 @@ export async function logoutAction() {
 export async function switchCompanyAction(fd: FormData) {
   await requireCtx();
   await setCompany(num(fd, "company_id"));
-  redirect("/home");
+  redirect(`/home?n=${Date.now().toString(36)}`);
 }
 
 // ---------- requests ----------
@@ -105,15 +129,16 @@ export async function saveRequestAction(fd: FormData) {
     try {
       return await mr.submitRequest(ctx, r.id!);
     } catch (e) {
-      if (e instanceof MrError) throw new MrError(`Draft saved, but not submitted: ${e.message}`);
+      // The draft exists now: go on from it, so sending again does not make a second one.
+      if (isRefusal(e)) return { id: r.id, refused: `Draft saved, but not submitted: ${e.message}`, at: `/requests/${r.id}/edit` };
       throw e;
     }
-  }, (r) => `/requests/${r.id}`);
+  }, (r) => `/requests/${r.id}`, id ? undefined : fd);
 }
 
 export async function submitRequestAction(fd: FormData) {
   const id = num(fd, "id");
-  await act(`/requests/${id}`, async (ctx) => await mr.submitRequest(ctx, id));
+  await act(`/requests/${id}`, async (ctx) => await mr.submitRequest(ctx, id), undefined, fd);
 }
 
 function decisionsFrom(fd: FormData, lineIds: number[]): mr.Decision[] {
@@ -131,14 +156,14 @@ export async function approveAction(fd: FormData) {
   await act(back, async (ctx) => {
     const ids = (await getLines(id)).filter((l) => l.status === "pending_approval").map((l) => l.id);
     return await mr.approve(ctx, id, decisionsFrom(fd, ids));
-  }, (r) => (back.startsWith("/approvals") ? back : `/requests/${id}`));
+  }, () => (back.startsWith("/approvals") ? back : `/requests/${id}`), fd);
 }
 
 export async function amendAction(fd: FormData) {
   const id = num(fd, "request_id");
   await act(`/requests/${id}`, async (ctx) =>
     await mr.amendLine(ctx, num(fd, "line_id"), {
-      description: fd.get("description"), unit: fd.get("unit"), qty: fd.get("qty"), est_price: fd.get("est_price"),
+      description: fd.get("description"), unit: fd.get("unit"), qty: fd.get("qty"), // the price is not on the form: it stays as it is
       location_of_use: fd.get("location_of_use"), purpose: fd.get("purpose"),
     }, fd.get("reason")),
   );
@@ -168,18 +193,20 @@ export async function issueGinAction(fd: FormData) {
   const ids = fd.getAll("line_ids").map(String);
   // The form is on the Issue to Site page: a refusal goes back there, a GIN opens the request (print / sign it).
   await act(`/issue/${id}`, async (ctx) => await mr.issueGin(ctx, {
-    request_id: id, location: fd.get("location"), cost_code: fd.get("cost_code"), department: fd.get("department"), received_by: fd.get("received_by"),
+    request_id: id, location: fd.get("location"), floor: fd.get("floor") ?? (str(fd, "has_floors") ? "" : undefined), cost_code: fd.get("cost_code"), department: fd.get("department"), received_by: fd.get("received_by"),
     signature: /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(sig) && sig.length < 400_000 ? sig : null,
     source_site_id: fd.get("source_site_id"), transfer_note: fd.get("transfer_note"), notes: fd.get("notes"),
-    lines: ids.map((lid) => ({ line_id: lid, expected_return: fd.get(`ret_${lid}`), spec: fd.get(`spec_${lid}`), remarks: fd.get(`rem_${lid}`) })),
-  }), () => `/requests/${id}`);
+    lines: ids.map((lid) => ({ line_id: lid, shown_qty: fd.get(`qty_${lid}`), expected_return: fd.get(`ret_${lid}`), spec: fd.get(`spec_${lid}`), remarks: fd.get(`rem_${lid}`) })),
+  }), () => `/requests/${id}`, fd);
 }
 /**
- * Issue to Site → Direct issue (no request). An outside person's Emirates ID photo is saved first; if a rule then
+ * Tools → Issue a tool (no request). An outside person's Emirates ID photo is saved first; if a rule then
  * refuses, and no one on the list uses it, it is removed again.
  */
 export async function directIssueAction(fd: FormData) {
-  const back = "/issue/direct/new";
+  // From the Goods out button (Stock, Issue to Site), or from Issue a tool.
+  const from = str(fd, "from");
+  const back = from ? `/stock/do/out?store=${num(fd, "site_id") || ""}${from === "issue" ? "&from=issue" : ""}` : "/tools/new";
   const ctx0 = await requireCtx();
   const outside = str(fd, "to_kind") === "outside";
   let eid: string | null = null;
@@ -189,41 +216,84 @@ export async function directIssueAction(fd: FormData) {
     if (e instanceof MrError) redirect(withMsg(back, "err", e.message));
     throw e;
   }
-  const items = fd.getAll("item_id").map(String), qtys = fd.getAll("qty").map(String);
+  const items = fd.getAll("item_id").map(String), qtys = fd.getAll("qty").map(String), unitsIn = fd.getAll("unit").map(String);
   try {
     await act(back, async (ctx) => await mr.directIssue(ctx, {
-      site_id: fd.get("site_id"), to_kind: fd.get("to_kind"), location: fd.get("location"), purpose: fd.get("purpose"),
+      site_id: fd.get("site_id"), to_kind: fd.get("to_kind"), floor: fd.get("floor") ?? (str(fd, "has_floors") ? "" : undefined), location: fd.get("location"), purpose: fd.get("purpose"),
       expected_return: fd.get("expected_return"), notes: fd.get("notes"), borrower_id: fd.get("borrower_id"), name: fd.get("name"),
       emp_no: fd.get("emp_no"), eid_no: fd.get("eid_no"), phone: fd.get("phone"), company_name: fd.get("company_name"), eid_file: eid,
-      lines: items.map((item_id, i) => ({ item_id, qty: qtys[i] })),
-    }), (r) => `/issue/direct/${r.id}`);
+      lines: items.map((item_id, i) => ({ item_id, qty: qtys[i], unit: unitsIn[i] })),
+    }), () => (from === "stock" ? "/stock" : from === "issue" ? "/issue" : "/tools"), fd);
   } finally {
     if (eid && !await one("SELECT 1 FROM mr_borrowers WHERE eid_file=?", eid)) fs.rmSync(path.join(/*turbopackIgnore: true*/ UPLOAD_DIR, eid), { force: true });
   }
 }
-export async function returnDirectAction(fd: FormData) {
-  const id = num(fd, "issue_id");
-  const back = `/issue/direct/${id}`;
+const photoInUse = async (photo: string) => !!await one("SELECT 1 FROM mr_issue_returns WHERE photo=? UNION ALL SELECT 1 FROM mr_line_returns WHERE photo=? UNION ALL SELECT 1 FROM mr_tool_complaints WHERE photo=?", photo, photo, photo);
+/** Saves the photo first; if a rule then refuses, it is removed again. */
+async function withPhoto(fd: FormData, prefix: string, back: string, fn: (photo: string | null) => Promise<void>) {
   const ctx0 = await requireCtx();
   let photo: string | null = null;
   try {
-    photo = await saveUpload(fd.get("photo"), `ret-c${ctx0.cid}`);
+    photo = await saveUpload(fd.get("photo"), `${prefix}-c${ctx0.cid}`);
   } catch (e) {
     if (e instanceof MrError) redirect(withMsg(back, "err", e.message));
     throw e;
   }
   try {
-    await act(back, async (ctx) => await mr.returnDirect(ctx, num(fd, "line_id"), { qty: fd.get("qty"), condition: fd.get("condition"), restock: fd.get("restock"), note: fd.get("note"), photo }));
+    await fn(photo);
   } finally {
-    // Not saved (an error): the photo goes too.
-    if (photo && !await one("SELECT 1 FROM mr_issue_returns WHERE photo=?", photo)) fs.rmSync(path.join(/*turbopackIgnore: true*/ UPLOAD_DIR, photo), { force: true });
+    if (photo && !await photoInUse(photo)) {
+      fs.rmSync(path.join(/*turbopackIgnore: true*/ UPLOAD_DIR, photo), { force: true });
+    }
   }
+}
+/** Tools → History / Complaints: Owner/Admin deletes one finished record, or all finished ones of the stores shown. */
+export async function deleteToolHistoryAction(fd: FormData) {
+  const what = str(fd, "what") === "complaint" ? "complaint" as const : "issue" as const, store = num(fd, "store");
+  await act(`/tools?view=${what === "complaint" ? "complaints" : "all"}${store ? `&store=${store}` : ""}`, async (ctx) => {
+    // The company is chosen per browser: switched in another tab, this page still shows the old one's records.
+    if (num(fd, "company") !== ctx.cid) throw new MrError("The company was changed. Nothing was deleted: look at the list again.");
+    const { photos, ...r } = await mr.deleteToolHistory(ctx, what, str(fd, "all") === "1"
+      ? { siteIds: (await receivingSites(ctx.cid, ctx.who)).map((x) => x.id).filter((id) => !store || id === store) }
+      : { id: num(fd, "id") });
+    // A damaged tool's photo is on the return and on its complaint: the file goes with the last of them.
+    for (const f of new Set(photos)) if (!await photoInUse(f)) dropUpload(f);
+    return r;
+  });
+}
+/** A tool comes back: given out directly (source "issue") or on a request (source "request"). */
+export async function toolReturnAction(fd: FormData) {
+  const req = str(fd, "source") === "request";
+  const lineId = num(fd, "line_id");
+  const back = `/tools/${req ? `r${lineId}` : num(fd, "issue_id")}`;
+  // Someone who keeps the store without the Tools page (Receiving only) stays on this tool, which then says Finished.
+  const list = canPage((await requireCtx()).who, "issue") ? "/tools" : back;
+  await withPhoto(fd, "ret", back, (photo) => act(back, async (ctx) => {
+    const input = { qty: fd.get("qty"), condition: fd.get("condition"), note: fd.get("note"), photo };
+    return req ? await mr.returnTool(ctx, lineId, input) : await mr.returnDirect(ctx, lineId, input);
+  }, (r) => (r.done ? list : back), fd));
+}
+export async function extendToolAction(fd: FormData) {
+  const req = str(fd, "source") === "request";
+  const id = num(fd, "id");
+  await act(`/tools/${req ? "r" : ""}${id}`, async (ctx) => await mr.extendTool(ctx, req ? "request" : "issue", id, fd.get("date")), undefined, fd);
+}
+export async function reportComplaintAction(fd: FormData) {
+  await withPhoto(fd, "tc", "/tools/complaint", (photo) => act("/tools/complaint", async (ctx) => await mr.reportComplaint(ctx, {
+    site_id: fd.get("site_id"), item_id: fd.get("item_id"), qty: fd.get("qty"), problem: fd.get("problem"), photo,
+  }), () => "/tools?view=complaints", fd));
+}
+export async function sendToRepairAction(fd: FormData) {
+  await act("/tools?view=complaints", async (ctx) => await mr.sendToRepair(ctx, num(fd, "id"), fd.get("place")), undefined, fd);
+}
+export async function finishComplaintAction(fd: FormData) {
+  await act("/tools?view=complaints", async (ctx) => await mr.finishComplaint(ctx, num(fd, "id"), { result: fd.get("result"), qty: fd.get("qty"), note: fd.get("note") }), undefined, fd);
 }
 
 /** Issue to Site → Not issue: the ticked lines stay in the store, with the reason. */
 export async function notIssueAction(fd: FormData) {
   const id = num(fd, "request_id");
-  await act(`/issue`, async (ctx) => await mr.notIssue(ctx, id, fd.getAll("line_ids").map(String), fd.get("reason")));
+  await act(`/issue`, async (ctx) => await mr.notIssue(ctx, id, fd.getAll("line_ids").map(String), fd.get("reason")), undefined, fd);
 }
 export async function signGinAction(fd: FormData) {
   const id = num(fd, "request_id");
@@ -233,11 +303,6 @@ export async function signGinAction(fd: FormData) {
 export async function issueAction(fd: FormData) {
   const id = num(fd, "request_id");
   await act(`/requests/${id}`, async (ctx) => await mr.issueLine(ctx, num(fd, "line_id"), { location: fd.get("location"), expected_return: fd.get("expected_return") }));
-}
-
-export async function returnToolAction(fd: FormData) {
-  const id = num(fd, "request_id");
-  await act(`/requests/${id}`, async (ctx) => await mr.returnTool(ctx, num(fd, "line_id"), { condition: fd.get("condition"), restock: fd.get("restock") ?? "0" }));
 }
 
 export async function closeRequestAction(fd: FormData) {
@@ -271,11 +336,11 @@ export async function savePoAction(fd: FormData) {
     };
     const asDraft = fd.get("draft") === "1";
     return id ? await mr.updatePo(ctx, id, header, lines, asDraft) : await mr.createPo(ctx, header, lines, asDraft);
-  }, (r) => `/pos/${r.id}`);
+  }, (r) => `/pos/${r.id}`, id ? undefined : fd);
 }
 export async function submitPoDraftAction(fd: FormData) {
   const id = num(fd, "id");
-  await act(`/pos/${id}`, async (ctx) => await mr.submitPoDraft(ctx, id));
+  await act(`/pos/${id}`, async (ctx) => await mr.submitPoDraft(ctx, id), undefined, fd);
 }
 
 const supplierFields = (fd: FormData) => ({
@@ -284,7 +349,7 @@ const supplierFields = (fd: FormData) => ({
 });
 export async function saveSupplierAction(fd: FormData) {
   const id = num(fd, "id") || null;
-  await act(id ? `/suppliers/${id}` : "/suppliers", async (ctx) => await mr.saveSupplier(ctx, id, supplierFields(fd)), (r) => `/suppliers/${r.id}`);
+  await act(id ? `/suppliers/${id}` : "/suppliers", async (ctx) => await mr.saveSupplier(ctx, id, supplierFields(fd)), (r) => `/suppliers/${r.id}`, id ? undefined : fd);
 }
 export async function setSupplierActiveAction(fd: FormData) {
   const id = num(fd, "id");
@@ -293,12 +358,12 @@ export async function setSupplierActiveAction(fd: FormData) {
 
 export async function decidePoAction(fd: FormData) {
   const id = num(fd, "id");
-  await act(str(fd, "back") || `/pos/${id}`, async (ctx) => await mr.decidePo(ctx, id, str(fd, "decision") === "approve", fd.get("reason")));
+  await act(str(fd, "back") || `/pos/${id}`, async (ctx) => await mr.decidePo(ctx, id, str(fd, "decision") === "approve", fd.get("reason")), undefined, fd);
 }
 
 export async function resendPoEmailAction(fd: FormData) {
   const id = num(fd, "id");
-  await act(`/pos/${id}`, async (ctx) => await mr.resendPoEmail(ctx, id));
+  await act(`/pos/${id}`, async (ctx) => await mr.resendPoEmail(ctx, id), undefined, fd);
 }
 
 export async function poTransitionAction(fd: FormData) {
@@ -308,20 +373,20 @@ export async function poTransitionAction(fd: FormData) {
 
 export async function emailPoToSupplierAction(fd: FormData) {
   const id = num(fd, "id");
-  await act(`/pos/${id}`, async (ctx) => await mr.emailPoToSupplier(ctx, id));
+  await act(`/pos/${id}`, async (ctx) => await mr.emailPoToSupplier(ctx, id), undefined, fd);
 }
 
 /** Payment from the PO page or the Accounts page: back to where it was logged. */
 export async function paymentAction(fd: FormData) {
   const id = num(fd, "id");
   const back = str(fd, "back") === "accounts" ? "/accounts" : `/pos/${id}`;
-  await act(back, async (ctx) => await mr.logPayment(ctx, id, fd.get("payment_ref")));
+  await act(back, async (ctx) => await mr.logPayment(ctx, id, fd.get("payment_ref")), undefined, fd);
 }
 
 /** Proforma invoice upload on the PO. The file is saved first; if a rule then refuses, it is removed again. */
 export async function uploadProformaAction(fd: FormData) {
   const id = num(fd, "id");
-  const back = `/pos/${id}#proforma`;
+  const back = `/pos/${id}`; // to the top, where the answer is shown
   const ctx0 = await requireCtx();
   const file = fd.get("file");
   let saved: string | null = null;
@@ -333,7 +398,7 @@ export async function uploadProformaAction(fd: FormData) {
   }
   const original = file && typeof file !== "string" ? file.name.replace(/[^\w.() -]+/g, "_").slice(0, 120) : "";
   try {
-    await act(back, async (ctx) => await mr.uploadProforma(ctx, id, { file: saved || "", original_name: original, doc_ref: fd.get("doc_ref"), amount: fd.get("amount"), notes: fd.get("notes"), kind: fd.get("kind") }), () => `/pos/${id}#proforma`);
+    await act(back, async (ctx) => await mr.uploadProforma(ctx, id, { file: saved || "", original_name: original, doc_ref: fd.get("doc_ref"), amount: fd.get("amount"), notes: fd.get("notes"), kind: fd.get("kind"), grn_id: fd.get("grn_id") }), undefined, fd);
   } finally {
     // act() always ends in a redirect (thrown); a refused upload leaves no record, so its file goes too.
     if (saved && !await one("SELECT 1 FROM mr_po_docs WHERE file=?", saved)) fs.rmSync(path.join(/*turbopackIgnore: true*/ UPLOAD_DIR, saved), { force: true });
@@ -361,10 +426,13 @@ export async function supplierUploadAction(fd: FormData) {
   const original = file && typeof file !== "string" ? file.name.replace(/[^\w.() -]+/g, "_").slice(0, 120) : "";
   let to: string;
   try {
-    const r = await mr.supplierUpload(token, kind, { file: saved || "", original_name: original, doc_ref: fd.get("doc_ref"), amount: fd.get("amount"), doc_date: fd.get("doc_date"), notes: fd.get("notes") });
-    to = withMsg(back, "ok", r.notice || "Received.");
+    const content = contentOf(fd);
+    const { r, c } = await once(fd.get("once"), `po${po.id}`, async () => ({
+      r: await mr.supplierUpload(token, kind, { file: saved || "", original_name: original, doc_ref: fd.get("doc_ref"), amount: fd.get("amount"), doc_date: fd.get("doc_date"), notes: fd.get("notes") }), c: content,
+    }));
+    to = c === content ? withMsg(back, "ok", r.notice || "Received.") : withMsg(back, "err", CHANGED);
   } catch (e) {
-    if (!(e instanceof MrError)) throw e;
+    if (!isRefusal(e)) throw e;
     to = withMsg(back, "err", e.message);
   } finally {
     if (saved && !await one("SELECT 1 FROM mr_po_docs WHERE file=?", saved)) fs.rmSync(path.join(/*turbopackIgnore: true*/ UPLOAD_DIR, saved), { force: true });
@@ -372,38 +440,63 @@ export async function supplierUploadAction(fd: FormData) {
   redirect(to);
 }
 
+const has = (f: FormDataEntryValue | null) => !!f && typeof f !== "string" && f.size > 0;
+const again = (photo: boolean, tax: boolean) => ` Then add the ${[photo && "delivery note photo", tax && "tax invoice"].filter(Boolean).join(" and the ")} again.`;
 export async function receiveAction(fd: FormData) {
   const id = num(fd, "po_id");
   const ctx0 = await requireCtx();
-  let photo: string | null = null;
+  let photo: string | null = null, taxFile: string | null = null;
+  const bill = fd.get("tax_file");
   try {
     photo = await saveUpload(fd.get("photo"), `grn-c${ctx0.cid}`);
+    taxFile = await saveUpload(bill, `ti-c${ctx0.cid}`, true);
   } catch (e) {
-    if (e instanceof MrError) redirect(withMsg(`/pos/${id}/receive`, "err", e.message));
+    if (photo) dropUpload(photo);
+    // One of the two files was refused: neither is kept, so say which one, and to add both again.
+    if (e instanceof MrError) redirect(withMsg(`/pos/${id}/receive`, "err", `${photo || !has(fd.get("photo")) ? "Tax invoice" : "Delivery note photo"}: ${e.message}${again(has(fd.get("photo")), has(bill))}`));
     throw e;
   }
   const ids = String(fd.get("po_line_ids") || "").split(",").filter(Boolean).map(Number);
-  await act(`/pos/${id}/receive`, async (ctx) =>
-    await mr.receive(ctx, id, { location: fd.get("location"), dn_ref: fd.get("dn_ref"), photo }, ids.map((lid) => ({
+  try {
+    await act(`/pos/${id}/receive`, async (ctx) => {
+    try { return await mr.receive(ctx, id, { location: fd.get("location"), dn_ref: fd.get("dn_ref"), photo, tax: { file: taxFile || "", original_name: fileName(bill), doc_ref: fd.get("tax_ref"), amount: fd.get("tax_amount") } }, ids.map((lid) => ({
       po_line_id: lid, qty: fd.get(`qty_${lid}`), rejected: fd.get(`rej_${lid}`), reject_reason: fd.get(`rr_${lid}`),
       batch_date: fd.get(`batch_${lid}`), expiry_date: fd.get(`exp_${lid}`),
-    }))), () => `/pos/${id}`);
+    }))); } catch (e) {
+      // The typed boxes come back, files do not: say so, or the next Save goes without them.
+      if (isRefusal(e) && (photo || taxFile)) throw new MrError(`${e.message}${again(!!photo, !!taxFile)}`);
+      throw e;
+    } }, () => `/pos/${id}`, fd);
+  } finally {
+    // Refused, or the same delivery sent twice: this copy of the photo belongs to no GRN.
+    if (photo && !await one("SELECT 1 FROM mr_grns WHERE photo=?", photo)) dropUpload(photo);
+    if (taxFile && !await one("SELECT 1 FROM mr_po_docs WHERE file=?", taxFile)) dropUpload(taxFile);
+  }
 }
 
 // ---------- chat / voice helper ----------
 /** Confirm on the chat: saves the request, GRN or stock change. Answers instead of redirecting, so the chat can say what happened. */
-export async function chatConfirmAction(mode: Mode, draft: unknown): Promise<SaveOut> {
+export async function chatConfirmAction(mode: Mode, draft: unknown, key?: string): Promise<SaveOut> {
   const ctx = await requireCtx();
-  const out = await saveChatDraft(ctx, mode, draft);
-  if (out.ok) revalidatePath("/", "layout");
-  return out;
+  const content = crypto.createHash("sha256").update(JSON.stringify([mode, draft ?? null])).digest("base64url").slice(0, 16);
+  try {
+    // The same Confirm twice (the answer was lost, so it was pressed again) saves once.
+    const { out, c } = await once(key, ctx.who.id, async () => ({ out: await saveChatDraft(ctx, mode, draft), c: content }), (x) => x.out.ok || !!x.out.saved);
+    if (!out.ok) return out;
+    revalidatePath("/", "layout");
+    return c === content ? out : { ...out, message: `${out.message} ${CHANGED}` };
+  } catch (e) {
+    if (e instanceof UnsureError) return { ok: false, message: e.message, unsure: true };
+    if (isRefusal(e)) return { ok: false, message: e.message };
+    throw e;
+  }
 }
 
 // ---------- stock ----------
 /** Back to the Stock tab the form was on. */
 const stockBack = (fd: FormData) => (str(fd, "tab") === "tools" ? "/stock?tab=tools" : "/stock");
 export async function createItemAction(fd: FormData) {
-  await act(str(fd, "is_tool") === "1" ? "/stock?tab=tools" : "/stock", async (ctx) => await mr.createItem(ctx, { name: fd.get("name"), unit: fd.get("unit"), category: fd.get("category"), reorder_level: fd.get("reorder_level"), is_tool: fd.get("is_tool") }));
+  await act(str(fd, "is_tool") === "1" ? "/stock?tab=tools" : "/stock", async (ctx) => await mr.createItem(ctx, { name: fd.get("name"), unit: fd.get("unit"), category: fd.get("category"), reorder_level: fd.get("reorder_level"), is_tool: fd.get("is_tool"), qty: fd.get("qty"), site_id: fd.get("site_id") }), undefined, fd);
 }
 export async function updateItemAction(fd: FormData) {
   await act(stockBack(fd), async (ctx) => await mr.updateItem(ctx, num(fd, "id"), { name: fd.get("name"), category: fd.get("category"), reorder_level: fd.get("reorder_level") }));
@@ -411,8 +504,28 @@ export async function updateItemAction(fd: FormData) {
 export async function setItemToolAction(fd: FormData) {
   await act(stockBack(fd), async (ctx) => await mr.setItemTool(ctx, num(fd, "id"), str(fd, "is_tool") === "1"));
 }
+/** Goods in, move to another store, correct a count (components/StockDo.tsx). */
+export async function stockJobAction(fd: FormData) {
+  const job = str(fd, "job") as mr.StockJob;
+  if (!["in", "move", "count"].includes(job)) redirect("/stock");
+  const col = (k: string) => fd.getAll(k).map(String);
+  const ids = col("item_id"), qtys = col("qty"), names = col("new_name"), unitsIn = col("unit"), units = col("new_unit"), tools = col("new_tool");
+  await act(`/stock/do/${job}?store=${num(fd, "site_id") || ""}`, async (ctx) => await mr.stockJob(ctx, job, {
+    site_id: fd.get("site_id"), to_site_id: fd.get("to_site_id"), note: fd.get("note"),
+    lines: ids.map((item_id, i) => ({ item_id, qty: qtys[i], unit: unitsIn[i], new_name: names[i], new_unit: units[i], new_tool: tools[i] })),
+  }), () => "/stock", fd);
+}
+/** Stock → m³ and wheelbarrows. */
+export async function siteUnitAction(fd: FormData) {
+  await act("/stock/units", async (ctx) => await mr.setSiteUnit(ctx, num(fd, "id"), { big: fd.get("big"), small: fd.get("small"), per: fd.get("per") }), undefined, fd);
+}
+/** Stock → Floors: something was put on the wrong floor. */
+export async function setFloorAction(fd: FormData) {
+  const back = /^\/stock\/floors\/\d+(\?[\w=&-]*)?$/.test(str(fd, "back")) ? str(fd, "back") : "/stock/floors";
+  await act(back, async (ctx) => await mr.setFloor(ctx, str(fd, "source") === "gin" ? "gin" : "issue", num(fd, "id"), fd.get("floor")), undefined, fd);
+}
 export async function stockMoveAction(fd: FormData) {
-  await act(stockBack(fd), async (ctx) => await mr.stockMove(ctx, { item_id: fd.get("item_id"), site_id: fd.get("site_id"), kind: fd.get("kind"), qty: fd.get("qty"), reason: fd.get("reason") }));
+  await act(stockBack(fd), async (ctx) => await mr.stockMove(ctx, { item_id: fd.get("item_id"), site_id: fd.get("site_id"), kind: fd.get("kind"), qty: fd.get("qty"), reason: fd.get("reason"), unit: fd.get("unit") }), undefined, fd);
 }
 export async function deleteItemAction(fd: FormData) {
   await act(stockBack(fd), async (ctx) => await mr.deleteItem(ctx, num(fd, "id")));
@@ -453,6 +566,15 @@ export async function addZoneAction(fd: FormData) {
 }
 export async function removeZoneAction(fd: FormData) {
   await act("/settings", async (ctx) => await mr.removeZone(ctx, num(fd, "id")));
+}
+export async function addFloorAction(fd: FormData) {
+  await act("/settings", async (ctx) => await mr.addFloor(ctx, fd.get("site_id"), fd.get("name")));
+}
+export async function moveFloorAction(fd: FormData) {
+  await act("/settings", async (ctx) => await mr.moveFloor(ctx, num(fd, "id"), str(fd, "dir") === "up"));
+}
+export async function removeFloorAction(fd: FormData) {
+  await act("/settings", async (ctx) => await mr.removeFloor(ctx, num(fd, "id")));
 }
 export async function emailReportAction(fd: FormData) {
   const back = str(fd, "back") || "/reports";
@@ -555,6 +677,16 @@ export async function resendMailAction(fd: FormData) {
   if (!ctx.who.isAdmin && !canSettings(ctx.who)) redirect(withMsg(`/outbox?id=${id}`, "err", "Only someone with Settings access can send emails again."));
   const r = await resendMail(id, ctx.cid);
   redirect(withMsg(`/outbox?id=${id}`, r.ok ? "ok" : "err", r.message));
+}
+
+/** Empties the Outbox (emails still on their way stay). */
+export async function clearOutboxAction() {
+  const ctx = await requireCtx();
+  if (!ctx.who.isAdmin && !canSettings(ctx.who)) redirect(withMsg("/outbox", "err", "Only someone with Settings access can clear the Outbox."));
+  const gone = (await run(CLEAR_OUTBOX)).changes;
+  await mr.log({ cid: ctx.cid, who: ctx.who }, "settings", null, "Outbox", "Outbox cleared", { note: `${gone} email${gone === 1 ? "" : "s"} removed` });
+  const why = await one("SELECT 1 FROM mr_mail_log LIMIT 1") ? " The emails left are still on their way, or belong to an LPO email that failed and must be sent again." : "";
+  redirect(withMsg("/outbox", "ok", gone ? `Outbox cleared: ${gone} email${gone === 1 ? "" : "s"} removed.${why}` : why ? `Nothing to clear.${why}` : "The Outbox is already empty."));
 }
 
 export async function testEmailAction(fd: FormData) {

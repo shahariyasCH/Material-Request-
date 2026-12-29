@@ -6,6 +6,7 @@ import { canRaise } from "@/lib/queries";
 import { ICONS } from "@/components/icons";
 import { AlertBar, BottomAction, PageHead } from "@/components/ui";
 import { NotifyBanner } from "@/components/NotifyButton";
+import { InstallBanner } from "@/components/InstallApp";
 
 export const metadata = { title: "Home" };
 
@@ -27,7 +28,7 @@ export default async function HomePage() {
           {waiting.length === 1 ? `${total} ${top.waiting}` : `${total} things waiting for you`}
         </AlertBar>
       )}
-      <div className="mb-4"><NotifyBanner /></div>
+      <div className="mb-4 space-y-3"><InstallBanner /><NotifyBanner /></div>
       <h2 className="mt-2 mb-3 font-display text-[22px] font-semibold text-slate-900">What are you working on?</h2>
       <ul className="space-y-3">
         {nav.map((n) => {

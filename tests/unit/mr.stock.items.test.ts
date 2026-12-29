@@ -198,6 +198,36 @@ test("createItem: store keeper or manager adds an item (trimmed, category, reord
   await mr.createItem(await keeperOf("AYL"), { name: "Gravel 3", unit: "ton" });
 });
 
+test("createItem: with a quantity, it is the opening stock of that store", async () => {
+  const r = await mr.createItem(await h.store(), { name: "Tie wire", unit: "roll", qty: "12.5", site_id: await JVC() });
+  assert.match(r.notice!, /^Item “Tie wire” added\. .+ has 12\.5 roll\.$/);
+  const rows = await ledgerOf(r.id!);
+  assert.deepEqual(rows.map((x) => [x.site_id, x.movement, Number(x.qty)]), [[await JVC(), "opening", 12.5]]);
+  assert.equal((await q.history("stock", r.id!)).at(-1).action, "Opening stock");
+  // Empty or 0: only on the list, and no store is needed.
+  for (const [name, qty] of [["Tie wire A", ""], ["Tie wire B", "0"]]) assert.deepEqual(await ledgerOf((await mr.createItem(await h.store(), { name, unit: "roll", qty })).id!), []);
+  const tool = await mr.createItem(await h.coord(), { name: "Core cutter", unit: "pcs", is_tool: "1", qty: 2, site_id: await AYL() });
+  assert.equal(Number((await ledgerOf(tool.id!))[0].qty), 2);
+});
+
+test("createItem: a refused quantity leaves no item behind", async () => {
+  const sk = await keeperOf("AYL"), at = await JVC();
+  await refuses(async () => await mr.createItem(sk, { name: "Nope", unit: "pcs", qty: 5, site_id: at }), /Only that store's keeper/);
+  await refuses(async () => await mr.createItem(sk, { name: "Nope", unit: "pcs", qty: 5 }), /^Choose the store/);
+  for (const qty of [-1, "abc"]) await refuses(async () => await mr.createItem(await h.store(), { name: "Nope", unit: "pcs", qty, site_id: at }), /^The quantity must be a number/);
+  await refuses(async () => await mr.createItem(await h.store(), { name: "Cement OPC 50kg", unit: "bag", qty: 5, site_id: at }), /already exists/);
+  await refuses(async () => await mr.createItem(await h.store(), { name: "Nope", unit: "pcs", qty: 5, site_id: 999999 }), /Choose a project/);
+  assert.equal(await one("SELECT id FROM mr_items WHERE name='Nope'"), undefined);
+});
+
+test("stock cannot be put into a closed store", async () => {
+  const at = await JVC(); await run("UPDATE mr_sites SET active=0 WHERE id=?", at);
+  await refuses(async () => await mr.createItem(await h.store(), { name: "Late one", unit: "pcs", qty: 5, site_id: at }), /is closed/);
+  assert.equal(await one("SELECT id FROM mr_items WHERE name='Late one'"), undefined);
+  await refuses(() => move({}), /is closed/);
+  await refuses(async () => await mr.stockJob(await h.store(), "in", { site_id: at, lines: [{ item_id: await cement(), qty: 1 }] }), /is closed/);
+});
+
 test("createItem: only a store keeper or a manager", async () => {
   for (const who of [await h.eng(), await h.acc(), await h.buyer()]) await refuses(async () => await mr.createItem(who, { name: "X", unit: "pcs" }), /^Only a store keeper or a manager can add stock items\.$/);
 });
@@ -205,7 +235,7 @@ test("createItem: only a store keeper or a manager", async () => {
 test("createItem: name and a known unit are required", async () => {
   await refuses(async () => await mr.createItem(await h.store(), { name: "", unit: "pcs" }), /^Item name is required\.$/);
   await refuses(async () => await mr.createItem(await h.store(), { name: "   ", unit: "pcs" }), /Item name is required/);
-  await refuses(async () => await mr.createItem(await h.store(), { name: "X", unit: "bucket" }), /^Choose a unit\.$/);
+  await refuses(async () => await mr.createItem(await h.store(), { name: "X", unit: "crate" }), /^Choose a unit\.$/);
   await refuses(async () => await mr.createItem(await h.store(), { name: "X", unit: "" }), /Choose a unit/);
 });
 

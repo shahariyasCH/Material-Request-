@@ -5,6 +5,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import * as mr from "../../lib/mr";
 import * as q from "../../lib/queries";
+import { issueQueue, waitingPos } from "../../lib/receiving";
 import { all, one, run, val } from "../../lib/db";
 import { year, daysFromToday, today } from "../../lib/time";
 
@@ -324,14 +325,12 @@ test("PO for less than approved: delivered line is issued for what came", async 
   assert.equal(gl.balance, 4, "approved 10, issued 6");
 });
 
-test("issueGin of delivered goods: refused before delivery, while partly delivered, and twice", async () => {
+test("issueGin of delivered goods: refused before delivery, and twice", async () => {
   const a = await toBuy({ qty: 4 });
   await refuses(async () => await mr.issueGin(await H.store(), { request_id: a.request_id, location: "L1", lines: [{ line_id: a.id }] }), /Only lines that are In Stock or Delivered can be issued/);
   const id = await approvedPo([{ request_line_id: a.id, qty: 4, unit_price: 2 }]);
   await refuses(async () => await mr.issueGin(await H.store(), { request_id: a.request_id, location: "L1", lines: [{ line_id: a.id }] }), /In Stock or Delivered/);
-  await recv(id, [{ po_line_id: (await pls(id))[0].id, qty: 1 }]);
-  await refuses(async () => await mr.issueGin(await H.store(), { request_id: a.request_id, location: "L1", lines: [{ line_id: a.id }] }), /In Stock or Delivered/);
-  await recv(id, [{ po_line_id: (await pls(id))[0].id, qty: 3 }]);
+  await recv(id, [{ po_line_id: (await pls(id))[0].id, qty: 4 }]);
   await refuses(async () => await mr.issueGin(await H.eng(), { request_id: a.request_id, location: "L1", lines: [{ line_id: a.id }] }), /Only the store keeper of this site, or a manager, can issue/);
   await refuses(async () => await mr.issueGin(await H.store(), { request_id: a.request_id, location: "L1", lines: [{ line_id: a.id }, { line_id: a.id }] }), /A line can be issued once, on its own request/);
   await mr.issueGin(await H.store(), { request_id: a.request_id, location: "L1", lines: [{ line_id: a.id }] });
@@ -347,16 +346,45 @@ test("issueGin of delivered goods refused when the store no longer holds them", 
   await refuses(async () => await mr.issueGin(await H.store(), { request_id: a.request_id, location: "L1", lines: [{ line_id: a.id }] }), /JVC Store holds only 1 pail of Bitumen primer; line 1 needs 4/);
 });
 
-test("QUESTION: a delivery of only rejected goods makes the PO “Partially Delivered”, after which it cannot be cancelled (only closed)", async () => {
-  const l = await toBuy({ description: "Cement bags", unit: "bag", qty: 10 });
+test("a delivery of only rejected goods leaves the PO as it was: received again, or cancelled and back to buy", async () => {
+  for (const before of ["approved", "sent", "confirmed"] as const) {
+    const l = await toBuy({ description: "Cement bags", unit: "bag", qty: 10 });
+    const id = await approvedPo([{ request_line_id: l.id, qty: 10, unit_price: 18 }]);
+    if (before !== "approved") await mr.poTransition(await H.coord(), id, "sent");
+    if (before === "confirmed") await mr.poTransition(await H.coord(), id, "confirmed");
+    const pl = (await pls(id))[0].id;
+    const mail0 = Number(await val("SELECT COALESCE(MAX(id),0) FROM mr_mail_log"));
+    const r = await recv(id, [{ po_line_id: pl, qty: 0, rejected: 10, reject_reason: "Wet bags" }]);
+    assert.match(r.notice!, /saved\. Nothing was accepted, so LPO-\S+ is still open/);
+    assert.deepEqual((await all<any>("SELECT intended_to, subject FROM mr_mail_log WHERE id>?", mail0)).map((m) => [m.intended_to, m.subject.split(":")[0]]), [["coordinator@demo.local", "Delivery rejected"]]);
+    // a truck came, so the supplier has the LPO even if nobody marked it sent
+    assert.equal((await po(id)).status, before === "approved" ? "sent" : before);
+    assert.ok((await po(id)).sent_at);
+    assert.equal((await reqLine(l.id)).status, "po_raised", "the request line did not move");
+    // not shown as "part already arrived"
+    const w = (await waitingPos(H.madar, [await H.site("JVC")])).find((p: any) => p.id === id);
+    assert.deepEqual([w.deliveries, w.got.length, w.open[0].rest], [0, 0, 10]);
+    if (before === "sent") { // the replacement truck
+      await recv(id, [{ po_line_id: pl, qty: 4 }]);
+      assert.equal((await po(id)).status, "partially_delivered");
+      await recv(id, [{ po_line_id: pl, qty: 0, rejected: 6, reject_reason: "Wet bags" }]);
+      assert.equal((await po(id)).status, "partially_delivered", "something was accepted before");
+      continue;
+    }
+    // its lines are on a goods-received note, so they are not replaced by an edit
+    if (before === "approved") await refuses(async () => await mr.updatePo(await H.coord(), id, await hdr(), [{ request_line_id: l.id, qty: 5, unit_price: 18 }]), /can be edited only until it is sent|A delivery was already logged on this PO/);
+    await mr.poTransition(await H.coord(), id, "cancelled");
+    assert.equal((await reqLine(l.id)).status, "to_buy", "can be bought from someone else");
+    assert.equal(Number(await val("SELECT COUNT(*) FROM mr_grn_lines gl JOIN mr_po_lines pl ON pl.id=gl.po_line_id WHERE pl.po_id=?", id)), 1, "the rejection stays on record");
+  }
+});
+
+test("an older PO marked partly delivered by a rejected delivery can be cancelled too", async () => {
+  const l = await toBuy({ qty: 10 });
   const id = await approvedPo([{ request_line_id: l.id, qty: 10, unit_price: 18 }]);
-  await recv(id, [{ po_line_id: (await pls(id))[0].id, qty: 0, rejected: 10, reject_reason: "Wet bags" }]);
-  assert.equal((await pls(id))[0].received_qty, 0);
-  assert.equal((await po(id)).status, "partially_delivered");
-  assert.equal((await reqLine(l.id)).status, "po_raised", "the request line did not move");
-  await refuses(async () => await mr.poTransition(await H.coord(), id, "cancelled"), /This PO can no longer be cancelled/);
-  await mr.poTransition(await H.coord(), id, "closed");
-  assert.equal((await reqLine(l.id)).status, "cancelled");
+  await run("UPDATE mr_pos SET status='partially_delivered' WHERE id=?", id);
+  await mr.poTransition(await H.coord(), id, "cancelled");
+  assert.equal((await reqLine(l.id)).status, "to_buy");
 });
 
 test("QUESTION: the rejected quantity is not limited by what was ordered", async () => {
@@ -372,4 +400,154 @@ test("QUESTION: a negative received quantity on its own is silently dropped (not
   assert.equal((await pls(id))[0].received_qty, 0);
   assert.equal((await pls(id))[1].received_qty, 1);
   await refuses(async () => await recv(id, [{ po_line_id: a.id, qty: -5 }]), /Enter a quantity received/);
+});
+
+// ---------- a part delivery goes to the site before the rest comes ----------
+const gin = async (a: any, location = "Basement B1") => await mr.issueGin(await H.store(), { request_id: a.request_id, location, lines: [{ line_id: a.id }] });
+const queueOf = async (a: any) => (await issueQueue(H.madar, [await H.site("JVC")])).find((r: any) => r.id === a.request_id)?.lines.map((l: any) => l.ready) ?? [];
+const JVC = async () => await H.site("JVC");
+
+test("part delivery: issued in parts, stock down once per GIN, the line final only at the end", async () => {
+  await run("INSERT INTO mr_settings (company_id, name, value) VALUES (?,?,?) ON DUPLICATE KEY UPDATE value=VALUES(value)", H.madar, "agent_close", "1");
+  const a = await toBuy({ description: "Bitumen primer", qty: 20 });
+  const id = await approvedPo([{ request_line_id: a.id, qty: 20, unit_price: 28 }]);
+  const pl = (await pls(id))[0].id;
+  assert.deepEqual(await queueOf(a), [], "nothing arrived yet");
+  await recv(id, [{ po_line_id: pl, qty: 8, rejected: 2, reject_reason: "Damaged" }]);
+  assert.deepEqual(await queueOf(a), [8], "only what was accepted");
+  const item = (await reqLine(a.id)).item_id;
+  assert.equal(await q.freeStock(item, await JVC()), 0, "all of it is kept for this line");
+
+  await gin(a);
+  let l = await reqLine(a.id);
+  assert.deepEqual([l.status, l.received_qty, l.issued_qty], ["partially_delivered", 8, 8]);
+  assert.equal(await q.balance(item, await JVC()), 0);
+  assert.equal(await q.promised(item, await JVC()), 0, "nothing is kept for it any more");
+  assert.deepEqual(await queueOf(a), [], "off the list until the rest comes");
+  assert.equal((await q.getRequest(a.request_id, H.madar)).closed_at, null, "more is expected: not closed");
+  await refuses(async () => await gin(a), /everything that arrived was already issued/);
+  assert.equal(await q.balance(item, await JVC()), 0, "pressing twice takes nothing more");
+  // other stock of the same item is free for others, and is not touched by this line
+  await run("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, reason, created_at) VALUES (?,?,?,?,?,?,?)", H.madar, item, await JVC(), "opening", 5, "count", "2026-01-01 00:00:00");
+  assert.equal(await q.freeStock(item, await JVC()), 5);
+
+  await recv(id, [{ po_line_id: pl, qty: 7 }]);
+  assert.equal(await q.freeStock(item, await JVC()), 5, "the new 7 are kept for this line");
+  await recv(id, [{ po_line_id: pl, qty: 5 }]);
+  l = await reqLine(a.id);
+  assert.deepEqual([l.status, l.received_qty, l.issued_qty], ["delivered", 20, 8]);
+  assert.deepEqual(await queueOf(a), [12]);
+  assert.equal(await q.freeStock(item, await JVC()), 5);
+  const r = await gin(a, "Roof");
+  assert.match(r.notice!, /Issued 12 pail to Roof\..* closed MRF-/);
+  l = await reqLine(a.id);
+  assert.deepEqual([l.status, l.issued_qty], ["issued", 20]);
+  assert.equal(await q.balance(item, await JVC()), 5);
+  assert.ok((await q.getRequest(a.request_id, H.madar)).closed_at, "now everything is finished");
+  assert.deepEqual((await all<any>("SELECT qty FROM mr_stock_ledger WHERE request_line_id=? AND movement='out' ORDER BY id", a.id)).map((x) => x.qty), [-8, -12]);
+  assert.deepEqual(await all<any>("SELECT g.issue_status, l.qty_requested, l.qty_issued, l.balance, l.remarks FROM mr_gin_lines l JOIN mr_gins g ON g.id=l.gin_id ORDER BY l.id"), [
+    { issue_status: "partial", qty_requested: 20, qty_issued: 8, balance: 12, remarks: "part delivery, more to come" },
+    { issue_status: "full", qty_requested: 20, qty_issued: 12, balance: 0, remarks: "8 issued earlier" },
+  ]);
+});
+
+test("part delivery: Close PO after issuing: all issued makes the line Issued, a rest in the store makes it Delivered", async () => {
+  const a = await toBuy({ description: "Bitumen primer", qty: 10 });
+  const b = await toBuy({ description: "Waterproofing membrane", unit: "roll", qty: 10 });
+  const id = await approvedPo([{ request_line_id: a.id, qty: 10, unit_price: 28 }, { request_line_id: b.id, qty: 10, unit_price: 100 }]);
+  const [pa, pb] = await pls(id);
+  await recv(id, [{ po_line_id: pa.id, qty: 6 }, { po_line_id: pb.id, qty: 4 }]);
+  await gin(a); await gin(b);
+  await recv(id, [{ po_line_id: pb.id, qty: 3 }]);
+  await mr.poTransition(await H.coord(), id, "closed");
+  assert.equal((await reqLine(a.id)).status, "issued", "6 came, 6 went: finished");
+  assert.equal((await reqLine(b.id)).status, "delivered", "3 are still in the store");
+  assert.deepEqual([await queueOf(a), await queueOf(b)], [[], [3]]);
+  // the 3 can go out, or stay
+  await mr.notIssue(await H.store(), b.request_id, [b.id], "Not needed any more");
+  const l = await reqLine(b.id);
+  assert.deepEqual([l.status, l.issued_qty], ["kept_in_store", 4]);
+  assert.equal(await q.freeStock(l.item_id, await JVC()), 3);
+  assert.match(String(await val("SELECT note FROM mr_history WHERE entity='request' AND entity_id=? AND action='Line 1 not issued'", b.request_id)), /4 roll were issued before; the other 3 roll stay in JVC Store/);
+});
+
+test("part delivery: Not issue and Close request are refused while more is to come; a decimal rest is exact", async () => {
+  const a = await toBuy({ description: "Steel wire", unit: "ton", qty: 0.3 });
+  const id = await approvedPo([{ request_line_id: a.id, qty: 0.3, unit_price: 2000 }]);
+  const pl = (await pls(id))[0].id;
+  await recv(id, [{ po_line_id: pl, qty: 0.1 }]);
+  await refuses(async () => await mr.notIssue(await H.store(), a.request_id, [a.id], "Not needed"), /still has goods to come on its LPO/);
+  await refuses(async () => await mr.closeRequest(await H.store(), a.request_id), /still on its way/);
+  await gin(a);
+  await recv(id, [{ po_line_id: pl, qty: 0.2 }]);
+  assert.deepEqual(await queueOf(a), [0.2]);
+  await gin(a);
+  assert.equal((await reqLine(a.id)).status, "issued");
+  assert.ok(Math.abs(await q.balance((await reqLine(a.id)).item_id, await JVC())) < 1e-9);
+});
+
+test("part delivery of tools: issued only when all are in (they come back in one go)", async () => {
+  const a = await toBuy({ description: "Laser level", unit: "pcs", qty: 3, type: "tool" });
+  const id = await approvedPo([{ request_line_id: a.id, qty: 3, unit_price: 200 }]);
+  const pl = (await pls(id))[0].id;
+  await recv(id, [{ po_line_id: pl, qty: 1 }]);
+  assert.deepEqual(await queueOf(a), []);
+  await refuses(async () => await gin(a), /only a part of these tools has arrived/);
+  await recv(id, [{ po_line_id: pl, qty: 2 }]);
+  assert.deepEqual(await queueOf(a), [3]);
+  await mr.issueGin(await H.store(), { request_id: a.request_id, location: "L1", lines: [{ line_id: a.id, expected_return: daysFromToday(3) }] });
+  assert.equal((await reqLine(a.id)).status, "tools_out");
+  await mr.returnTool(await H.store(), a.id, { condition: "good", photo: "ret-c1-t.jpg" });
+  assert.equal(await q.balance((await reqLine(a.id)).item_id, await JVC()), 3);
+});
+
+test("a paid LPO cannot be cancelled; the lines stay on it", async () => {
+  const a = await toBuy({ qty: 5 });
+  const id = await approvedPo([{ request_line_id: a.id, qty: 5, unit_price: 2 }]);
+  await mr.poTransition(await H.coord(), id, "sent");
+  await mr.logPayment(await H.acc(), id, "TT-77");
+  await refuses(async () => await mr.poTransition(await H.test(), id, "cancelled"), /^Accounts has already paid this LPO \(payment TT-77\), so it cannot be cancelled\./);
+  assert.equal((await po(id)).status, "sent");
+  assert.equal((await reqLine(a.id)).status, "po_raised");
+});
+
+test("part delivery: the line keeps every place it went to; a form opened before more came in is refused", async () => {
+  const a = await toBuy({ description: "Bitumen primer", qty: 10 });
+  const id = await approvedPo([{ request_line_id: a.id, qty: 10, unit_price: 28 }]);
+  const pl = (await pls(id))[0].id;
+  const go = async (location: string, shown_qty?: string) => await mr.issueGin(await H.store(), { request_id: a.request_id, location, lines: [{ line_id: a.id, shown_qty }] });
+  await recv(id, [{ po_line_id: pl, qty: 4 }]);
+  await go("Basement B1", "4");
+  await recv(id, [{ po_line_id: pl, qty: 1 }]);
+  await recv(id, [{ po_line_id: pl, qty: 2 }]);
+  await refuses(async () => await go("Roof", "1"), /the quantity to issue is now 3 pail, not 1\. Check it, then issue again/);
+  assert.equal((await reqLine(a.id)).issued_qty, 4, "nothing went out");
+  await go("Roof", "3");
+  await recv(id, [{ po_line_id: pl, qty: 3 }]);
+  await go("Roof");
+  const l = await reqLine(a.id);
+  assert.deepEqual([l.status, l.issued_qty, l.issue_location], ["issued", 10, "Basement B1 + Roof"]);
+  assert.deepEqual((await all<any>("SELECT g.location FROM mr_gins g WHERE g.request_id=? ORDER BY g.id", a.request_id)).map((g) => g.location), ["Basement B1", "Roof", "Roof"]);
+});
+
+test("part delivery: a part issued from another store leaves what arrived here free", async () => {
+  const a = await toBuy({ description: "Bitumen primer", qty: 10 });
+  const id = await approvedPo([{ request_line_id: a.id, qty: 10, unit_price: 28 }]);
+  await recv(id, [{ po_line_id: (await pls(id))[0].id, qty: 4 }]);
+  const item = (await reqLine(a.id)).item_id, ayl = await H.site("AYL");
+  await run("INSERT INTO mr_stock_ledger (company_id, item_id, site_id, movement, qty, reason, created_at) VALUES (?,?,?,?,?,?,?)", H.madar, item, ayl, "opening", 6, "count", "2026-01-01 00:00:00");
+  await mr.issueGin(await H.test(), { request_id: a.request_id, location: "Roof", source_site_id: ayl, lines: [{ line_id: a.id }] });
+  assert.deepEqual([await q.balance(item, ayl), await q.balance(item, await JVC()), await q.freeStock(item, await JVC())], [2, 4, 4]);
+});
+
+test("a paid LPO whose delivery is rejected: nobody is told to cancel it", async () => {
+  const a = await toBuy({ qty: 5 });
+  const id = await approvedPo([{ request_line_id: a.id, qty: 5, unit_price: 2 }]);
+  await mr.poTransition(await H.coord(), id, "sent");
+  await mr.logPayment(await H.acc(), id, "TT-78");
+  const mail0 = Number(await val("SELECT COALESCE(MAX(id),0) FROM mr_mail_log"));
+  const r = await recv(id, [{ po_line_id: (await pls(id))[0].id, qty: 0, rejected: 5, reject_reason: "Damaged" }]);
+  assert.doesNotMatch(r.notice!, /cancel/);
+  const html = String(await val("SELECT html FROM mr_mail_log WHERE id>? AND subject LIKE 'Delivery rejected%' LIMIT 1", mail0));
+  assert.match(html, /already paid, so it cannot be cancelled/);
 });

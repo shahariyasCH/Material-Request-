@@ -5,6 +5,7 @@ import { createColumnHelper } from "@tanstack/react-table";
 import { AlertTriangle, Check, Wrench } from "lucide-react";
 import type { Features } from "@/lib/table";
 import { PO_STATUS, REQUEST_STATUS, REQUEST_TYPE, money, qtyFmt } from "@/lib/shared";
+import { altText, ruleText } from "@/lib/units";
 import { fmtDate, fmtDateTime } from "@/lib/time";
 import DataTable, { type Facet } from "./DataTable";
 import { Badge, Empty } from "./ui";
@@ -14,7 +15,7 @@ import StockCell from "./StockCell";
 // ---------------- requests ----------------
 export type ReqRow = {
   id: number; ref: string; site_name: string; type: string; items: string; lines: number; requester_name: string;
-  required_by: string; submitted: string; value: number; status: string; overdue: boolean;
+  required_by: string; submitted: string; status: string; overdue: boolean;
   /** Shown to Owner/Admin: submitted and not closed, cancelled or rejected yet (blinks). */
   open?: boolean;
   /** Steps of this request and the one it is at (steps.length = all done); null when rejected or cancelled. */
@@ -89,7 +90,6 @@ const reqColumns = [
     header: "Required by", sortFn: "alphanumeric",
     cell: (i) => <span className={`whitespace-nowrap ${i.row.original.overdue ? "font-medium text-rose-700" : ""}`}>{i.row.original.overdue && <AlertTriangle className="mr-1 inline size-3.5" aria-label="Past due" />}{fmtDateTime(i.getValue())}</span>,
   }),
-  rq.accessor("value", { header: "Est. AED", sortFn: "basic", cell: (i) => money(i.getValue()) }),
 ];
 const REQ_FACET: Facet = {
   column: "status", label: "status",
@@ -98,7 +98,7 @@ const REQ_FACET: Facet = {
 
 export function RequestsTable({ rows, initialStatus }: { rows: ReqRow[]; initialStatus?: string }) {
   return (
-    <DataTable data={rows} columns={reqColumns} facet={REQ_FACET} initialFacet={initialStatus} numeric={["value"]} searchPlaceholder="Search MRF no., item, person…"
+    <DataTable data={rows} columns={reqColumns} facet={REQ_FACET} initialFacet={initialStatus} searchPlaceholder="Search MRF no., item, person…"
       rowHref={(r) => `/requests/${r.id}`} empty={<Empty title="No requests here">Raise one with “New request”, or clear the filters.</Empty>} />
   );
 }
@@ -159,7 +159,7 @@ export function SuppliersTable({ rows }: { rows: SupRow[] }) {
 }
 
 // ---------------- stock ----------------
-export type StockRow = { id: number; name: string; unit: string; category: string; reorder: number; total: number; low: boolean; out?: number; [store: `s_${number}`]: number };
+export type StockRow = { id: number; name: string; unit: string; category: string; reorder: number; total: number; low: boolean; out?: number; alt_unit?: string | null; alt_per?: number | null; [store: `s_${number}`]: number };
 
 export function StockTable({ rows, stores, actions, editable = [], tools = false }: { rows: StockRow[]; stores: { id: number; store_name: string }[]; actions?: Record<number, React.ReactNode>; editable?: number[]; tools?: boolean }) {
   const sc = createColumnHelper<Features, StockRow>();
@@ -174,6 +174,7 @@ export function StockTable({ rows, stores, actions, editable = [], tools = false
       cell: (i) => (
         <div>
           <span className="font-medium text-slate-900">{i.getValue()}</span>
+          {ruleText(i.row.original) && <span className="block text-xs text-slate-500">{ruleText(i.row.original)} · {altText(i.row.original, i.row.original.total)} in all</span>}
           {i.row.original.low && <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-amber-50 px-1.5 py-px text-[11px] font-semibold text-amber-800 ring-1 ring-amber-600/20"><AlertTriangle className="size-3" aria-hidden />Low</span>}
           {i.row.original.category && <div className="text-xs text-slate-500">{i.row.original.category}</div>}
         </div>

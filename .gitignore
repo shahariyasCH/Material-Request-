@@ -50,3 +50,6 @@ next-env.d.ts
 /.next-build/
 !.env.example
 /.next-check/
+
+# hosting account link (this computer only)
+/.hostinger/

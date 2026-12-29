@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CircleAlert, CircleCheck, PackageOpen } from "lucide-react";
 import Combo from "@/components/Combo";
 import { qtyFmt } from "@/lib/shared";
+import { SHOWN } from "@/lib/units";
 
 export type ReceiveLine = {
   id: number; description: string; unit: string; qty: number; received: number; rest: number;
@@ -30,8 +31,8 @@ export default function ReceiveLines({ lines, reasons, today }: { lines: Receive
     for (const l of lines) {
       const q = val(`qty_${l.id}`);
       if (q > 0 || val(`rej_${l.id}`) > 0) typed++;
-      if (q > l.rest + 1e-9) over.push({ l, q: q - l.rest });
-      else if (l.rest - q > 1e-9) left.push({ l, q: l.rest - q });
+      if (q > l.rest + SHOWN) over.push({ l, q: q - l.rest });
+      else if (l.rest - q > (q > 0 ? SHOWN : 1e-9)) left.push({ l, q: l.rest - q });
     }
     setC({ typed, over, left });
   }, [lines]);

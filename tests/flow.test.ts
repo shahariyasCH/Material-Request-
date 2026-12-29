@@ -100,7 +100,7 @@ async function main() {
     await refuses(async () => await mr.saveDraft(await eng(), null, header({ required_by: "" }), []), /Required by/);
     await refuses(async () => await mr.saveDraft(await eng(), null, header(), [{ description: "Sand", unit: "bag", qty: 0, est_price: 5 }]), /quantity must be above 0/);
     await refuses(async () => await mr.saveDraft(await eng(), null, header(), [{ description: "Sand", unit: "bag", qty: 2, est_price: -1 }]), /price cannot be negative/);
-    await refuses(async () => await mr.saveDraft(await eng(), null, header(), [{ description: "Sand", unit: "bucket", qty: 2, est_price: 3 }]), /unit/);
+    await refuses(async () => await mr.saveDraft(await eng(), null, header(), [{ description: "Sand", unit: "crate", qty: 2, est_price: 3 }]), /unit/);
   });
   await step("engineer saves a draft with 3 lines; lines are matched to stock items", async () => {
     rid = (await mr.saveDraft(await eng(), null, header({ notes: "Ground floor slab" }), [
@@ -615,7 +615,7 @@ async function main() {
   });
   await step("late return: condition required, back into stock as “return”, logged as late; then close", async () => {
     await refuses(async () => await mr.returnTool(await store(), (await line(tid, 1)).id, { condition: "" }), /condition/);
-    await mr.returnTool(await store(), (await line(tid, 1)).id, { condition: "Good", restock: "1" });
+    await mr.returnTool(await store(), (await line(tid, 1)).id, { condition: "good", photo: "ret-c1-t.jpg" });
     assert.equal((await line(tid, 1)).status, "returned");
     assert.equal((await line(tid, 1)).return_late, 1);
     assert.equal(await q.balance(await item("Concrete vibrator"), JVC), 2);
@@ -942,7 +942,7 @@ async function main() {
     await both(daysFromToday(2));
     assert.deepEqual([(await line(r, 1)).status, (await line(r, 2)).status], ["issued", "tools_out"], "material used up, tool on loan, one GIN");
     assert.equal((await line(r, 1)).expected_return, null);
-    await mr.returnTool(await store(), (await line(r, 2)).id, { condition: "Good" });
+    await mr.returnTool(await store(), (await line(r, 2)).id, { condition: "good", photo: "ret-c1-t.jpg" });
     assert.equal((await line(r, 2)).status, "returned");
     // Amending the last tool into a material makes it a material request
     const a = await draft("mixed", [C, V]);
@@ -1221,6 +1221,7 @@ async function main() {
     let m = await lastMail();
     await runAuto();
     assert.deepEqual(await mailsLike("Tool due back%", m), [], "not before the due date");
+    await run("UPDATE mr_request_lines SET issued_at=? WHERE id=?", `${daysFromToday(-2)} 09:00:00`, lid); // two days have passed
     await run("UPDATE mr_request_lines SET expected_return=? WHERE id=?", daysFromToday(0), lid);
     m = await lastMail();
     await runAuto();
@@ -1238,7 +1239,7 @@ async function main() {
     assert.deepEqual(await mailsLike("Escalated to admin — tool 7 days overdue%", m), ["admin@demo.local", "coordinator@demo.local", "engineer@demo.local", T]);
     assert.equal((await line(t, 1)).overdue_stage, 3);
     assert.ok((await q.history("request", t)).some((h: any) => h.action === "Overdue tool escalated to admin"));
-    await mr.returnTool(await store(), lid, { condition: "Good", restock: "1" });
+    await mr.returnTool(await store(), lid, { condition: "good", photo: "ret-c1-t.jpg" });
   });
   await step("settings: reminder thresholds are saved, bad values refused, 0 switches a reminder off, company switch", async () => {
     await mr.saveSettings(await test(), { auto_approval_remind_hours: "12" });
@@ -1253,17 +1254,17 @@ async function main() {
     assert.equal(await lastMail(), m);
     await mr.saveSettings(await test(), { auto_enabled: "1" });
   });
-  await step("weekly report: value awaiting approval, what waits for this person, requests by age", async () => {
+  await step("weekly report: requests awaiting approval, what waits for this person, requests by age", async () => {
     const r = (await mr.saveDraft(await eng(), null, header(), [{ description: "Sand", unit: "bag", qty: 10, est_price: 7 }])).id!;
     await mr.submitRequest(await eng(), r);
     await mr.stockCheck(await store(), (await line(r, 1)).id, { result: "auto" });
     assert.equal((await line(r, 1)).status, "pending_approval");
     const html = await rep.reportHtml(madar, await uid(T));
     assert.match(html, /Waiting for your approval: <b>\d+<\/b> request/);
-    assert.match(html, /Awaiting approval: <b>\d+<\/b> requests? worth <b>AED [\d,.]+<\/b>/);
+    assert.match(html, /Awaiting approval: <b>\d+<\/b> requests?\.</);
     assert.match(html, /Open requests by age/);
     assert.match(html, /0–2 days/);
-    assert.ok((await rep.tiles(madar)).awaitingValue >= 70);
+    assert.ok((await rep.tiles(madar)).awaiting >= 1);
     assert.doesNotMatch(await rep.reportHtml(madar, await uid("store@demo.local")), /Waiting for your approval/, "only approvers get the personal line");
   });
 

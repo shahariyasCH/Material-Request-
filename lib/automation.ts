@@ -10,12 +10,13 @@
 //  f. Weekly report         → Fridays from 08:00.
 //  g. Deliveries to come    → every morning, store keepers and coordinators: LPOs partly delivered, overdue, due today or tomorrow.
 //  h. Proforma unpaid       → Accounts, once, N days after the proforma invoice came (the Accounts agent).
+//  i. LPOs not sent yet     → every day, whoever raised it and the coordinators: drafts and ready LPOs left for N hours.
 //  The Closing agent (lib/agents.ts) closes finished requests in c., before anyone is reminded.
 import { all, one, run, val } from "./db";
 import { expiringBatches } from "./expiry";
 import { APP_URL, button, esc, layout, sendToMany, table } from "./mail";
 import { notifyRequestForApproval } from "./notify";
-import { companies, getLines, getRequest, requestRef, requestStatus, setting, userById, usersWithRole } from "./queries";
+import { companies, getLines, getRequest, requestRef, requestStatus, setting, userById, unsentPos, unsentText, usersWithRole } from "./queries";
 import { emailReport } from "./report";
 import { waitingPos } from "./receiving";
 import { AGENT_NAME, LINE_STATUS, agentAs, money, qtyFmt } from "./shared";
@@ -34,6 +35,7 @@ export const AUTO_SETTINGS = [
   { key: "auto_tool_admin_days", label: "Overdue tool: tell the admins after (days past due)", def: 7 },
   { key: "auto_delivery_list_hour", label: "Morning list of deliveries still to come, sent from (hour, Dubai time)", def: 7 },
   { key: "auto_unpaid_days", label: "Remind Accounts of a proforma invoice still unpaid after (days)", def: 3 },
+  { key: "auto_unsent_po_hours", label: "Remind every day about LPOs not sent to the supplier after (hours)", def: 4 },
 ] as const;
 export type AutoKey = (typeof AUTO_SETTINGS)[number]["key"];
 
@@ -86,7 +88,7 @@ async function approvals(cid: number, out: string[]) {
       const subject = `Escalated — approval overdue: ${requestRef(req)} (${req.site_name})`;
       const msg = await sendToMany(cid, people, subject, (p) => layout(subject, `<p>Dear ${esc(p.name)},</p>
         <p><b>${esc(requestRef(req))}</b> from ${esc(req.requester_name)} has been waiting for approval since <b>${esc(fmtDateTime(r.since))}</b> (more than ${escH} hours), and the approver has had a reminder.</p>
-        ${table(["#", "Item", "Qty", "Unit", "Est. AED"], lines.map((l) => [l.line_no, esc(l.description), qtyFmt(l.qty), esc(l.unit), qtyFmt(l.qty * l.est_price)]))}
+        ${table(["#", "Item", "Qty", "Unit"], lines.map((l) => [l.line_no, esc(l.description), qtyFmt(l.qty), esc(l.unit)]))}
         ${button(`${APP_URL}/requests/${r.id}`, "Open request")}
         <p style="color:#6b7280;font-size:12px">Sent automatically. Thresholds are in Settings → Automatic reminders.</p>`),
         { nobody: "no purchase approver or admin has an email", what: "escalation" });
@@ -181,17 +183,21 @@ async function expiry(cid: number, out: string[]) {
 }
 
 // ---------- e. tools not returned ----------
+/** A tool given out today and due back today is asked for at the end of the working day, not minutes after it went out. */
+export const SAME_DAY_HOUR = 17;
+export const sameDayWait = (due: string, issuedAt: string | null, t: string, hour: number) => due === t && String(issuedAt || "").slice(0, 10) === t && hour < SAME_DAY_HOUR;
+
 async function tools(cid: number, out: string[]) {
   const supDays = await autoSetting(cid, "auto_tool_supervisor_days");
   const admDays = await autoSetting(cid, "auto_tool_admin_days");
-  const t = today();
+  const t = today(), { hour } = dubaiClock();
   const lines = await all<any>(
     `SELECT l.*, r.number req_number, r.site_id, r.requested_by, s.name site_name, u.name requester_name FROM mr_request_lines l
      JOIN mr_requests r ON r.id=l.request_id JOIN mr_sites s ON s.id=r.site_id JOIN users u ON u.id=r.requested_by
      WHERE r.company_id=? AND l.status='tools_out' AND l.expected_return IS NOT NULL AND l.expected_return <= ?`, cid, t);
   for (const l of lines) {
     const stage = admDays > 0 && t >= dayPlus(l.expected_return, admDays) ? 3 : supDays > 0 && t >= dayPlus(l.expected_return, supDays) ? 2 : 1;
-    if (stage <= Number(l.overdue_stage || 0)) continue;
+    if (stage <= Number(l.overdue_stage || 0) || sameDayWait(l.expected_return, l.issued_at, t, hour)) continue;
     const holder = await userById(l.requested_by);
     const people = uniq([holder!, ...(stage >= 2 ? await usersWithRole(cid, "coordinator") : []), ...(stage >= 3 ? [...await admins(), ...await usersWithRole(cid, "request_approver")] : [])]);
     const late = Math.round((Date.parse(`${t}T00:00:00Z`) - Date.parse(`${l.expected_return}T00:00:00Z`)) / 86400_000);
@@ -200,12 +206,37 @@ async function tools(cid: number, out: string[]) {
     const msg = await sendToMany(cid, people, subject, (p) => layout(subject, `<p>Dear ${esc(p.name)},</p>
       <p>${stage === 1 ? `This tool is due back to the store ${late ? `since <b>${esc(fmtDate(l.expected_return))}</b>` : "<b>today</b>"}. Please return it.`
         : `This tool was due back on <b>${esc(fmtDate(l.expected_return))}</b> and is still not returned (${late} days late). ${esc(l.requester_name)} has been reminded.`}</p>
-      ${table(["Tool", "Qty", "Request", "Site", "Who has it", "Issued to", "Due"], [[esc(l.description), qtyFmt(l.issued_qty), esc(l.req_number), esc(l.site_name), esc(l.requester_name), esc(l.issue_location), esc(fmtDate(l.expected_return))]])}
+      ${table(["Tool", "Qty", "Request", "Site", "Who has it", "Issued to", "Due"], [[esc(l.description), qtyFmt(Number(l.issued_qty) - Number(l.back_qty)), esc(l.req_number), esc(l.site_name), esc(l.requester_name), esc(l.issue_location), esc(fmtDate(l.expected_return))]])}
       ${button(`${APP_URL}/requests/${l.request_id}`, "Open request")}`),
       { nobody: "nobody involved has an email", what: "tool reminder" });
     await run("UPDATE mr_request_lines SET overdue_stage=?, overdue_alert_sent=COALESCE(overdue_alert_sent, ?) WHERE id=?", stage, now(), l.id);
     await history(cid, "request", l.request_id, l.req_number, stage === 1 ? "Tool return reminder sent" : stage === 2 ? "Overdue tool escalated to coordinator" : "Overdue tool escalated to admin", `${l.description}, due ${l.expected_return}. ${msg}`);
     out.push(`${l.req_number}: tool stage ${stage} — ${msg}`);
+  }
+  // Tools given out without a request: whoever gave them out asks for them back; the same steps up after that.
+  const issues = await all<any>(
+    `SELECT i.*, s.name site_name, b.name person, b.phone FROM mr_issues i JOIN mr_sites s ON s.id=i.site_id LEFT JOIN mr_borrowers b ON b.id=i.borrower_id
+     WHERE i.company_id=? AND i.closed_at IS NULL AND i.expected_return IS NOT NULL AND i.expected_return<>'' AND i.expected_return <= ?`, cid, t);
+  for (const i of issues) {
+    const stage = admDays > 0 && t >= dayPlus(i.expected_return, admDays) ? 3 : supDays > 0 && t >= dayPlus(i.expected_return, supDays) ? 2 : 1;
+    if (stage <= Number(i.overdue_stage || 0) || sameDayWait(i.expected_return, i.issued_at, t, hour)) continue;
+    const left = (await all<any>("SELECT it.name, it.unit, l.qty-l.returned_qty-l.lost_qty q FROM mr_issue_lines l JOIN mr_items it ON it.id=l.item_id WHERE l.issue_id=? AND l.is_tool=1", i.id)).filter((x) => Number(x.q) > 1e-9);
+    if (!left.length) continue;
+    const giver = await userById(i.issued_by);
+    const people = uniq([...(giver ? [giver] : []), ...(stage >= 2 ? await usersWithRole(cid, "coordinator") : []), ...(stage >= 3 ? [...await admins(), ...await usersWithRole(cid, "request_approver")] : [])]);
+    const late = Math.round((Date.parse(`${t}T00:00:00Z`) - Date.parse(`${i.expected_return}T00:00:00Z`)) / 86400_000);
+    const what = left.map((x) => x.name).join(", ");
+    const who = i.person || i.location || "the site";
+    const subject = stage === 1 ? `Tool due back ${late ? `(${late} day${late === 1 ? "" : "s"} late)` : "today"}: ${what} (${i.number})`
+      : `${stage === 3 ? "Escalated to admin" : "Escalated"} — tool ${late} days overdue: ${what} (${i.number})`;
+    const msg = await sendToMany(cid, people, subject, (p) => layout(subject, `<p>Dear ${esc(p.name)},</p>
+      <p>${late ? `This was due back on <b>${esc(fmtDate(i.expected_return))}</b> and is still out` : "This is due back to the store <b>today</b>"}. ${p.id === giver?.id ? `Please get it back from <b>${esc(who)}</b>${i.phone ? ` (${esc(i.phone)})` : ""} and log the return.` : `<b>${esc(who)}</b> has it. ${esc(giver?.name || "The store")} has been reminded.`}</p>
+      ${table(["Tool", "Qty", "Issue", "Site", "Who has it", "Where", "Due"], left.map((x) => [esc(x.name), `${qtyFmt(x.q)} ${esc(x.unit)}`, esc(i.number), esc(i.site_name), esc(who), esc(i.location || ""), esc(fmtDate(i.expected_return))]))}
+      ${button(`${APP_URL}/tools/${i.id}`, p.id === giver?.id ? "Log the return" : "Open")}`),
+      { nobody: "nobody involved has an email", what: "tool reminder" });
+    await run("UPDATE mr_issues SET overdue_stage=? WHERE id=?", stage, i.id);
+    await history(cid, "issue", i.id, i.number, stage === 1 ? "Tool return reminder sent" : stage === 2 ? "Overdue tool escalated to coordinator" : "Overdue tool escalated to admin", `${what}, due ${i.expected_return}. ${msg}`);
+    out.push(`${i.number}: tool stage ${stage} — ${msg}`);
   }
 }
 
@@ -284,6 +315,40 @@ async function unpaid(cid: number, out: string[]) {
   out.push(`unpaid reminder (${ids.length}) — ${msg}`);
 }
 
+// ---------- i. LPOs not sent to the supplier yet ----------
+/** A draft, or a ready LPO nobody emailed, holds its lines back: they are off the "to buy" list but not ordered. Once a day. */
+async function unsentLpos(cid: number, out: string[]) {
+  const hours = await autoSetting(cid, "auto_unsent_po_hours");
+  if (hours <= 0) return;
+  const key = `unsent_pos:${cid}`;
+  const last = await val<string>("SELECT ran_at FROM mr_jobs WHERE name=?", key);
+  if (last && last.slice(0, 10) === today()) return;
+  const list = (await unsentPos(cid)).filter((p) => p.since <= hoursAgo(hours));
+  if (!list.length) return;
+  await run("INSERT INTO mr_jobs (name, ran_at) VALUES (?,?) ON DUPLICATE KEY UPDATE ran_at=VALUES(ran_at)", key, now());
+  // The coordinators get the whole list; anyone else who raised one gets their own.
+  const coordinators = await usersWithRole(cid, "coordinator");
+  const raisers = [...new Set<number>(list.map((p) => p.created_by))].filter((id) => !coordinators.some((c) => c.id === id));
+  const active = raisers.length ? await all<any>(`SELECT id, name, email FROM users WHERE active=1 AND id IN (${raisers.map(() => "?").join(",")})`, ...raisers) : [];
+  const groups = [{ people: coordinators, pos: list }, ...active.map((u) => ({ people: [u], pos: list.filter((p) => p.created_by === u.id) }))]
+    .filter((g, i, a) => g.people.length || a.length === 1);
+  const msgs: string[] = [];
+  for (const { people, pos } of groups) {
+    const subject = `Reminder — ${pos.length} ${unsentText(pos.length)}: ${pos.slice(0, 3).map((p) => p.number).join(", ")}${pos.length > 3 ? "…" : ""}`;
+    msgs.push(await sendToMany(cid, people, subject, (p) => layout(subject, `<p>Dear ${esc(p.name)},</p>
+      <p>The supplier does <b>not</b> have ${pos.length === 1 ? "this LPO" : "these LPOs"} yet, so nothing is on its way. Please open ${pos.length === 1 ? "it" : "each one"} and send it, or cancel it if it is not needed.</p>
+      ${table(["LPO", "Supplier", "Site", "Raised by", "Waiting since", "What to do"], pos.map((x) => [
+        `<a href="${APP_URL}/pos/${x.id}">${esc(x.number)}</a>`, esc(x.supplier_name), esc(x.site_name), esc(x.created_by_name), esc(fmtDateTime(x.since)),
+        x.mail_failed ? "The email to the supplier failed: check the address and email it again, or press Supplier confirmed if they have it" : x.status === "draft" ? "Draft: check it and submit it" : String(x.supplier_email || "").trim() ? "Ready: email it to the supplier" : "Ready: add the supplier's email, or send it yourself and mark it sent",
+      ]))}
+      ${button(`${APP_URL}/pos`, "Open Purchase Orders")}`),
+      { nobody: "nobody who raised them, and no coordinator, has an email", what: "unsent-LPO reminder" }));
+  }
+  const msg = msgs.join(" ");
+  await history(cid, "po", null, null, "Reminder sent: LPOs not sent yet", `${list.map((p) => p.number).join(", ")}. ${msg}`);
+  out.push(`${list.length} ${unsentText(list.length)} — ${msg}`);
+}
+
 /** One pass of every automatic reminder. Emails go out only between 07:00 and 21:00 Dubai time unless `anyHour`. */
 export async function runAutomation(opts: { anyHour?: boolean } = {}): Promise<string[]> {
   const out: string[] = [];
@@ -297,7 +362,7 @@ export async function runAutomation(opts: { anyHour?: boolean } = {}): Promise<s
       await run(`UPDATE mr_request_lines SET to_buy_at=COALESCE(approved_at, stock_checked_at, ?) WHERE status='to_buy' AND to_buy_at IS NULL AND request_id IN (SELECT id FROM mr_requests WHERE company_id=?)`, now(), c.id);
       continue;
     }
-    for (const step of [approvals, toBuy, readyToClose, expiry, tools, weeklyReport, deliveryList, unpaid]) {
+    for (const step of [approvals, toBuy, readyToClose, expiry, tools, weeklyReport, deliveryList, unpaid, unsentLpos]) {
       try { await step(c.id, lines); } catch (e) { console.error(`[automation] ${c.name} ${step.name}:`, e); }
     }
     out.push(...lines.map((l) => `${c.name}: ${l}`));

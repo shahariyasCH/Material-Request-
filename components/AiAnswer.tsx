@@ -8,6 +8,9 @@ import type { DocCard, Visual, WebResult } from "@/lib/ai";
 
 export type AiReply = { text: string; docs?: DocCard[]; visual?: Visual | null; web?: WebResult | null };
 
+/** One of the app's PDFs is saved with one tap; any other file (an uploaded photo or invoice) opens beside the app. */
+const saveLink = (href: string) => (href.startsWith("/api/pdf/") ? { href: `${href}${href.includes("?") ? "&" : "?"}dl=1` } : { href, target: "_blank", rel: "noopener" });
+
 /** One line of an answer: **bold** and [label](/path) links. Only links inside this app are made clickable. */
 function Inline({ text }: { text: string }) {
   const out: React.ReactNode[] = [];
@@ -20,7 +23,7 @@ function Inline({ text }: { text: string }) {
       const href = m[2];
       const inside = href.startsWith("/") && !href.startsWith("//");
       if (!inside) out.push(m[1]);
-      else if (href.startsWith("/api/")) out.push(<a key={k++} href={href} target="_blank" rel="noopener" className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 font-medium text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"><FileDown className="size-3.5" aria-hidden />{m[1]}</a>);
+      else if (href.startsWith("/api/")) out.push(<a key={k++} {...saveLink(href)} className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 font-medium text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"><FileDown className="size-3.5" aria-hidden />{m[1]}</a>);
       else out.push(<Link key={k++} href={href} className="font-medium text-indigo-700 underline underline-offset-2">{m[1]}</Link>);
     }
     last = re.lastIndex;
@@ -118,7 +121,7 @@ export function DocViewer({ doc, onClose }: { doc: DocCard; onClose: () => void 
           <p className="truncate text-sm text-slate-600">{[doc.title, doc.status].filter(Boolean).join(" · ")}</p>
         </div>
         <Link href={doc.page} className="inline-flex min-h-11 shrink-0 items-center rounded-full bg-indigo-700 px-4 text-sm font-semibold text-white hover:bg-indigo-800">Open page</Link>
-        <a href={doc.pdf} target="_blank" rel="noopener" aria-label="Open the PDF" className="grid size-11 shrink-0 place-items-center rounded-full bg-white text-indigo-700 ring-1 ring-slate-900/10"><FileDown className="size-5" aria-hidden /></a>
+        <a {...saveLink(doc.pdf)} aria-label="Download the PDF" title="Download the PDF" className="grid size-11 shrink-0 place-items-center rounded-full bg-white text-indigo-700 ring-1 ring-slate-900/10"><FileDown className="size-5" aria-hidden /></a>
         <button type="button" autoFocus onClick={onClose} aria-label="Close the document" className="grid size-11 shrink-0 place-items-center rounded-full bg-white text-slate-700 ring-1 ring-slate-900/10"><X className="size-5" aria-hidden /></button>
       </div>
       <Paper doc={doc} live className="mx-auto min-h-0 w-full max-w-5xl flex-1 shadow-pop sm:rounded-t-2xl" />

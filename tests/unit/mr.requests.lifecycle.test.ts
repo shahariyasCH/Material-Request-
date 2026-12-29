@@ -162,7 +162,7 @@ test("amend: refusals — draft, wrong person, no reason, nothing changed, bad v
   await refuses(async () => await mr.amendLine(await h.eng(), id, {}, "x"), /Nothing was changed/);
   await refuses(async () => await mr.amendLine(await h.eng(), id, { qty: "10", est_price: "18.0", description: " Cement OPC 50kg " }, "x"), /Nothing was changed/);
   await refuses(async () => await mr.amendLine(await h.eng(), id, { description: "" }, "x"), /^Item description is required\.$/);
-  await refuses(async () => await mr.amendLine(await h.eng(), id, { unit: "bucket" }, "x"), /^Choose a unit\.$/);
+  await refuses(async () => await mr.amendLine(await h.eng(), id, { unit: "crate" }, "x"), /^Choose a unit\.$/);
   for (const qty of [0, -2, "abc"]) await refuses(async () => await mr.amendLine(await h.eng(), id, { qty }, "x"), /^Quantity must be above 0\.$/);
   for (const est_price of [-1, "x"]) await refuses(async () => await mr.amendLine(await h.eng(), id, { est_price }, "x"), /^Estimated unit price cannot be negative\.$/);
   await refuses(async () => await mr.amendLine(await h.ctx("engineer@demo.local", await h.company("AL MANKHOOL")), id, { qty: 2 }, "x"), /Line not found/);

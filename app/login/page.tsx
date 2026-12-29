@@ -4,6 +4,7 @@ import { loginAction } from "@/app/actions";
 import { currentCtx } from "@/lib/auth";
 import { Flash } from "@/components/ui";
 import PasswordField from "@/components/PasswordField";
+import InstallApp from "@/components/InstallApp";
 
 const FLOW = [
   { icon: ClipboardList, title: "Raise an MRF", short: "Request", text: "Site engineers request material or tools, line by line." },
@@ -90,13 +91,14 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
               <label className="label" htmlFor="password">Password</label>
               <PasswordField />
             </div>
-            <button className="btn btn-primary group mt-2 h-12 w-full rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-[15px] shadow-lg shadow-indigo-600/25 hover:from-indigo-500 hover:to-indigo-500" type="submit">
+            <button className="btn btn-primary group mt-2 h-12 w-full rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 text-[15px] text-white shadow-lg shadow-indigo-600/25 hover:from-indigo-500 hover:to-indigo-500" type="submit">
               Sign in <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" aria-hidden />
             </button>
           </form>
           <p className="mt-6 border-t border-slate-100 pt-5 text-xs leading-relaxed text-slate-500">
             No account yet? Ask your Owner/Admin to add you on the Users page.
           </p>
+          <InstallApp className="mt-4 h-12 w-full justify-center rounded-xl" />
         </div>
 
         {/* Phones and tablets: the four steps as a compact strip under the card. */}

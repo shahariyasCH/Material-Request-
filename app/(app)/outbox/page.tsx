@@ -2,12 +2,12 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { requireCtx } from "@/lib/auth";
 import { one } from "@/lib/db";
-import { emailEnabled, outbox } from "@/lib/mail";
+import { canResend, emailEnabled, outbox } from "@/lib/mail";
 import { canSettings, canPage, NO_PAGE } from "@/lib/queries";
 import { fmtDateTime } from "@/lib/time";
 import { Empty, Flash, PageHead } from "@/components/ui";
-import { RotateCw, Send } from "lucide-react";
-import { resendMailAction, testEmailAction } from "@/app/actions";
+import { RotateCw, Send, Trash2 } from "lucide-react";
+import { clearOutboxAction, resendMailAction, testEmailAction } from "@/app/actions";
 
 export default async function OutboxPage({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const ctx = await requireCtx();
@@ -19,6 +19,11 @@ export default async function OutboxPage({ searchParams }: { searchParams: Promi
     <div className="space-y-6">
       <PageHead title="Email Outbox" sub={await emailEnabled() ? "Every email the system sent, with its delivery status." : "Email is OFF (no SMTP settings), so nothing is sent. Every email is still saved here, and its one-click links work — open one to test."}>
         <form action={testEmailAction}><button className="btn" type="submit"><Send className="size-4" aria-hidden />Send test email to me</button></form>
+        {mails.length > 0 && (ctx.who.isAdmin || canSettings(ctx.who)) && (
+          <form action={clearOutboxAction} data-confirm="Remove every email from this list? This cannot be undone. Emails still on their way stay, and so does an LPO email that failed and must be sent again." data-confirm-title="Clear the Outbox" data-confirm-ok="Clear all" data-confirm-tone="danger">
+            <button className="btn btn-danger-ghost" type="submit"><Trash2 className="size-4" aria-hidden />Clear all</button>
+          </form>
+        )}
       </PageHead>
       <Flash sp={sp} />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
@@ -46,7 +51,7 @@ export default async function OutboxPage({ searchParams }: { searchParams: Promi
               <div className="mb-3 border-b border-slate-200 pb-2 text-sm">
                 <div className="font-semibold">{open.subject}</div>
                 <div className="text-slate-500">{open.from_name ? `From ${open.from_name}${open.reply_to ? ` (replies to ${open.reply_to})` : ""} · ` : ""}To {open.intended_to} · {fmtDateTime(open.created_at)} · status: {open.status}{open.error ? ` (${open.error})` : ""}</div>
-                {open.status === "failed" && (
+                {canResend(open) && (
                   <form action={resendMailAction} className="mt-2">
                     <input type="hidden" name="id" value={open.id} />
                     <button className="btn btn-sm" type="submit"><RotateCw className="size-4" aria-hidden />Send again</button>
@@ -55,16 +60,20 @@ export default async function OutboxPage({ searchParams }: { searchParams: Promi
                 {open.attachments && (
                   <div className="mt-1 flex flex-wrap gap-2">
                     {(JSON.parse(open.attachments) as { filename: string }[]).map((f, i) => (
-                      <a key={i} className="link text-xs" href={`/api/pdf/mail/${open.id}?n=${i}`} target="_blank">📎 {f.filename}</a>
+                      ctx.who.isAdmin || canSettings(ctx.who)
+                        ? <a key={i} className="link text-xs" href={`/api/pdf/mail/${open.id}?n=${i}&dl=1`}>📎 {f.filename}</a>
+                        : <span key={i} className="text-xs text-slate-600">📎 {f.filename}</span>
                     ))}
                   </div>
                 )}
               </div>
+              {!open.html ? <Empty>The text of this email was cleared to save space: it was sent more than 60 days ago.</Empty> : <>
               <div className="mb-2 flex gap-2 text-xs max-md:hidden">
                 <Link href={`/outbox?id=${open.id}`} className={`rounded-md px-2 py-1 ${sp.view !== "phone" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700"}`}>Desktop</Link>
                 <Link href={`/outbox?id=${open.id}&view=phone`} className={`rounded-md px-2 py-1 ${sp.view === "phone" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-700"}`}>Phone</Link>
               </div>
               <iframe title="Email" srcDoc={open.html} className={`h-[65vh] rounded border border-slate-200 bg-white ${sp.view === "phone" ? "mx-auto block w-[390px] max-w-full" : "w-full"}`} sandbox="allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation" />
+              </>}
             </div>
           )}
         </section>

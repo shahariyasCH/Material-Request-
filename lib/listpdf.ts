@@ -8,6 +8,7 @@ import { sites, stockSites, storeLimited, type Who } from "./queries";
 import { countBy, defaultFilter, filteredRequests, spend, supplierHistory, tiles } from "./report";
 import { PO_STATUS, REQUEST_STATUS, money, qtyFmt } from "./shared";
 import { fmtDate, fmtDateTime, now, today } from "./time";
+import { toolsOut } from "./tools";
 
 type Col = string | { h: string; right: true };
 type Cell = string | number | null | undefined;
@@ -22,11 +23,12 @@ export const PDF_ROWS = 1000;
 
 function grid(cols: Col[], rows: Cell[][], total?: Cell[]) {
   if (!rows.length) return `<p style="font-size:12px;color:#555;margin:4px 0 0">Nothing to show.</p>`;
+  const many = cols.length > 12, pad = many ? "4px 3px" : "5px 7px"; // a company with many stores: smaller, so no number is cut
   const align = (i: number) => (typeof cols[i] === "string" ? "left" : "right");
   const tr = (r: Cell[], css = "") => `<tr style="break-inside:avoid">${r.map((c, i) =>
-    `<td style="padding:5px 7px;border:1px solid #dbe1ea;text-align:${align(i)};vertical-align:top;${css}">${esc(String(c ?? ""))}</td>`).join("")}</tr>`;
-  const head = cols.map((c, i) => `<th style="padding:6px 7px;border:1px solid #1f3864;background:#1f3864;color:#fff;text-align:${align(i)}">${esc(typeof c === "string" ? c : c.h)}</th>`).join("");
-  return `<table style="border-collapse:collapse;width:100%;font-size:11.5px"><thead><tr>${head}</tr></thead>
+    `<td style="padding:${pad};border:1px solid #dbe1ea;text-align:${align(i)};vertical-align:top;${css}">${esc(String(c ?? ""))}</td>`).join("")}</tr>`;
+  const head = cols.map((c, i) => `<th style="padding:${many ? pad : "6px 7px"};border:1px solid #1f3864;background:#1f3864;color:#fff;text-align:${align(i)}">${esc(typeof c === "string" ? c : c.h)}</th>`).join("");
+  return `<table style="border-collapse:collapse;width:100%;font-size:${many ? 9 : 11.5}px"><thead><tr>${head}</tr></thead>
     <tbody>${rows.map((r) => tr(r)).join("")}${total ? tr(total, "font-weight:bold;background:#eef3fa") : ""}</tbody></table>`;
 }
 
@@ -86,17 +88,16 @@ export async function reportPdf(cid: number, section: string, sp: Params): Promi
     }],
     requests: [filtered, async () => {
       const list = await reqs();
-      return { title: "Requests", html: grid(["MRF", "Project", "Raised by", "Submitted", "Required by", "Status", R("Est. AED")],
-        list.map((x) => [x.number, x.site_name, x.requester_name, fmtDateTime(x.submitted_at), fmtDateTime(x.required_by), REQUEST_STATUS[x.status], money(x.value)]),
-        ["Total", "", "", "", "", "", money(sum(list, "value"))]) };
+      return { title: "Requests", html: grid(["MRF", "Project", "Raised by", "Submitted", "Required by", "Status"],
+        list.map((x) => [x.number, x.site_name, x.requester_name, fmtDateTime(x.submitted_at), fmtDateTime(x.required_by), REQUEST_STATUS[x.status]])) };
     }],
     stale: [asOf, async () => {
       const t = await tiles(cid);
       return { title: `Requests open more than ${t.stale} days`, html: grid(["Request", "Project", "Status", "Submitted"],
         t.staleList.map((r) => [r.number, r.site_name, REQUEST_STATUS[r.status], fmtDateTime(r.submitted_at)])) };
     }],
-    tools: [asOf, async () => ({ title: "Overdue tools", html: grid(["Tool", "Request", "Who has it", "Where", "Due"],
-      (await tiles(cid)).overdue.map((l) => [l.description, l.req_number, l.requester_name, l.issue_location, fmtDate(l.expected_return)])) })],
+    tools: [asOf, async () => ({ title: "Overdue tools", html: grid(["Tool", "Request / issue", "Who has it", "Where", "Due"],
+      (await tiles(cid)).overdue.map((l) => [l.description, l.number, l.holder, l.place, fmtDate(l.expected_return)])) })],
     suppliers: [dated, async () => spendPart("Spend by supplier", "Supplier", (await spend(cid, f)).bySupplier)],
     projects: [dated, async () => spendPart("Spend by project", "Project", (await spend(cid, f)).byProject)],
     months: [dated, async () => spendPart("Spend by month", "Month", (await spend(cid, f)).byMonth)],
@@ -147,14 +148,9 @@ export async function stockPdf(cid: number, section: string, sp: Params, w?: Who
         m.rows.map((x) => [fmtDateTime(x.created_at), x.store_name, x.item_name, x.movement, `${x.qty > 0 ? "+" : ""}${qtyFmt(x.qty)} ${x.unit}`, x.reason, x.user_name])), capped(m.total));
   }
   if (section === "tools-out") {
-    const out = await all<any>(
-      `SELECT l.description, l.unit, l.issued_qty, l.issue_location, l.issued_at, l.expected_return, r.number, r.site_id, s.store_name, u.name requester
-       FROM mr_request_lines l JOIN mr_requests r ON r.id=l.request_id JOIN mr_sites s ON s.id=r.site_id LEFT JOIN users u ON u.id=r.requested_by
-       WHERE r.company_id=? AND l.status='tools_out' ORDER BY l.expected_return, l.id`, cid);
-    const shown = out.filter((o) => seen(o.site_id));
-    const due = (o: any) => `${fmtDate(o.expected_return)}${o.expected_return && o.expected_return < today() ? " (overdue)" : ""}`;
-    return await single("Tools out now", "As of now", grid(["Tool", R("Qty"), "Request", "Requester", "Store", "Issued to", "Issued", "Due back"],
-      shown.map((o) => [o.description, `${qtyFmt(o.issued_qty)} ${o.unit}`, o.number, o.requester, o.store_name, o.issue_location, fmtDate(o.issued_at), due(o)])));
+    const out = await toolsOut(cid, own);
+    return await single("Tools out now", "As of now", grid(["Tool", R("Qty"), "Request / issue", "With", "Where", "Store", "Given out", "Due back"],
+      out.map((o) => [o.description, `${qtyFmt(o.qty)} ${o.unit}`, o.number, o.holder, o.place, o.store_name, fmtDate(o.issued_at), `${fmtDate(o.expected_return)}${o.late ? " (overdue)" : ""}`])));
   }
   if (section === "expiring") {
     const days = await autoSetting(cid, "auto_expiry_days") || 30;

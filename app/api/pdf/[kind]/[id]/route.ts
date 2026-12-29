@@ -1,12 +1,16 @@
+import fs from "node:fs";
+import path from "node:path";
 import { currentCtx } from "@/lib/auth";
-import { one } from "@/lib/db";
+import { UPLOAD_DIR, one } from "@/lib/db";
 import { getGin, ginHtml } from "@/lib/gin";
 import { getGrn, grnHtml } from "@/lib/grn";
 import { reportPdf, stockPdf } from "@/lib/listpdf";
-import { lpoHtml } from "@/lib/lpo";
+import { lpoDoc, lpoHtml } from "@/lib/lpo";
+import type { LpoDoc } from "@/lib/lpo-pdf";
+import { UPLOAD_TYPES } from "@/lib/mail";
 import { mrfFooter, mrfHtml } from "@/lib/mrf";
 import type { PdfOptions } from "@/lib/pdf";
-import { htmlToPdf } from "@/lib/pdf";
+import { canMakePdf, drawnPdf, filePdf, printPage } from "@/lib/pdf";
 import { canPage, canSeeLpo, canSeePos, canSeeRequest, canSettings, getPo, getRequest, requestRef } from "@/lib/queries";
 
 const safe = (s: string) => `${s.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "")}.pdf`;
@@ -19,12 +23,18 @@ const safe = (s: string) => `${s.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "
  */
 export async function GET(req: Request, { params }: { params: Promise<{ kind: string; id: string }> }) {
   const ctx = await currentCtx();
-  if (!ctx) return new Response("Sign in first.", { status: 401 });
+  const asked = new URL(req.url).searchParams;
+  if (!ctx) {
+    // A person whose sign-in has ended goes to the sign-in page, not to a page with nothing but this text.
+    if (asked.get("view") !== "1" && /text\/html/.test(req.headers.get("accept") || "")) return new Response(null, { status: 303, headers: { Location: "/login", "Cache-Control": "no-store" } });
+    return new Response("Sign in first.", { status: 401 });
+  }
   const { kind, id } = await params;
   const n = Number(id);
   let html = "";
   let name = "";
   let o: PdfOptions = {};
+  let lpo: LpoDoc | undefined; // an LPO is drawn by the app itself, also without Chrome
   if (kind === "request") {
     const r = await getRequest(n, ctx.cid);
     if (!r || !canSeeRequest(ctx.who, r)) return new Response("Not found", { status: 404 });
@@ -41,6 +51,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ kind: st
     const po = await getPo(n, ctx.cid);
     if (!po || !canSeeLpo(ctx.who)) return new Response("Not found", { status: 404 });
     html = await lpoHtml(po.id, ctx.cid);
+    lpo = (await lpoDoc(po.id, ctx.cid)) ?? undefined;
     name = safe(po.number);
   } else if (kind === "grn") {
     const g = await getGrn(n, ctx.cid);
@@ -61,7 +72,17 @@ export async function GET(req: Request, { params }: { params: Promise<{ kind: st
     const m = await one<any>("SELECT attachments FROM mr_mail_log WHERE id=?", n);
     const file = m?.attachments ? JSON.parse(m.attachments)[Number(new URL(req.url).searchParams.get("n") || 0)] : null;
     if (!file) return new Response("Not found", { status: 404 });
+    if (file.upload) {
+      // An uploaded invoice went with the email: the file itself, under the same rules as when it is sent (lib/mail.ts).
+      const p = /^[\w.-]+$/.test(file.upload) ? path.join(UPLOAD_DIR, file.upload) : "";
+      if (!p || !fs.existsSync(p)) return new Response("Not found", { status: 404 });
+      const as = String(file.filename).replace(/[^\w.-]+/g, "-").replace(/^[-.]+/, "") || path.basename(p);
+      return new Response(new Uint8Array(fs.readFileSync(p)), { headers: {
+        "Content-Type": UPLOAD_TYPES[path.extname(p).toLowerCase()] || "application/octet-stream", "Content-Disposition": `attachment; filename="${as}"`,
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
+    }
     html = file.html;
+    lpo = file.lpo;
     name = safe(String(file.filename).replace(/\.pdf$/i, ""));
     o = { landscape: file.landscape, footer: file.footer };
   } else return new Response("Not found", { status: 404 });
@@ -70,14 +91,19 @@ export async function GET(req: Request, { params }: { params: Promise<{ kind: st
     const page = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=${width}"><title>${name}</title><style>html{background:#fff}body{margin:0;padding:28px 32px;box-sizing:border-box}</style></head><body>${html}</body></html>`;
     return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, max-age=30", "X-Content-Type-Options": "nosniff" } });
   }
-  const pdf = await htmlToPdf(html, name, o);
+  // Without Chrome (shared hosting) the app draws the PDF itself. Only opened, not saved: the phone page, with a button that saves the PDF.
+  const url = new URL(req.url);
+  const save = url.searchParams.get("dl") === "1";
+  let pdf = !canMakePdf() && !save ? null : await filePdf({ filename: name, html, ...o, lpo });
+  // An LPO without its own drawing (an email from before it) keeps the print page: its paper is made for a browser.
+  if (!pdf && save && html && !/LOCAL PURCHASE ORDER/.test(html)) pdf = await drawnPdf(html, name, o);
   if (!pdf) {
-    // No Chrome on the server (e.g. shared hosting): open the same document as a page that prints itself, so "Save as PDF" still works.
-    if (!html) return new Response("PDF could not be made: no Chrome or Edge was found on the server (set MR_CHROME_PATH).", { status: 503 });
-    const page = `${html}<script>addEventListener("load",()=>setTimeout(()=>print(),300))</script>`;
-    return new Response(page, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
+    const dl = new URLSearchParams(url.searchParams);
+    dl.set("dl", "1");
+    const page = printPage(html || "<p>This document cannot be shown here. Please go back to the app and open it from there.</p>", name, o, html && !save ? `${url.pathname}?${dl}` : undefined);
+    return new Response(page, { status: html ? 200 : 503, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" } });
   }
   return new Response(new Uint8Array(pdf), {
-    headers: { "Content-Type": "application/pdf", "Content-Disposition": `${new URL(req.url).searchParams.get("dl") === "1" ? "attachment" : "inline"}; filename="${name}"`, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
+    headers: { "Content-Type": "application/pdf", "Content-Disposition": `${save ? "attachment" : "inline"}; filename="${name}"`, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
   });
 }

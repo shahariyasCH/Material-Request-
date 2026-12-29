@@ -14,8 +14,7 @@ export default function LiveUpdates({ version }: { version: string }) {
   const router = useRouter();
   const seen = useRef(version);
   const dirty = useRef(false);
-  const latest = useRef(version);
-  const dismissed = useRef("");
+  const dismissed = useRef(false); // "Dismiss" holds until the form is sent or the page changes
   const pathname = usePathname();
   const [waiting, setWaiting] = useState(false);
   const [, startTransition] = useTransition();
@@ -29,11 +28,11 @@ export default function LiveUpdates({ version }: { version: string }) {
   // The page was drawn again (own action, navigation or refresh): that version is now on screen.
   useEffect(() => { seen.current = version; setWaiting(false); }, [version]);
   // Another page: whatever was half-typed on the last one is gone.
-  useEffect(() => { dirty.current = false; setWaiting(false); }, [pathname]);
+  useEffect(() => { dirty.current = false; dismissed.current = false; setWaiting(false); }, [pathname]);
 
   useEffect(() => {
     const onInput = (e: Event) => { if ((e.target as HTMLElement)?.closest?.("main form, [role=dialog] form")) dirty.current = true; };
-    const clear = () => { dirty.current = false; };
+    const clear = () => { dirty.current = false; dismissed.current = false; };
     document.addEventListener("input", onInput);
     document.addEventListener("submit", clear);
     return () => { document.removeEventListener("input", onInput); document.removeEventListener("submit", clear); };
@@ -42,7 +41,7 @@ export default function LiveUpdates({ version }: { version: string }) {
   useEffect(() => {
     let stopped = false, busy = false;
     const check = async () => {
-      if (stopped || busy || document.hidden) return;
+      if (stopped || busy || document.hidden || document.querySelector('button[aria-busy="true"]')) return; // a save is on its way: its answer redraws the page
       busy = true;
       try {
         const res = await fetch("/api/live", { cache: "no-store" });
@@ -50,8 +49,7 @@ export default function LiveUpdates({ version }: { version: string }) {
         const { v } = await res.json();
         if (!stopped && v && v !== seen.current) {
           const dialog = !!document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]');
-          latest.current = v;
-          if (dirty.current || dialog) { if (dismissed.current !== v) setWaiting(true); }
+          if (dirty.current || dialog) { if (!dismissed.current) setWaiting(true); }
           else { seen.current = v; refresh(); }
         }
       } catch { /* server restarting or Wi-Fi gone: try again next time */ } finally { busy = false; }
@@ -65,10 +63,10 @@ export default function LiveUpdates({ version }: { version: string }) {
 
   if (!waiting) return null;
   return (
-    <div role="status" className="fixed inset-x-4 bottom-[calc(var(--tabbar)+1rem)] z-50 mx-auto flex max-w-md items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-xl print:hidden">
+    <div role="status" className="fixed inset-x-4 top-3 z-50 mx-auto flex lg:top-auto lg:bottom-4 max-w-md items-center gap-3 rounded-xl bg-slate-900 px-4 py-3 text-sm text-white shadow-xl print:hidden">
       <span className="flex-1">Something changed while you were typing. Save your form first, or update now.</span>
       <button type="button" className="flex items-center gap-1.5 rounded-lg bg-white px-3 py-2.5 font-medium text-slate-900" onClick={refresh}><RefreshCw className="size-4" aria-hidden />Update</button>
-      <button type="button" className="tap" aria-label="Dismiss" onClick={() => { dismissed.current = latest.current; setWaiting(false); }}><X className="size-4" aria-hidden /></button>
+      <button type="button" className="tap" aria-label="Dismiss" onClick={() => { dismissed.current = true; setWaiting(false); }}><X className="size-4" aria-hidden /></button>
     </div>
   );
 }

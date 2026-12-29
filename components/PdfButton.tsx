@@ -5,7 +5,7 @@ import { Download, LoaderCircle } from "lucide-react";
 /** The size used inside list rows: small on a computer, finger-size on a phone. */
 const ROW = "btn btn-sm md:h-7 md:px-2 md:text-xs";
 
-/** Small button that saves a PDF. `href` is an /api/pdf address; `name` says what it is ("MRF-JVC-2026-0001"). */
+/** Small button that saves a PDF: one tap and the download starts. `href` is an /api/pdf address; `name` says what it is ("MRF-JVC-2026-0001"). */
 export default function PdfButton({ href, name, label = "PDF", row, className = row ? ROW : "btn btn-sm" }: { href: string; name: string; label?: string; row?: boolean; className?: string }) {
   // Making a PDF takes a second or two: show that the tap worked, and ignore a second tap meanwhile.
   const [busy, setBusy] = useState(false);

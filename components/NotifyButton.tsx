@@ -2,12 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { Bell, BellOff, BellRing } from "lucide-react";
+import { standalone } from "./InstallApp";
+import { isIosDevice } from "@/lib/install";
 
 type State = "loading" | "unsupported" | "ios-install" | "denied" | "off" | "on";
 
-const standalone = () =>
-  window.matchMedia("(display-mode: standalone)").matches || (navigator as unknown as { standalone?: boolean }).standalone === true;
-const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+const isIos = () => isIosDevice(navigator.userAgent, navigator.maxTouchPoints);
 
 function keyBytes(b64: string): Uint8Array<ArrayBuffer> {
   const s = atob((b64 + "=".repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
@@ -74,36 +74,27 @@ function usePush() {
       setState("off");
     } finally { setBusy(false); }
   }
-  async function test() {
-    setBusy(true);
-    const r = await post({ action: "test" }).catch(() => ({ message: "Could not reach the app." }));
-    setMsg(r.message || ""); setBusy(false);
-  }
-  return { state, busy, msg, turnOn, turnOff, test };
+  return { state, busy, msg, turnOn, turnOff };
 }
 
-/** Home screen card: shown only while this phone can get notifications but has not turned them on. */
+/** Home screen card: shown only while this phone can get notifications but has not turned them on. An iPhone must install the app first: InstallBanner says how. */
 export function NotifyBanner() {
   const p = usePush();
-  if (p.state !== "off" && p.state !== "ios-install") return null;
+  if (p.state !== "off") return null;
   return (
-    <section className="card flex items-center gap-4">
-      <span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-amber-50 text-amber-700"><BellRing className="size-6" aria-hidden /></span>
+    <section className="card flex items-center gap-3 max-lg:py-3">
+      <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-amber-50 text-amber-700"><BellRing className="size-6" aria-hidden /></span>
       <div className="min-w-0 flex-1">
-        <h2 className="font-semibold text-slate-900">Get alerts on this phone</h2>
-        <p className="text-sm text-slate-600">
-          {p.state === "ios-install"
-            ? "First add the app to your Home Screen (Share → Add to Home Screen), open it from there, then turn alerts on."
-            : "Approvals and updates pop up like a message. Free, no WhatsApp needed."}
-        </p>
+        <h2 className="font-semibold text-slate-900">Phone alerts</h2>
+        <p className="text-sm text-slate-600">Tells you when you have work.</p>
         {p.msg && <p role="alert" className="mt-1 text-sm text-rose-700">{p.msg}</p>}
       </div>
-      {p.state === "off" && <button type="button" onClick={p.turnOn} disabled={p.busy} className="btn btn-primary shrink-0">{p.busy ? "…" : "Turn on"}</button>}
+      <button type="button" onClick={p.turnOn} disabled={p.busy} className="btn btn-primary shrink-0">{p.busy ? "…" : "Turn on"}</button>
     </section>
   );
 }
 
-/** Settings row (gear sheet, account menu): on / off for this phone, and a test. */
+/** Settings row (gear sheet, account menu): on / off for this phone. */
 export default function NotifyButton() {
   const p = usePush();
   if (p.state === "loading") return null;
@@ -123,7 +114,6 @@ export default function NotifyButton() {
         {p.state === "off" && <button type="button" onClick={p.turnOn} disabled={p.busy} className="btn btn-sm btn-primary">Turn on</button>}
         {p.state === "on" && <button type="button" onClick={p.turnOff} disabled={p.busy} className="btn btn-sm">Turn off</button>}
       </div>
-      {p.state === "on" && <button type="button" onClick={p.test} disabled={p.busy} className="btn btn-sm w-full justify-center">Send a test notification</button>}
       {p.msg && <p role="status" className="text-xs text-slate-600">{p.msg}</p>}
     </div>
   );

@@ -16,8 +16,8 @@ const LIVE = "p.status NOT IN ('draft','rejected','cancelled')";
 async function priceRows(cid: number) {
   return await all<any>(
     `SELECT pl.item_id, pl.description, pl.unit, pl.unit_price, p.id po_id, p.number po_number, p.supplier_id, sp.name supplier_name,
-       COALESCE(p.sent_at, p.decided_at, p.created_at) dt
-     FROM mr_po_lines pl JOIN mr_pos p ON p.id=pl.po_id JOIN co_suppliers sp ON sp.id=p.supplier_id
+       COALESCE(p.sent_at, p.decided_at, p.created_at) dt, it.unit item_unit
+     FROM mr_po_lines pl JOIN mr_pos p ON p.id=pl.po_id JOIN co_suppliers sp ON sp.id=p.supplier_id LEFT JOIN mr_items it ON it.id=pl.item_id
      WHERE p.company_id=? AND ${LIVE} AND pl.unit_price > 0
      ORDER BY dt DESC, pl.id DESC`, cid,
   );
@@ -35,7 +35,7 @@ export async function adviceFor(cid: number, lines: LineKey[]): Promise<Record<s
     const seen = new Set<number>();
     const quotes: Quote[] = [];
     for (const r of rows) {
-      const same = (itemId && Number(r.item_id) === itemId) || (norm(r.description) === name && norm(r.unit) === unit);
+      const same = norm(r.unit) === unit && ((itemId && Number(r.item_id) === itemId) || norm(r.description) === name); // a price per wheelbarrow is not a price per m³
       if (!same || seen.has(r.supplier_id)) continue; // newest first: the first row of a supplier is its latest price
       seen.add(r.supplier_id);
       quotes.push({ supplier_id: r.supplier_id, supplier_name: r.supplier_name, unit_price: Number(r.unit_price), po_id: r.po_id, po_number: r.po_number, date: String(r.dt || "").slice(0, 10) });
@@ -77,7 +77,7 @@ export async function itemQuotes(cid: number): Promise<Record<number, Quote[]>> 
   const seen = new Set<string>();
   for (const r of await priceRows(cid)) {
     const id = Number(r.item_id);
-    if (!id || seen.has(`${id}:${r.supplier_id}`)) continue;
+    if (!id || norm(r.unit) !== norm(r.item_unit || r.unit) || seen.has(`${id}:${r.supplier_id}`)) continue;
     seen.add(`${id}:${r.supplier_id}`);
     (out[id] ||= []).push({ supplier_id: r.supplier_id, supplier_name: r.supplier_name, unit_price: Number(r.unit_price), po_id: r.po_id, po_number: r.po_number, date: String(r.dt || "").slice(0, 10) });
   }

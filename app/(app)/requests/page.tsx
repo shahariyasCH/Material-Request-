@@ -29,7 +29,8 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
     ...(keeperIds.length
       ? (await all<any>(
           `SELECT DISTINCT r.id FROM mr_requests r JOIN mr_request_lines l ON l.request_id=r.id
-           WHERE r.company_id=? AND r.is_draft=0 AND r.closed_at IS NULL AND l.status IN ('approved_stock_check','in_stock','delivered','tools_out')
+           WHERE r.company_id=? AND r.is_draft=0 AND r.closed_at IS NULL AND (l.status IN ('approved_stock_check','in_stock','delivered','tools_out')
+             OR (l.status='partially_delivered' AND l.is_tool=0 AND COALESCE(l.received_qty,0) > COALESCE(l.issued_qty,0)))
            AND r.site_id IN (${keeperIds.map(() => "?").join(",")})`,
           ctx.cid, ...keeperIds,
         )).map((r) => r.id)
@@ -59,7 +60,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
      JOIN users u ON u.id=r.requested_by WHERE ${where} ORDER BY COALESCE(r.submitted_at, r.created_at) DESC LIMIT 2000`, ...args,
   );
   const lines = reqs.length
-    ? await all<any>(`SELECT request_id, status, qty, est_price, description FROM mr_request_lines WHERE request_id IN (${reqs.map(() => "?").join(",")})`, ...reqs.map((r) => r.id))
+    ? await all<any>(`SELECT request_id, status, description FROM mr_request_lines WHERE request_id IN (${reqs.map(() => "?").join(",")})`, ...reqs.map((r) => r.id))
     : [];
   // Which requests have a purchase order, and whether one still waits for purchase approval
   const orders = new Map<number, boolean>((await all<any>(
@@ -72,7 +73,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
   if (canSeePos(w) || isStoreKeeper(w)) {
     if (canSeeLpo(w)) addDocs("po", await all<any>(`SELECT DISTINCT l.request_id, p.id, p.number FROM mr_pos p JOIN mr_po_lines pl ON pl.po_id=p.id JOIN mr_request_lines l ON l.id=pl.request_line_id
       WHERE p.company_id=? AND p.status NOT IN ('draft','rejected','cancelled') ORDER BY p.id`, ctx.cid));
-    addDocs("grn", await all<any>(`SELECT DISTINCT l.request_id, g.id, g.number FROM mr_grns g JOIN mr_grn_lines gl ON gl.grn_id=g.id JOIN mr_po_lines pl ON pl.id=gl.po_line_id
+    if (canSeePos(w)) addDocs("grn", await all<any>(`SELECT DISTINCT l.request_id, g.id, g.number FROM mr_grns g JOIN mr_grn_lines gl ON gl.grn_id=g.id JOIN mr_po_lines pl ON pl.id=gl.po_line_id
       JOIN mr_request_lines l ON l.id=pl.request_line_id WHERE g.company_id=? ORDER BY g.id`, ctx.cid));
   }
   addDocs("gin", await all<any>("SELECT request_id, id, number FROM mr_gins WHERE company_id=? ORDER BY id", ctx.cid));
@@ -87,7 +88,7 @@ export default async function RequestsPage({ searchParams }: { searchParams: Pro
     return {
       id: r.id, ref: requestRef(r), site_name: r.site_name, type: r.type, items: ls.map((l) => l.description).join(", "), lines: ls.length,
       requester_name: r.requester_name, required_by: r.required_by, submitted: r.submitted_at || r.created_at,
-      value: ls.reduce((s, l) => s + l.qty * l.est_price, 0), status,
+      status,
       progress: p && { steps: p.steps.map((s) => s.label), at: p.at, next: p.next },
       docs: r.is_draft ? [] : [{ kind: "request" as const, id: r.id, number: requestRef(r) }, ...(docs.get(r.id) || [])],
       overdue: r.required_by < t && !["closed", "cancelled", "rejected", "ready_to_close"].includes(status),

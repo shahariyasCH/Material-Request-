@@ -107,7 +107,8 @@ body { position: relative; background: var(--page-bg); color: #0f172a; font-feat
 .blink { animation: mr-blink 1.1s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .blink { animation: none; } }
 @keyframes overlay-in { from { opacity: 0 } to { opacity: 1 } }
-@keyframes content-in { from { opacity: 0; transform: translate(-50%, -48%) scale(.97) } to { opacity: 1; transform: translate(-50%, -50%) scale(1) } }
+/* The box is centred with "translate" (Tailwind); the animation must not move it a second time. */
+@keyframes content-in { from { opacity: 0; transform: translateY(2%) scale(.97) } to { opacity: 1; transform: none } }
 @keyframes drawer-in { from { transform: translateX(-100%) } to { transform: translateX(0) } }
 .anim-overlay { animation: overlay-in 150ms ease-out; }
 .anim-content { animation: content-in 160ms cubic-bezier(.16, 1, .3, 1); }
@@ -180,10 +181,12 @@ body { position: relative; background: var(--page-bg); color: #0f172a; font-feat
   body:has(main :is(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea):focus) .tabbar { visibility: hidden; }
 }
 @media (max-width: 767px) {
-  .form-actions { position: sticky; bottom: var(--tabbar); z-index: 20; margin-left: -16px; margin-right: -16px; padding: 10px 16px;
+  /* The bar must not move while a finger is down: leaving a box re-draws the page in the middle of the tap, and the tap
+     would land on nothing. So it slides away at once while typing, and only comes back a moment after. */
+  .form-actions { position: sticky; bottom: var(--tabbar); transition: bottom .15s ease .4s; z-index: 20; margin-left: -16px; margin-right: -16px; padding: 10px 16px;
     background: rgb(255 255 255 / .96); border-top: 1px solid var(--color-slate-200); }
   .form-actions .btn { flex: 1 1 0; }
-  body:has(main :is(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea):focus) .form-actions { position: static; }
+  body:has(main :is(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea):focus) .form-actions { bottom: -400px; transition: none; }
 }
 
 @media print {
@@ -239,7 +242,8 @@ button[aria-busy="true"]::after { content: ""; position: absolute; inset: 0; mar
 @media (max-width: 1023px) {
   main:has(.bottom-action) ~ .agent-fab { bottom: calc(5.25rem + env(safe-area-inset-bottom)); }
   main:has(.form-actions) ~ .agent-fab { bottom: calc(var(--tabbar) + 5.5rem); }
-  body:has(main :is(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea):focus) .agent-fab { visibility: hidden; }
+  body:has(main :is(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea):focus) .agent-fab { visibility: hidden; transition: none; }
+  .agent-fab { transition: visibility 0s .4s; } /* back only after the tap is over, never under the finger */
 }
 .agent-stage {
   position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; outline: none;

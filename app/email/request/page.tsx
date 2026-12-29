@@ -3,7 +3,7 @@ import { emailRequestDecisionAction } from "@/app/actions";
 import { one } from "@/lib/db";
 import { checkLink } from "@/lib/mail";
 import { getLines, getRequest, userById } from "@/lib/queries";
-import { money, qtyFmt } from "@/lib/shared";
+import { qtyFmt } from "@/lib/shared";
 import { fmtDateTime } from "@/lib/time";
 import { Flash } from "@/components/ui";
 import EmailShell from "@/components/EmailShell";
@@ -29,8 +29,8 @@ export default async function EmailRequestPage({ searchParams }: { searchParams:
       {!pending.length ? <p className="text-sm">Nothing on this request is waiting for approval any more.</p> : (
         <>
           <table className="tbl mb-4">
-            <thead><tr><th>#</th><th>Item</th><th>Qty</th><th className="text-right">Est. AED</th></tr></thead>
-            <tbody>{pending.map((l) => <tr key={l.id}><td>{l.line_no}</td><td>{l.description}<div className="text-xs text-slate-500">{[l.location_of_use, l.purpose].filter(Boolean).join(" · ")}</div></td><td>{qtyFmt(l.qty)} {l.unit}</td><td className="text-right">{money(l.qty * l.est_price)}</td></tr>)}</tbody>
+            <thead><tr><th>#</th><th>Item</th><th>Qty</th></tr></thead>
+            <tbody>{pending.map((l) => <tr key={l.id}><td>{l.line_no}</td><td>{l.description}<div className="text-xs text-slate-500">{[l.location_of_use, l.purpose].filter(Boolean).join(" · ")}</div></td><td>{qtyFmt(l.qty)} {l.unit}</td></tr>)}</tbody>
           </table>
           <form action={emailRequestDecisionAction} className="space-y-3">
             <input type="hidden" name="t" value={sp.t} /><input type="hidden" name="a" value={reject ? "reject" : "approve"} />

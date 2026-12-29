@@ -228,7 +228,7 @@ test("createPo: lines not yet at “to buy” are refused (draft, waiting for st
 test("createPo direct purchase: typed lines checked, numbered in errors", async () => {
   const d = (x: Record<string, unknown>) => [{ description: "Safety gloves", unit: "pair", qty: 10, unit_price: 5, ...x }];
   await refuses(async () => await raise(d({ unit: "" })), /^Direct line 1 \(Safety gloves\): choose a unit\.$/);
-  await refuses(async () => await raise(d({ unit: "bucket" })), /choose a unit/);
+  await refuses(async () => await raise(d({ unit: "crate" })), /choose a unit/);
   await refuses(async () => await raise(d({ qty: 0 })), /Direct line 1 \(Safety gloves\): PO quantity must be above 0/);
   await refuses(async () => await raise(d({ qty: -1 })), /PO quantity must be above 0/);
   await refuses(async () => await raise(d({ unit_price: 0 })), /a unit price in AED is required/);

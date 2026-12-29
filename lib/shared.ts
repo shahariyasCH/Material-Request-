@@ -5,7 +5,7 @@ export const AGENT_NAME = "Madhralwadhi";
 /** The agent doing one job, as shown in histories and emails: "Madhralwadhi (stock check)". */
 export const agentAs = (job: string) => `${AGENT_NAME} (${job})`;
 
-export const UNITS = ["pcs", "bag", "roll", "ton", "kg", "m", "m²", "m³", "ltr", "set", "box", "pail", "drum", "sheet", "length", "pair", "lot"];
+export const UNITS = ["pcs", "bag", "roll", "ton", "kg", "m", "m²", "m³", "ltr", "set", "box", "pail", "bucket", "yard", "wheelbarrow", "drum", "sheet", "length", "pair", "lot"];
 
 // The flow: submitted → stock check → (in stock: ready to issue) or (low stock: ONE approval to buy) → LPO emailed to the
 // supplier and Accounts → proforma invoice → Accounts pays → delivered → issue to site (optional) → closed.
@@ -66,7 +66,7 @@ export const PAGES: Record<string, string> = {
   pos: "Purchase Orders",
   accounts: "Accounts",
   receiving: "Receiving",
-  issue: "Issue to Site",
+  issue: "Issue to Site and Tools",
   suppliers: "Suppliers",
   stock: "Stock",
   reports: "History & Reports",

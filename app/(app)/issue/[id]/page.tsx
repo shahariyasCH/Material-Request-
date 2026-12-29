@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { requireCtx } from "@/lib/auth";
-import { canPage, getLines, getRequest, keepsSite, NO_PAGE, requestRef } from "@/lib/queries";
+import { canPage, getLines, getRequest, keepsSite, NO_PAGE, readyQty, requestRef } from "@/lib/queries";
 import { REQUEST_TYPE } from "@/lib/shared";
 import { Empty, Flash, PageHead } from "@/components/ui";
 import IssueForm from "@/components/IssueForm";
@@ -15,7 +15,7 @@ export default async function IssueRequestPage({ params, searchParams }: { param
   if (!req) notFound();
   // The store keeper of the site (or a manager) issues; the menu page can be ticked off, the request link still works.
   if (!keepsSite(w, req.site_id)) redirect(canPage(w, "issue") ? "/issue?err=Only the store keeper of this site, or a manager, can issue." : NO_PAGE);
-  const lines = (await getLines(req.id)).filter((l) => ["in_stock", "delivered"].includes(l.status));
+  const lines = (await getLines(req.id)).filter((l) => readyQty(l) > 0);
   const open = !req.is_draft && !req.closed_at && !req.cancelled_at;
 
   return (

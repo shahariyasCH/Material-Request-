@@ -67,7 +67,7 @@ export default function Combo(props: {
           aria-activedescendant={showing && active >= 0 ? `${listId}-${active}` : undefined} aria-label={props["aria-label"]}
           autoComplete="off" autoCorrect="off" spellCheck={false} required={props.required} placeholder={props.placeholder}
           className={`input ${options.length ? "pr-11" : ""}`} value={value}
-          onChange={(e) => { set(e.target.value); setTyped(true); setActive(-1); setOpen(true); }}
+          onChange={(e) => { set(e.target.value); setTyped(true); setActive(-1); setOpen(document.activeElement === input.current); }}
           onFocus={show} onClick={() => { if (!open) show(); }} onKeyDown={onKey} />
         {options.length > 0 && (
           <button type="button" tabIndex={-1} aria-label={showing ? "Hide the list" : "Show the list"}

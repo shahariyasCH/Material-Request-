@@ -1,9 +1,12 @@
-import { freshDb, helpers, refuses } from "./_setup";
+import { TEST_DIR, freshDb, helpers, refuses } from "./_setup";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { all, one, run, val } from "../../lib/db";
 import * as mr from "../../lib/mr";
 import * as q from "../../lib/queries";
+import { filePdf } from "../../lib/pdf";
 import * as notify from "../../lib/notify";
 import { daysFromToday, year } from "../../lib/time";
 
@@ -604,4 +607,42 @@ test("over-limit tool request raised by the only purchase approver: nobody gets 
   assert.deepEqual(await links("request", big), []);
   // Actual wording (it says "request approver" although the decider here is the purchase approver).
   assert.match(r.notice!, /No approval email sent: the only request approver is the person who raised it/);
+});
+
+test("LPO emails always carry the LPO PDF, with or without Chrome on the server", async () => {
+  const h = await setup();
+  const { po } = await h.requestPo(await h.coord(), { cc_emails: "pm@ainalreempro.com" });
+  const keep = process.env.MR_CHROME_PATH;
+  const fake = path.join(TEST_DIR, "chrome.exe");
+  fs.writeFileSync(fake, "");
+  const send = async (chrome: string) => {
+    process.env.MR_CHROME_PATH = chrome;
+    const m = await lastId();
+    await notify.notifyPoToSupplier(h.madar, po);
+    await notify.notifyPoToAccounts(h.madar, po);
+    await notify.notifyPoCc(h.madar, po);
+    const [supplier, accounts, cc] = await since(m);
+    return { supplier, accounts, cc };
+  };
+  try {
+    const w = await send(fake);
+    assert.match(w.supplier.html, /our Local Purchase Order <b>[^<]+<\/b> attached/);
+    assert.match(w.supplier.html, /LOCAL PURCHASE ORDER/);
+    assert.match(w.cc.html, /The LPO is attached\./);
+    for (const x of [w.accounts, w.cc]) assert.doesNotMatch(x.html, /LOCAL PURCHASE ORDER|is below/);
+    const n = await send("off");
+    assert.match(n.supplier.html, /LOCAL PURCHASE ORDER[\s\S]*Binding wire/);
+    for (const x of Object.values(n)) {
+      assert.match(x.html, /attached/);
+      assert.doesNotMatch(x.html, / below[.,<]/);
+      const [file] = JSON.parse((await one<any>("SELECT attachments FROM mr_mail_log WHERE id=?", x.id)).attachments);
+      assert.match(file.filename, /^LPO-.*\.pdf$/);
+      const pdf = await filePdf(file);
+      assert.equal(pdf!.subarray(0, 5).toString(), "%PDF-");
+    }
+    // Only the supplier's email is tied to the LPO (its failure is written there).
+    assert.deepEqual([n.supplier.po_id, n.accounts.po_id, n.cc.po_id], [po, null, null]);
+  } finally {
+    if (keep === undefined) delete process.env.MR_CHROME_PATH; else process.env.MR_CHROME_PATH = keep;
+  }
 });

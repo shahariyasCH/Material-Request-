@@ -13,7 +13,7 @@ const blank = (): Line => ({ description: "", unit: "pcs", qty: "", est_price: "
 type Kind = "material" | "tool" | "mixed";
 
 export default function RequestForm(props: {
-  id?: number; sites: { id: number; name: string; code: string; store: string }[]; zones: Record<number, string[]>; items: { name: string; tool: boolean }[];
+  id?: number; sites: { id: number; name: string; code: string; store: string }[]; zones: Record<number, string[]>; items: { name: string; tool: boolean; units: string[] }[];
   stock: { name: string; unit: string; free: Record<number, number> }[];
   header?: Record<string, any>; lines?: Partial<Line>[];
   /** The requester's position, from their account (Users page). Shown, not typed. */
@@ -31,12 +31,18 @@ export default function RequestForm(props: {
     const hits = props.items.filter((x) => x.name.trim().toLowerCase() === name.trim().toLowerCase());
     return hits.length === 1 ? hits[0].tool : undefined;
   };
+  /** The unit(s) the store counts this item in; empty when it is not on the Stock list. Stock is only found in the same unit. */
+  const unitsOf = (name: string) => props.items.filter((x) => x.name.trim().toLowerCase() === name.trim().toLowerCase()).flatMap((x) => x.units).filter((u) => UNITS.includes(u));
   /** Going to Material + Tools keeps what each line was; a name on the Stock list knows its own kind. */
   const changeType = (next: Kind) => {
     if (next === "mixed") setLines((ls) => ls.map((l) => ({ ...l, is_tool: known(l.description) ?? isTool(l) })));
     setType(next);
   };
-  const describe = (i: number, v: string) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, description: v, is_tool: known(v) ?? l.is_tool } : l)));
+  const describe = (i: number, v: string) => setLines((ls) => ls.map((l, j) => {
+    if (j !== i) return l;
+    const units = unitsOf(v);
+    return { ...l, description: v, is_tool: known(v) ?? l.is_tool, unit: !units.length || units.includes(l.unit) ? l.unit : units[0] };
+  }));
   /** A tool typed on a material request (or the other way round): offer the request type that holds both. */
   const kindNote = (l: Line) => {
     const k = known(l.description);
@@ -45,6 +51,17 @@ export default function RequestForm(props: {
       <p role="status" className="mt-1 rounded-md bg-sky-50 px-2 py-1 text-xs text-sky-900 ring-1 ring-sky-600/20">
         {l.description.trim()} is a {k ? "tool" : "material"}, not a {k ? "material" : "tool"}.{" "}
         <button type="button" className="font-semibold underline" onClick={() => changeType("mixed")}>Change this request to Material + Tools</button>
+      </p>
+    );
+  };
+  /** Another unit than the store's would miss the stock and go to buying: say so, and put it right in one tap. */
+  const unitNote = (l: Line, i: number) => {
+    const units = unitsOf(l.description);
+    if (!units.length || units.includes(l.unit)) return null;
+    return (
+      <p role="status" className="mt-1 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-900 ring-1 ring-amber-600/20">
+        The store counts this in {units.join(" or ")}.{" "}
+        <button type="button" className="font-semibold underline" onClick={() => set(i, "unit", units[0])}>Use {units[0]}</button>
       </p>
     );
   };
@@ -158,6 +175,7 @@ export default function RequestForm(props: {
                   <select id={`u${i}`} className="input" value={l.unit} onChange={(e) => set(i, "unit", e.target.value)}>
                     {UNITS.map((u) => <option key={u}>{u}</option>)}
                   </select>
+                  {unitNote(l, i)}
                 </div>
                 <div className="lg:col-span-2">
                   <label className="label" htmlFor={`q${i}`}>Quantity *</label>

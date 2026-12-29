@@ -16,7 +16,7 @@ export default async function NewPoPage({ searchParams }: { searchParams: Promis
     <div>
       <PageHead title="New purchase order (LPO)" sub="Pick “Approved – to buy” lines from requests, or add items bought directly for the store. It needs the purchase approver's OK before it goes to the supplier." />
       <Flash sp={sp} />
-      <PoForm key={siteId} siteId={siteId} sites={d.sites} candidates={d.candidates} suppliers={d.suppliers} selected={{}} direct={[]} items={d.items} store={d.store} vatDefault={d.vatDefault} advice={d.advice} itemQuotes={d.itemQuotes}
+      <PoForm key={siteId} siteId={siteId} sites={d.sites} candidates={d.candidates} suppliers={d.suppliers} selected={{}} direct={[]} items={d.items} store={d.store} vatDefault={d.vatDefault} advice={d.advice} itemQuotes={d.itemQuotes} web={d.web}
         header={{ contact_person: d.defaultContact, vat_rate: d.vatDefault }} />
     </div>
   );

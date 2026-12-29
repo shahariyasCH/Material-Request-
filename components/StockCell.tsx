@@ -18,12 +18,16 @@ export default function StockCell({ value, itemId, itemName, unit, siteId, store
 }) {
   const [open, setOpen] = useState(false);
   const sp = useSearchParams();
-  // After saving, the page comes back with a new ?ok= or ?err= message: close the box then.
-  useEffect(() => setOpen(false), [sp]);
+  const [qty, setQty] = useState(String(value || 0));
+  const [reason, setReason] = useState("");
+  const err = sp.get("err");
+  // Saved: the page comes back with ?ok= and the box closes. Refused (?err=): it stays open with what was typed.
+  useEffect(() => { if (!sp.get("err")) { setOpen(false); setReason(""); } }, [sp]);
+  const show = (o: boolean) => { if (o && !open) { setQty(String(value || 0)); setReason(""); } setOpen(o); };
   const shown = value ? qtyFmt(value) : <span className="text-slate-300">0</span>;
   if (!editable) return <>{shown}</>;
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={show}>
       <Popover.Trigger asChild>
         <button type="button" aria-label={`${qtyFmt(value)} ${unit}: edit ${itemName} at ${storeName}`}
           className="group inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 tabular-nums max-md:min-h-10 max-md:min-w-16 max-md:bg-slate-50 max-md:px-3 max-md:ring-1 max-md:ring-slate-200 hover:bg-indigo-50 hover:text-indigo-700 focus-visible:outline-2 focus-visible:outline-indigo-500">
@@ -41,15 +45,17 @@ export default function StockCell({ value, itemId, itemName, unit, siteId, store
             <input type="hidden" name="item_id" value={itemId} />
             <input type="hidden" name="site_id" value={siteId} />
             <input type="hidden" name="kind" value="count" />
+            <input type="hidden" name="unit" value={unit} />
             <input type="hidden" name="tab" value={sp.get("tab") || ""} />
             <div>
               <label className="label" htmlFor={`sc_q_${itemId}_${siteId}`}>Quantity in store ({unit})</label>
-              <input id={`sc_q_${itemId}_${siteId}`} name="qty" type="number" step="any" min="0" required autoFocus defaultValue={value || 0} className="input" />
+              <input id={`sc_q_${itemId}_${siteId}`} name="qty" type="number" step="any" min="0" required autoFocus value={qty} onChange={(e) => setQty(e.target.value)} className="input" />
             </div>
             <div>
               <label className="label" htmlFor={`sc_r_${itemId}_${siteId}`}>Reason</label>
-              <input id={`sc_r_${itemId}_${siteId}`} name="reason" required placeholder="Count, damage, found…" className="input" />
+              <input id={`sc_r_${itemId}_${siteId}`} name="reason" required value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Count, damage, found…" className="input" />
             </div>
+            {err && <p className="text-sm text-rose-700" role="alert">{err}</p>}
             <p className="hint">The difference is saved as an adjustment in the ledger.</p>
             <div className="flex justify-end gap-2">
               <Popover.Close asChild><button type="button" className="btn btn-sm">Cancel</button></Popover.Close>

@@ -147,7 +147,7 @@ function SidebarBody({ props, onNavigate }: { props: Props; onNavigate?: () => v
       <CompanySwitcher companies={props.companies} cid={props.cid} />
       <div className="flex-1 overflow-y-auto"><NavLinks nav={props.nav} onNavigate={onNavigate} /></div>
       <NotifyButton />
-      <InstallApp className="w-full justify-center" />
+      <InstallApp className="btn-sm w-full justify-center" />
       <UserMenu user={props.user} />
     </div>
   );
@@ -208,7 +208,10 @@ function PhoneBar({ props }: { props: Props }) {
   // Inner pages (a request, a new form, a chat) get a Back arrow to the list they came from; the list pages get Home.
   const parts = path.split("/").filter(Boolean);
   const inner = parts.length > 1;
-  const back = inner ? "/" + parts.slice(0, -1).join("/") : "/home";
+  const has = (h: string) => props.nav.some((n) => n.href.split("?")[0] === h);
+  // Someone without the list page (a store keeper on an LPO) goes back to a page they do have.
+  const others: Record<string, string[]> = { pos: ["/receiving", "/accounts", "/approvals"], requests: ["/approvals", "/issue", "/receiving", "/accounts"], suppliers: ["/accounts"], tools: ["/receiving", "/stock", "/reports", "/agents"], stock: ["/issue"] };
+  const back = !inner ? "/home" : has(`/${parts[0]}`) ? "/" + parts.slice(0, parts[1] === "do" ? 1 : -1).join("/") : (others[parts[0]] || []).find(has) || "/home";
   const logout = useRef<HTMLFormElement>(null);
   return (
     <Dialog.Root>
@@ -241,7 +244,7 @@ function PhoneBar({ props }: { props: Props }) {
           </div>
           {props.companies.length > 1 && <CompanySwitcher companies={props.companies} cid={props.cid} />}
           <NotifyButton />
-          <InstallApp className="w-full justify-center" />
+          <InstallApp className="min-h-14 w-full justify-center rounded-2xl text-base" />
           <form ref={logout} action={logoutAction}>
             <button type="submit" className="flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-slate-100 text-base font-semibold text-slate-800 hover:bg-slate-200">
               <LogOut className="size-5" aria-hidden />Sign out

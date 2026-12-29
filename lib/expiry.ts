@@ -16,7 +16,7 @@ export async function batchesInStock(cid: number, opts: { itemId?: number; siteI
   if (opts.itemId) { where.push("pl.item_id=?"); args.push(opts.itemId); }
   if (opts.siteId) { where.push("g.site_id=?"); args.push(opts.siteId); }
   const rows = await all<any>(
-    `SELECT gl.id grn_line_id, g.number grn_number, p.number po_number, pl.item_id, i.name item_name, i.unit, i.is_tool, g.site_id, s.store_name,
+    `SELECT gl.id grn_line_id, g.number grn_number, p.number po_number, pl.item_id, i.name item_name, i.unit, i.alt_unit, i.alt_per, pl.unit bought_in, i.is_tool, g.site_id, s.store_name,
             g.created_at received_at, gl.batch_date, gl.expiry_date, gl.qty_received, gl.expiry_alert_sent
      FROM mr_grn_lines gl JOIN mr_grns g ON g.id=gl.grn_id JOIN mr_po_lines pl ON pl.id=gl.po_line_id JOIN mr_pos p ON p.id=g.po_id
      JOIN mr_items i ON i.id=pl.item_id JOIN mr_sites s ON s.id=g.site_id
@@ -31,6 +31,8 @@ export async function batchesInStock(cid: number, opts: { itemId?: number; siteI
     const k = `${r.item_id}:${r.site_id}`;
     const left = bal.get(k) || 0;
     if (left <= 0) continue;
+    // Received in bags, kept in tons since: the same amount in the unit of the stock.
+    if (r.bought_in !== r.unit && r.bought_in === r.alt_unit && Number(r.alt_per) > 0) r.qty_received = Number(r.qty_received) / Number(r.alt_per);
     const take = Math.min(left, Number(r.qty_received));
     bal.set(k, left - take);
     out.push({ ...r, qty_left: take });

@@ -3,6 +3,7 @@ import path from "node:path";
 import { UPLOAD_DIR, one } from "./db";
 import { esc, lbl } from "./mail";
 import { getPo, getPoLines, getSettings, poTotals } from "./queries";
+import type { LpoDoc } from "./lpo-pdf";
 import { amountInWords, money, qtyFmt } from "./shared";
 
 const MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp" };
@@ -33,19 +34,44 @@ function deliveryDate(s?: string | null): string {
   return `${wd}, ${d}${sfx} ${mo} ${y}`;
 }
 
-/** The LPO in the company's LPO layout (as LPO 022, Green Sand). Used by the PO page, the print page and the PO emails. */
-export async function lpoHtml(poId: number, cid: number): Promise<string> {
+/** Everything the LPO needs, read once. */
+async function load(poId: number, cid: number) {
   const po = await getPo(poId, cid);
-  if (!po) return "";
+  if (!po) return null;
   const lines = await getPoLines(poId);
   const st = await getSettings(cid);
-  const company = (await one<any>("SELECT name FROM companies WHERE id=?", cid))?.name || "";
+  const company: string = (await one<any>("SELECT name FROM companies WHERE id=?", cid))?.name || "";
   const t = poTotals(lines, Number(po.vat_rate));
   const approved = ["approved", "sent", "confirmed", "partially_delivered", "fully_delivered", "closed"].includes(po.status);
+  const watermark = po.status === "cancelled" ? "CANCELLED" : po.status === "draft" ? "DRAFT" : !approved ? "NOT APPROVED" : "";
+  return { po, lines, st, company, t, approved, watermark };
+}
+
+/** The LPO as plain facts for the PDF (lib/lpo-pdf.ts). Stored with the email, so a later try sends the LPO as it was. */
+export async function lpoDoc(poId: number, cid: number): Promise<LpoDoc | null> {
+  const d = await load(poId, cid);
+  if (!d) return null;
+  const { po, lines, st, company, t, approved, watermark } = d;
+  return {
+    number: String(po.number), date: usDate(po.created_at), company, watermark,
+    supplier: po.supplier_name, supplierLine: [po.supplier_phone, po.supplier_address].filter(Boolean).join(" "), trn: po.supplier_trn || "",
+    lines: lines.map((l: any) => ({ description: String(l.description), qty: qtyFmt(l.qty), unit: String(l.unit), price: money(l.unit_price), amount: money(l.qty * l.unit_price) })),
+    total: money(t.total), vatRate: qtyFmt(po.vat_rate), vat: money(t.vat), grand: money(t.grand), words: amountInWords(t.grand),
+    project: String(po.site_name).toUpperCase(), terms: po.payment_terms || "", delivery: deliveryDate(po.delivery_date),
+    quotation: po.quotation_ref ? `${po.quotation_ref}${po.quotation_date ? ` dated ${usDate(po.quotation_date)}` : ""}` : "",
+    contact: po.contact_person || "", signer: st.signer_title || "Purchase Officer",
+    letterhead: st.lpo_letterhead || null, signature: approved ? st.lpo_signature || null : null, stamp: approved ? st.lpo_stamp || null : null,
+  };
+}
+
+/** The LPO in the company's LPO layout (as LPO 022, Green Sand). Used by the PO page, the print page and the PO emails. */
+export async function lpoHtml(poId: number, cid: number): Promise<string> {
+  const d = await load(poId, cid);
+  if (!d) return "";
+  const { po, lines, st, company, t, approved, watermark } = d;
   const letter = imageData(st.lpo_letterhead);
   const sig = approved ? imageData(st.lpo_signature) : null;
   const stamp = approved ? imageData(st.lpo_stamp) : null;
-  const watermark = po.status === "cancelled" ? "CANCELLED" : po.status === "draft" ? "DRAFT" : !approved ? "NOT APPROVED" : "";
   const F = "'Century Gothic',Arial,Helvetica,sans-serif";
   const b = "border:1px solid #000";
   const c = `${b};padding:2px 6px;font:bold 12px ${F};color:#000`;

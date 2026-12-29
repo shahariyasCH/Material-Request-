@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { all, one, run, val, tx, inTx, closeDb, hashPassword, checkPassword, setupCompany, DEFAULT_SITES } from "../../lib/db";
 import { sqlDump, dailyBackup } from "../../lib/backup";
 import { ROLE_PAGES } from "../../lib/shared";
+import { daysFromToday } from "../../lib/time";
 
 const madar = async () => Number(await val("SELECT id FROM companies WHERE name='Madar Alwadi'"));
 const uid = async (email: string) => Number(await val("SELECT id FROM users WHERE email=?", email));
@@ -309,9 +310,9 @@ test("start-up: opening the same database again is safe and does not re-seed", a
 test("start-up: a new database gets every table, column and index, and is marked as on the new flow", async () => {
   await freshDb("new");
   const tables = (await all<{ t: string }>("SELECT TABLE_NAME t FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")).map((r) => r.t).sort();
-  assert.deepEqual(tables, ["app_email_settings", "app_push_keys", "app_wa_settings", "co_suppliers", "companies", "mr_borrowers", "mr_email_actions", "mr_gin_lines", "mr_gins", "mr_grn_lines", "mr_grns",
-    "mr_history", "mr_issue_lines", "mr_issue_returns", "mr_issues", "mr_items", "mr_jobs", "mr_mail_log", "mr_po_docs", "mr_po_lines", "mr_pos", "mr_push_subs", "mr_request_lines", "mr_requests", "mr_roles",
-    "mr_sequences", "mr_settings", "mr_sites", "mr_stock_ledger", "mr_wa_contacts", "mr_wa_log", "mr_zones", "sessions", "user_pages", "users"]);
+  assert.deepEqual(tables, ["app_email_settings", "app_push_keys", "app_wa_settings", "co_suppliers", "companies", "mr_borrowers", "mr_email_actions", "mr_floors", "mr_gin_lines", "mr_gins", "mr_grn_lines", "mr_grns",
+    "mr_history", "mr_issue_lines", "mr_issue_returns", "mr_issues", "mr_items", "mr_jobs", "mr_line_returns", "mr_mail_log", "mr_once", "mr_po_docs", "mr_po_lines", "mr_pos", "mr_push_subs", "mr_request_lines", "mr_requests", "mr_roles",
+    "mr_sequences", "mr_settings", "mr_sites", "mr_stock_ledger", "mr_tool_complaints", "mr_wa_contacts", "mr_wa_log", "mr_zones", "sessions", "user_pages", "users"]);
   const engines = await all<{ e: string }>("SELECT DISTINCT ENGINE e FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()");
   assert.deepEqual(engines.map((r) => r.e), ["InnoDB"], "transactions and foreign keys need InnoDB");
   assert.ok(await val("SELECT ran_at FROM mr_jobs WHERE name='migrate:flow-v2'"));
@@ -323,10 +324,41 @@ test("start-up: a new database gets every table, column and index, and is marked
     "SELECT COLUMN_NAME name, COLUMN_DEFAULT dflt FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? ORDER BY ORDINAL_POSITION", t);
   assert.ok((await cols("mr_pos")).some((c) => c.name === "proforma_at"));
   const docCols = await cols("mr_po_docs");
-  assert.deepEqual(docCols.map((c) => c.name), ["id", "company_id", "po_id", "kind", "file", "original_name", "doc_ref", "amount", "notes", "uploaded_by", "uploaded_at", "doc_date", "uploaded_via"]);
+  assert.deepEqual(docCols.map((c) => c.name), ["id", "company_id", "po_id", "kind", "file", "original_name", "doc_ref", "amount", "notes", "uploaded_by", "uploaded_at", "doc_date", "uploaded_via", "grn_id"]);
   assert.match(String(docCols.find((c) => c.name === "kind")!.dflt), /proforma/);
   assert.ok(ROLE_PAGES.accounts.includes("accounts"));
   assert.equal(await val("SELECT COUNT(*) FROM user_pages WHERE user_id=? AND page='accounts'", await uid("accounts@demo.local")), 1);
+});
+
+test("start-up: an item given out as a material that is a tool now must come back; only once", async () => {
+  await freshDb("tool-returns");
+  const cid = Number(await val("SELECT company_id FROM mr_sites WHERE code='JVC'")), site = Number(await val("SELECT id FROM mr_sites WHERE code='JVC'")), u = await uid("store@demo.local");
+  const item = async (tool: number, name: string) => (await run("INSERT INTO mr_items (company_id, name, unit, category, reorder_level, created_at, is_tool) VALUES (?,?,'pcs','',0,'2026-01-01 00:00:00',?)", cid, name, tool)).id;
+  const issued = async (no: string, it: number) => {
+    const id = (await run("INSERT INTO mr_issues (company_id, number, site_id, to_kind, location, issued_by, issued_at, closed_at) VALUES (?,?,?,'site','Block A',?,'2026-01-01 00:00:00','2026-01-01 00:00:00')", cid, no, site, u)).id;
+    await run("INSERT INTO mr_issue_lines (issue_id, item_id, qty, is_tool) VALUES (?,?,1,0)", id, it);
+    return id;
+  };
+  const drill = await issued("ISS-1", await item(1, "Drill X")), sand = await issued("ISS-2", await item(0, "Sand X"));
+  // Its drill came back late long ago; the grinder on it counted as a material then.
+  const mixed = await issued("ISS-3", await item(1, "Grinder X"));
+  await run("INSERT INTO mr_issue_lines (issue_id, item_id, qty, is_tool, returned_qty) VALUES (?,?,1,1,1)", mixed, await item(1, "Drill Y"));
+  await run("UPDATE mr_issues SET expected_return='2026-01-05', overdue_stage=3 WHERE id=?", mixed);
+  // An open request whose item is a tool now: its type must follow, for the approval limit.
+  const rq = (await run("INSERT INTO mr_requests (company_id, number, site_id, type, requested_by, required_by, created_at) VALUES (?,'MRF-T-1',?,'material',?,'2027-01-01 08:00','2026-01-01 00:00:00')", cid, site, u)).id;
+  await run("INSERT INTO mr_request_lines (request_id, line_no, description, unit, qty, est_price, item_id, is_tool, status) VALUES (?,1,'Saw X','pcs',1,8000,?,0,'pending_approval')", rq, await item(1, "Saw X"));
+  await run("DELETE FROM mr_jobs WHERE name='migrate:tool-returns'");
+  await closeDb();
+  const get = async (id: number) => (await all<any>("SELECT i.closed_at, i.expected_return, l.is_tool FROM mr_issues i JOIN mr_issue_lines l ON l.issue_id=i.id WHERE i.id=?", id))[0];
+  const d = await get(drill), sd = await get(sand);
+  assert.deepEqual([d.closed_at, d.expected_return, d.is_tool], [null, daysFromToday(7), 1]);
+  assert.ok(sd.closed_at && !sd.is_tool, "a material stays used up");
+  const mx = (await all<any>("SELECT closed_at, expected_return, overdue_stage FROM mr_issues WHERE id=?", mixed))[0];
+  assert.deepEqual([mx.closed_at, mx.expected_return, mx.overdue_stage], [null, daysFromToday(7), 0], "a new date and fresh reminders");
+  assert.equal(await val("SELECT type FROM mr_requests WHERE id=?", rq), "tool");
+  await run("UPDATE mr_issues SET expected_return='2026-02-01' WHERE id=?", drill);
+  await closeDb();
+  assert.equal((await get(drill)).expected_return, "2026-02-01", "only once");
 });
 
 test("start-up: Issue to Site is given once to whoever could open Receiving", async () => {

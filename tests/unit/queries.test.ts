@@ -1,4 +1,4 @@
-import { helpers, refuses } from "./_setup";
+import { freshDb, helpers, refuses } from "./_setup";
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { all, run, val, setupCompany } from "../../lib/db";
@@ -720,4 +720,44 @@ test("canRaise: Owner/Admin always; anyone else only with the Raise requests tic
   assert.equal(q.canRaise(who({ pages: ["new_request"] })), true);
   assert.equal(q.canRaise(who({ pages: ["stock", "receiving"] })), false);
   assert.equal(q.canRaise(who({ pages: [] })), false);
+});
+
+test("Purchase Orders in the menu: items to buy keep their count, LPOs not sent yet are named next to it", async () => {
+  const { buildNav } = await import("../../lib/nav");
+  await freshDb();
+  const H = await helpers();
+  const mr = await import("../../lib/mr");
+  const { val } = await import("../../lib/db");
+  const { who } = await H.coord();
+  const card = async () => { const n = (await buildNav({ cid: H.madar, who: { ...who, pages: ["pos"] } } as any)).find((x) => x.href === "/pos")!; return [n.count, n.waiting]; };
+  const sup = Number(await val("SELECT id FROM co_suppliers WHERE company_id=? AND name='Al Noor Building Materials LLC'", H.madar));
+  const draft = async (lines: any[]) => (await mr.createPo(await H.coord(), { site_id: H.jvc, supplier_id: sup }, lines, true)).id!;
+  assert.deepEqual(await card(), [0, "to buy"]);
+  const a = await draft([{ description: "Gloves", unit: "pair", qty: 1, unit_price: 5 }]);
+  assert.deepEqual(await card(), [1, "LPO not sent yet"]);
+  await draft([{ description: "Gloves", unit: "pair", qty: 2, unit_price: 5 }]);
+  assert.deepEqual(await card(), [2, "LPOs not sent yet"]);
+  const rid = (await mr.saveDraft(await H.eng(), null, H.header(), [{ description: "Bitumen primer", unit: "pail", qty: 4, est_price: 30 }])).id!;
+  await mr.submitRequest(await H.eng(), rid);
+  const lid = (await q.getLines(rid))[0].id;
+  await mr.stockCheck(await H.store(), lid, { result: "buy" });
+  await mr.approve(await H.test(), rid, [{ line_id: lid, action: "approve" }]);
+  assert.deepEqual(await card(), [1, "to buy · 2 LPOs not sent"]);
+  await mr.poTransition(await H.coord(), a, "cancelled");
+  assert.deepEqual(await card(), [1, "to buy · 1 LPO not sent"]);
+});
+
+test("supplierMail: the newest LPO email failed, unless the supplier has confirmed or delivered since", async () => {
+  const poId = 987654;
+  const mail = async (status: string, at: string) => await run("INSERT INTO mr_mail_log (company_id, to_addr, intended_to, subject, html, status, created_at, po_id) VALUES (?,?,?,?,?,?,?,?)", H.madar, "s@s.com", "s@s.com", "LPO", "", status, at, poId);
+  const po = { id: poId, sent_at: "2026-01-01 08:00:00", confirmed_at: null as string | null };
+  assert.deepEqual(await q.supplierMail({ ...po, sent_at: null }), { failed: false, reached: false }, "not sent");
+  assert.deepEqual(await q.supplierMail(po), { failed: false, reached: true }, "marked sent by hand");
+  await mail("failed", "2026-01-01 08:00:00");
+  assert.deepEqual(await q.supplierMail(po), { failed: true, reached: false });
+  assert.deepEqual(await q.supplierMail({ ...po, confirmed_at: "2026-01-01 09:00:00" }), { failed: false, reached: true }, "confirmed after it: they have it");
+  await mail("sent", "2026-01-01 10:00:00");
+  assert.deepEqual(await q.supplierMail(po), { failed: false, reached: true });
+  await mail("failed", "2026-01-01 11:00:00");
+  assert.deepEqual(await q.supplierMail({ ...po, confirmed_at: "2026-01-01 09:00:00" }), { failed: true, reached: true }, "sending it again failed, but they have the first one");
 });

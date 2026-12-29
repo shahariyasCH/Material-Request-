@@ -1,12 +1,14 @@
 import { freshDb, helpers } from "./_setup";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import net from "node:net";
 import { all, one, run, val } from "../../lib/db";
 import * as mail from "../../lib/mail";
 import { now } from "../../lib/time";
 
-// Safety: with SMTP_HOST empty, smtpReady() is false, so emailEnabled() is false and sendMail() never calls deliver()
+// Safety: emails are really sent only in the "fake mail server" tests at the end, to a server inside this process on
+// 127.0.0.1. Everywhere else, with SMTP_HOST empty, smtpReady() is false, so emailEnabled() is false and sendMail() never calls deliver()
 // (the only place a mail server is contacted, besides sendTestMail/resendMail, which both stop on emailOffReason()).
 const lastId = async () => Number(await val("SELECT COALESCE(MAX(id),0) FROM mr_mail_log"));
 const since = async (id: number) => await all<any>("SELECT * FROM mr_mail_log WHERE id>? ORDER BY id", id);
@@ -331,4 +333,210 @@ test("layout, button, table, lbl and esc escape what they show", () => {
   assert.match(t, /<td[^>]*><span class="mr-lbl"[^>]*>A: <\/span><i>raw<\/i><\/td>/, "cells are HTML (callers escape), labelled for phones");
   assert.match(t, /<td[^>]*>z<\/td>/, "no label for an empty heading");
   assert.equal(mail.APP_URL, "http://localhost:3999");
+});
+
+// ---------- sending, against a fake mail server on this computer ----------
+/** A tiny mail server: `reply` decides what it answers to an address (250 = accepted). Nothing leaves this computer. */
+const s = { got: [] as string[], asked: 0, reply: (_to: string) => "250 OK", wait: 0 };
+let server: net.Server | null = null; // one for the whole file: the app keeps using the server it first connected to
+after(() => { server?.close(); });
+async function fakeServer() {
+  Object.assign(s, { got: [], asked: 0, reply: () => "250 OK", wait: 0 });
+  const first = !server;
+  server ??= net.createServer((c) => {
+    let data = false, to = "", buf = "";
+    c.on("error", () => {});
+    c.write("220 fake ESMTP\r\n");
+    c.on("data", async (d) => {
+      buf += d.toString("latin1");
+      for (let i = buf.indexOf("\r\n"); i >= 0; i = buf.indexOf("\r\n")) {
+        const l = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (data) { if (l === ".") { data = false; await new Promise((r) => setTimeout(r, s.wait)); s.got.push(to); c.write("250 queued\r\n"); } continue; }
+        if (/^EHLO|^HELO/i.test(l)) c.write("250 fake\r\n");
+        else if (/^RCPT TO:/i.test(l)) { to = l.match(/<([^>]*)>/)![1]; s.asked++; c.write(`${s.reply(to)}\r\n`); }
+        else if (/^DATA/i.test(l)) { data = true; c.write("354 go\r\n"); }
+        else if (/^QUIT/i.test(l)) c.end("221 bye\r\n");
+        else c.write("250 OK\r\n");
+      }
+    });
+  });
+  if (first) await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+  const keep = { ...process.env };
+  process.env.SMTP_HOST = "127.0.0.1"; process.env.SMTP_PORT = String((server.address() as net.AddressInfo).port);
+  process.env.SMTP_USER = "app@ainalreempro.com"; process.env.SMTP_PASS = "x";
+  const wait = [...mail.RETRY_WAIT];
+  mail.RETRY_WAIT.splice(0, 9, 5);
+  const stop = async () => {
+    await mail.mailIdle();
+    mail.RETRY_WAIT.splice(0, 9, ...wait);
+    for (const k of ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS"]) if (keep[k] === undefined) delete process.env[k]; else process.env[k] = keep[k];
+  };
+  return { s, stop };
+}
+const row = async (id: number) => (await one<any>("SELECT * FROM mr_mail_log WHERE id=?", id))!;
+const minsAgo = (m: number) => now(new Date(Date.now() - m * 60_000));
+/** An email left waiting: made `made` minutes ago, last tried `tried` minutes ago. */
+const waiting = async (cid: number, to: string, o: { made?: number; tried?: number; tries?: number; po?: number } = {}) => (await run(
+  "INSERT INTO mr_mail_log (company_id, to_addr, intended_to, subject, html, status, error, created_at, tries, po_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+  cid, to, to, "Waiting", "<p>x</p>", "queued", o.tried === undefined ? null : `Last try at ${minsAgo(o.tried)} failed (x); it is tried again automatically`, minsAgo(o.made ?? 20), o.tries ?? 0, o.po ?? null)).id;
+
+test("sending: accepted at once; a server that is busy gets one quick second try", async () => {
+  await freshDb();
+  const h = await helpers();
+  const { s, stop } = await fakeServer();
+  try {
+    assert.equal(await mail.sendMail(h.madar, { email: "a@ainalreempro.com" }, "S", "<p>x</p>"), "sent");
+    await mail.mailIdle();
+    let r = await row(await lastId());
+    assert.deepEqual([r.status, r.error, r.tries, r.po_id], ["sent", null, 1, null]);
+    // 451 about the address means "later", not "refused".
+    let n = 0;
+    s.reply = () => (++n === 1 ? "451 4.7.1 try again later" : "250 OK");
+    await mail.sendMail(h.madar, { email: "b@ainalreempro.com" }, "S", "<p>x</p>");
+    await mail.mailIdle();
+    r = await row(await lastId());
+    assert.deepEqual([r.status, r.error, r.tries], ["sent", "sent on try 2", 2]);
+    assert.deepEqual(s.got, ["a@ainalreempro.com", "b@ainalreempro.com"]);
+  } finally { await stop(); }
+});
+
+test("a longer outage: the email keeps waiting, the cron job sends it later; five tries in all, then it failed", async () => {
+  await freshDb();
+  const h = await helpers();
+  const { s, stop } = await fakeServer();
+  try {
+    s.reply = () => "451 busy";
+    await mail.sendMail(h.madar, { email: "a@ainalreempro.com" }, "S", "<p>x</p>");
+    await mail.mailIdle();
+    const id = await lastId();
+    let r = await row(id);
+    assert.deepEqual([r.status, r.tries], ["queued", 2]);
+    assert.match(r.error, /^Last try at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d failed \(.*451 busy.*\); it is tried again automatically$/);
+    assert.deepEqual(await mail.retryMail(), [], "just tried: left alone");
+    assert.equal(mail.canResend(r), false);
+    assert.match((await mail.resendMail(id, h.madar)).message, /being sent/);
+    const later = async () => { await run("UPDATE mr_mail_log SET created_at=?, error=? WHERE id=?", minsAgo(30), `Last try at ${minsAgo(15)} failed (x)`, id); return await mail.retryMail(); };
+    assert.equal((await later()).length, 1);
+    assert.deepEqual([(await row(id)).status, (await row(id)).tries], ["queued", 3], "one try per cron run");
+    s.reply = () => "250 OK";
+    assert.deepEqual(await later(), ["“S” to a@ainalreempro.com: sent"]);
+    assert.deepEqual([(await row(id)).status, (await row(id)).tries], ["sent", 4]);
+    // The fifth try is the last one.
+    s.reply = () => "451 busy";
+    const last = await waiting(h.madar, "c@ainalreempro.com", { tried: 15, tries: 4 });
+    await mail.retryMail();
+    r = await row(last);
+    assert.deepEqual([r.status, r.tries], ["failed", 5]);
+    assert.match(r.error, /\(after 5 tries\)$/);
+    assert.deepEqual(await mail.retryMail(), [], "never a sixth");
+    assert.equal(mail.canResend(r), true, "by hand it still can");
+  } finally { await stop(); }
+});
+
+test("cron: an email left behind by a restart goes out once, also when two runs meet; fresh, old and refused ones do not", async () => {
+  await freshDb();
+  const h = await helpers();
+  const { s, stop } = await fakeServer();
+  try {
+    s.wait = 150;
+    const left = await waiting(h.madar, "left@ainalreempro.com");
+    const fresh = await waiting(h.madar, "fresh@ainalreempro.com", { made: 5 });
+    const busy = await waiting(h.madar, "busy@ainalreempro.com", { made: 60, tried: 3, tries: 2 });
+    const old = await waiting(h.madar, "old@ainalreempro.com", { made: 3 * 24 * 60 });
+    const refused = await waiting(h.madar, "refused@ainalreempro.com");
+    await run("UPDATE mr_mail_log SET status='failed', error='550 no such user', tries=1 WHERE id=?", refused);
+    await Promise.all([mail.retryMail(), mail.retryMail(), mail.retryMail()]);
+    assert.deepEqual(s.got, ["left@ainalreempro.com"], "once");
+    assert.equal((await row(left)).status, "sent");
+    assert.equal((await row(fresh)).status, "queued");
+    assert.equal((await row(busy)).tries, 2, "another try may still be running");
+    assert.equal((await row(old)).status, "failed");
+    assert.match((await row(old)).error, /^Not sent after 0 tries\. The app was restarted while sending\./);
+    assert.equal((await row(refused)).tries, 1);
+    // A small batch per run.
+    for (let i = 0; i < 4; i++) await waiting(h.madar, `p${i}@ainalreempro.com`);
+    assert.equal((await mail.retryMail(3)).length, 3);
+    assert.equal((await mail.retryMail(3)).length, 1);
+    // Email switched off: nothing is touched.
+    const off = await waiting(h.madar, "off@ainalreempro.com");
+    await mail.saveEmailSettings(await h.uid(h.TEST), false, "Procurement");
+    assert.deepEqual(await mail.retryMail(), []);
+    assert.equal((await row(off)).tries, 0);
+  } finally { await stop(); }
+});
+
+test("Send again: a double tap sends once; a stuck email can be sent by hand; a refused address fails at once", async () => {
+  await freshDb();
+  const h = await helpers();
+  const { s, stop } = await fakeServer();
+  try {
+    s.reply = (to) => (to.startsWith("bad") ? "550 5.1.1 no such user" : "250 OK");
+    await mail.sendMail(h.madar, { email: "bad@ainalreempro.com" }, "S", "<p>x</p>");
+    await mail.mailIdle();
+    const id = await lastId();
+    assert.deepEqual([(await row(id)).status, (await row(id)).tries, s.asked], ["failed", 1, 1], "refused: no second try");
+    assert.deepEqual(await mail.retryMail(), []);
+    await run("UPDATE mr_mail_log SET to_addr='good@ainalreempro.com' WHERE id=?", id);
+    await Promise.all([mail.resendMail(id, h.madar), mail.resendMail(id, h.madar)]);
+    await mail.mailIdle();
+    const stuck = await waiting(h.madar, "stuck@ainalreempro.com", { tried: 30, tries: 5 });
+    assert.equal((await mail.resendMail(stuck, h.madar)).ok, true);
+    await mail.mailIdle();
+    assert.deepEqual(s.got, ["good@ainalreempro.com", "stuck@ainalreempro.com"]);
+  } finally { await stop(); }
+});
+
+test("an LPO email that never got out: written in the LPO's history, once; nothing for a cancelled LPO, which is not sent", async () => {
+  await freshDb();
+  const h = await helpers();
+  const sup = Number(await val("SELECT id FROM co_suppliers WHERE company_id=? LIMIT 1", h.madar));
+  const mkPo = async (number: string, status: string) => (await run(
+    "INSERT INTO mr_pos (company_id, number, site_id, supplier_id, status, vat_rate, created_by, created_at) VALUES (?,?,?,?,?,5,?,?)",
+    h.madar, number, h.jvc, sup, status, await h.uid("coordinator@demo.local"), now())).id;
+  const po = await mkPo("LPO-T-1", "sent"), gone = await mkPo("LPO-T-2", "cancelled");
+  const hist = async (id: number) => await all<any>("SELECT * FROM mr_history WHERE entity='po' AND entity_id=?", id);
+  const { s, stop } = await fakeServer();
+  try {
+    s.reply = () => "550 5.1.1 no such user";
+    await mail.sendMail(h.madar, { email: "sales@ainalreempro.com" }, "LPO", "<p>x</p>", null, [], po);
+    await mail.mailIdle();
+    assert.equal((await row(await lastId())).po_id, po);
+    const rows = await hist(po);
+    assert.deepEqual(rows.map((r) => [r.ref, r.action, r.company_id]), [["LPO-T-1", "LPO email did not reach the supplier", h.madar]]);
+    assert.match(rows[0].note, /^sales@ainalreempro\.com: .*550 5\.1\.1 no such user/);
+    s.reply = () => "250 OK";
+    const c = await waiting(h.madar, "sales@ainalreempro.com", { po: gone });
+    await mail.retryMail();
+    assert.match((await row(c)).error, /the LPO was cancelled/);
+    assert.deepEqual(s.got, []);
+    assert.deepEqual(await hist(gone), []);
+    assert.match((await mail.resendMail(c, h.madar)).message, /LPO was cancelled/, "not by hand either: the saved email does not say cancelled");
+    // The LPO was emailed again while the first email was still waiting: the first is not sent too, and there is no false alarm.
+    const first = await waiting(h.madar, "wrong@ainalreempro.com", { po });
+    await mail.sendMail(h.madar, { email: "right@ainalreempro.com" }, "LPO", "<p>x</p>", null, [], po);
+    await mail.mailIdle();
+    await mail.retryMail();
+    assert.deepEqual(s.got, ["right@ainalreempro.com"]);
+    assert.match((await row(first)).error, /a newer email took this LPO/);
+    assert.equal((await hist(po)).length, 1);
+    // The newer one was refused: the waiting one is still tried.
+    const next = await waiting(h.madar, "next@ainalreempro.com", { po });
+    await run("UPDATE mr_mail_log SET status='failed' WHERE id=?", (await waiting(h.madar, "bad@ainalreempro.com", { po })));
+    await mail.retryMail();
+    assert.equal((await row(next)).status, "sent");
+  } finally { await stop(); }
+});
+
+test("clearOldMail: only sent emails over 60 days old lose their text and files; the list never loads them", async () => {
+  await freshDb();
+  const h = await helpers();
+  const put = async (status: string, days: number) => (await run("INSERT INTO mr_mail_log (company_id, to_addr, subject, html, status, created_at, attachments) VALUES (?,?,?,?,?,?,?)",
+    h.madar, "a@ainalreempro.com", `${status} ${days}`, "<p>long</p>", status, minsAgo(days * 1440), "[]")).id;
+  const old = await put("sent", 61), fresh = await put("sent", 59), failed = await put("failed", 90);
+  assert.equal(await mail.clearOldMail(), 1);
+  assert.equal(await mail.clearOldMail(), 0);
+  const r = await row(old);
+  assert.deepEqual([r.html, r.attachments, r.subject, r.status], ["", null, "sent 61", "sent"]);
+  for (const id of [fresh, failed]) assert.equal((await row(id)).html, "<p>long</p>");
+  assert.deepEqual(Object.keys((await mail.outbox())[0]).sort(), ["created_at", "error", "id", "intended_to", "status", "subject", "to_addr"]);
 });

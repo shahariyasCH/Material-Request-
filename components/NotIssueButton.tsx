@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Dialog } from "radix-ui";
 import { Ban, X } from "lucide-react";
 import { notIssueAction } from "@/app/actions";
@@ -9,9 +10,12 @@ type Line = { id: number; description: string; ready: string; unit: string };
 
 /** Issue to Site: "Not issue" opens a small box: which lines stay in the store, and why. */
 export default function NotIssueButton({ requestId, number, lines }: { requestId: number; number: string; lines: Line[] }) {
-  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  const sp = useSearchParams();
+  // Every answer comes back with a new message in the address: close the box then, so the message can be read.
+  useEffect(() => setOpen(false), [sp]);
   return (
-    <Dialog.Root>
+    <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger className="btn shrink-0 self-start"><Ban className="size-4" aria-hidden />Not issue</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="anim-overlay fixed inset-0 z-40 bg-slate-900/40" />
@@ -23,7 +27,7 @@ export default function NotIssueButton({ requestId, number, lines }: { requestId
             </div>
             <Dialog.Close aria-label="Close" className="grid size-10 shrink-0 place-items-center rounded-full bg-slate-100 text-slate-700"><X className="size-5" aria-hidden /></Dialog.Close>
           </div>
-          <form action={notIssueAction} onSubmit={() => setBusy(true)} className="mt-4 space-y-4">
+          <form action={notIssueAction} className="mt-4 space-y-4">
             <input type="hidden" name="request_id" value={requestId} />
             <fieldset className="space-y-2">
               <legend className="mb-1 text-sm font-medium text-slate-700">Items</legend>
@@ -40,7 +44,7 @@ export default function NotIssueButton({ requestId, number, lines }: { requestId
               <textarea name="reason" required minLength={3} maxLength={500} rows={3} className="input w-full"
                 placeholder="e.g. Site cancelled the work, items kept for another job" />
             </label>
-            <button type="submit" disabled={busy} className="btn btn-primary w-full justify-center">{busy ? "Saving…" : "Confirm not issue"}</button>
+            <button type="submit" className="btn btn-primary w-full justify-center">Confirm not issue</button>
           </form>
         </Dialog.Content>
       </Dialog.Portal>
